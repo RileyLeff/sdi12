@@ -12,6 +12,10 @@ pub use sdi12_bus as bus;
 pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
+use sdi12_bus::{
+    BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX, MARK_BEFORE_COMMAND,
+    SENSOR_WAKE_MAX,
+};
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
     MeasurementKind, Target, Version,
@@ -73,6 +77,24 @@ impl<E> From<ProtocolError> for Error<E> {
 }
 
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RuntimeError<BusE, HandlerE> {
+    Bus(BusE),
+    Sensor(Error<HandlerE>),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ServeOutcome {
+    NoBreak,
+    IgnoredBreak { duration: Duration },
+    MissingMark { duration: Option<Duration> },
+    NoCommand,
+    CommandTimeout,
+    InvalidCommand(ProtocolError),
+    IgnoredCommand,
+    Responded { action: ResponseAction },
+}
 
 pub trait SensorHandler {
     type Error;
@@ -234,6 +256,83 @@ where
         command: &[u8],
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         let command = sdi12_core::parse_command(command)?;
+        self.handle_parsed_command(command)
+    }
+
+    pub fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingResponderBus,
+    {
+        let Some(break_duration) = bus
+            .wait_for_break(SENSOR_WAKE_MAX)
+            .map_err(RuntimeError::Bus)?
+        else {
+            return Ok(ServeOutcome::NoBreak);
+        };
+        if break_duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+            return Ok(ServeOutcome::IgnoredBreak {
+                duration: break_duration,
+            });
+        }
+
+        let mark_duration = bus
+            .wait_for_idle(MARK_BEFORE_COMMAND)
+            .map_err(RuntimeError::Bus)?;
+        match mark_duration {
+            Some(duration) if duration >= MARK_BEFORE_COMMAND => {}
+            duration => return Ok(ServeOutcome::MissingMark { duration }),
+        }
+
+        let mut command: Vec<u8, CMD> = Vec::new();
+        let mut timeout = SENSOR_WAKE_MAX;
+        loop {
+            let Some(byte) = bus.read_byte(timeout).map_err(RuntimeError::Bus)? else {
+                return Ok(if command.is_empty() {
+                    ServeOutcome::NoCommand
+                } else {
+                    ServeOutcome::CommandTimeout
+                });
+            };
+            command
+                .push(byte)
+                .map_err(|_| RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong)))?;
+            if byte == b'!' {
+                break;
+            }
+            timeout = INTER_CHARACTER_MAX;
+        }
+
+        let command = match sdi12_core::parse_command(command.as_slice()) {
+            Ok(command) => command,
+            Err(error) => return Ok(ServeOutcome::InvalidCommand(error)),
+        };
+        if !self.is_addressed(command.target()) {
+            return Ok(ServeOutcome::IgnoredCommand);
+        }
+
+        let (action, response) = self
+            .handle_parsed_command::<ASCII, BINARY>(command)
+            .map_err(RuntimeError::Sensor)?;
+        match response {
+            WireResponse::None => Ok(ServeOutcome::IgnoredCommand),
+            WireResponse::Ascii(response) => {
+                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
+                Ok(ServeOutcome::Responded { action })
+            }
+            WireResponse::Binary(response) => {
+                self.write_runtime_response(bus, FrameMode::Binary8N1, response.as_slice())?;
+                Ok(ServeOutcome::Responded { action })
+            }
+        }
+    }
+
+    fn handle_parsed_command<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        command: Command<'_>,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         if !self.is_addressed(command.target()) {
             return Ok((ResponseAction::Ignored, WireResponse::None));
         }
@@ -325,6 +424,20 @@ where
                 }
             }
         }
+    }
+
+    fn write_runtime_response<B>(
+        &mut self,
+        bus: &mut B,
+        mode: FrameMode,
+        bytes: &[u8],
+    ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingResponderBus,
+    {
+        bus.mark_before_response().map_err(RuntimeError::Bus)?;
+        bus.write_all(mode, bytes).map_err(RuntimeError::Bus)?;
+        bus.release_line().map_err(RuntimeError::Bus)
     }
 
     fn is_addressed(&self, target: Target) -> bool {
@@ -857,5 +970,105 @@ mod tests {
         responder.on_break();
         let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
         assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[cfg(feature = "std")]
+    mod runtime_tests {
+        use super::*;
+        use sdi12_bus::{
+            BREAK_MIN, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX,
+            fake::{FakeBus, WriteOp},
+        };
+
+        #[test]
+        fn serve_one_ignores_short_breaks() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(Duration::from_micros(6_000)));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::IgnoredBreak {
+                    duration: Duration::from_micros(6_000)
+                }
+            );
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_one_requires_mark_before_command() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(Duration::from_micros(4_000)));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::MissingMark {
+                    duration: Some(Duration::from_micros(4_000))
+                }
+            );
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_one_times_out_when_command_start_is_missing() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(outcome, ServeOutcome::NoCommand);
+            assert!(bus.writes().contains(&WriteOp::Read(SENSOR_WAKE_MAX)));
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_one_writes_response_after_valid_break_and_mark() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n");
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Drive(sdi12_bus::LineState::Marking))
+            );
+            assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
+            assert!(bus.writes().contains(&WriteOp::Release));
+        }
+
+        #[test]
+        fn serve_one_returns_to_quiet_for_wrong_address() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"1!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(outcome, ServeOutcome::IgnoredCommand);
+            assert!(bus.written_bytes().is_empty());
+        }
     }
 }

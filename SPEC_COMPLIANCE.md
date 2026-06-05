@@ -133,14 +133,14 @@ Status legend:
 | --- | --- | --- | --- | --- | --- |
 | 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants; `MonotonicClock`; `fake_bus_advances_deterministic_time`; `fake_bus_timestamps_writes_and_advances_byte_time` | Full flow-chart fake-time tests planned. |
 | 7.0 | Recorder break is spacing for at least 12 ms. | Bus/recorder | Partial | `send_break` fake bus test | Adapter enforcement planned. |
-| 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Partial | Constants; `BusEvent::Break(Duration)`; `DetectBreak` | Sensor state-machine enforcement planned. |
-| 7.0 | After break, sensor detects 8.33 ms marking before address. | Sensor/bus | Planned | Constants only | State-machine test planned. |
-| 7.0 | Sensor wakes and detects command start within 100 ms after break. | Sensor/adapter | Planned | Constants only | Fake-time/hardware validation. |
+| 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Partial | Constants; `BusEvent::Break(Duration)`; `DetectBreak`; `serve_one_ignores_short_breaks`; `serve_one_writes_response_after_valid_break_and_mark` | Runtime requires >=12 ms break; adapter electrical validation still planned. |
+| 7.0 | After break, sensor detects 8.33 ms marking before address. | Sensor/bus | Partial | `serve_one_requires_mark_before_command`; `serve_one_writes_response_after_valid_break_and_mark` | Covered in blocking fake-bus runtime; broader polling/async runtime planned. |
+| 7.0 | Sensor wakes and detects command start within 100 ms after break. | Sensor/adapter | Partial | `serve_one_times_out_when_command_start_is_missing` | Blocking runtime uses `SENSOR_WAKE_MAX`; hardware validation still adapter-specific. |
 | 7.0 | Recorder releases data line within 7.5 ms after command. | Recorder/adapter | Partial | `release_line` call | Timing proof planned. |
-| 7.0 | Sensor marks 8.33 ms before response; first response byte starts within 15 ms after command stop bit. | Sensor/adapter | Planned | Constants only | State-machine test planned. |
-| 7.0 | Sensor releases data line within 7.5 ms after response. | Sensor/adapter | Planned | Trait exists | Timing proof planned. |
+| 7.0 | Sensor marks 8.33 ms before response; first response byte starts within 15 ms after command stop bit. | Sensor/adapter | Partial | `serve_one_writes_response_after_valid_break_and_mark` | Blocking runtime drives mark before response; exact first-byte timing depends on adapter write implementation. |
+| 7.0 | Sensor releases data line within 7.5 ms after response. | Sensor/adapter | Partial | `serve_one_writes_response_after_valid_break_and_mark` | Blocking runtime releases after write/flush; hardware timing validation remains adapter-specific. |
 | 7.0 | Max marking between characters is 1.66 ms. | Bus/recorder/sensor | Partial | Constants/read loop | Fake-time write/read enforcement planned. |
-| 7.0 | Sensors return to low-power standby after invalid address or 100 ms marking. | Sensor/bus | Partial | `BusEvent::Idle(Duration)`; `DetectIdle` | Sensor state-machine planned. |
+| 7.0 | Sensors return to low-power standby after invalid address or 100 ms marking. | Sensor/bus | Partial | `BusEvent::Idle(Duration)`; `DetectIdle`; `serve_one_returns_to_quiet_for_wrong_address`; `serve_one_times_out_when_command_start_is_missing` | Blocking runtime covers quiet outcomes; full low-power state modeling still planned. |
 | 7.0 | New sensor address or >87 ms marking requires break. | Recorder | Planned | Constants only | Retry/scheduler planned. |
 | 7.1 | D0 after service request within 87 ms does not require break; after >87 ms requires break. | Recorder | Partial | `d0_after_service_request_omits_initial_break` | >87 ms fake-time branch planned. |
 | 7.2 | Recorder must support retries. | Recorder | Partial | Basic retry test | Exact nested retry flow incomplete. |
@@ -148,7 +148,7 @@ Status legend:
 | 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Partial | `retry_timing_keeps_retry_gap_bounded_and_late_retry_after_break_edge` | Covered for default retry policy on ASCII transaction path; exact Appendix B state-machine coverage still planned. |
 | 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus/core | Partial | No-response and invalid parse paths; `BusEvent::{ParityError, FramingError, BusContention, Timeout}`; `Error::{ParityError, FramingError, BusContention, Timeout}` | Recorder retry integration for bus events planned. |
 | Appendix B | Recorder flow chart nested inner/outer retries. | Recorder | Partial | Basic retry loop | Needs exact state machine. |
-| Appendix B | Sensor flow chart standby, command parsing, processing, service request, abort paths. | Sensor | Partial | Initial responder | Needs event-driven state machine. |
+| Appendix B | Sensor flow chart standby, command parsing, processing, service request, abort paths. | Sensor | Partial | Initial responder; `serve_one_*` blocking runtime tests | Service-request scheduling and full state chart still incomplete. |
 
 ## Adapter And Platform Support
 
