@@ -50,6 +50,9 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo check --workspace --no-default-features
 ```
 
+`sdi12-core` also includes `proptest` integration tests for CRC roundtrips,
+7E1 packing, command writer/parser roundtrips, and parser no-panic coverage.
+
 See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
 `implementation_plan.md` for the remaining implementation plan. See
 `docs/hardware.md` for electrical-interface assumptions and hardware validation

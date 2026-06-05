@@ -76,7 +76,7 @@ Status legend:
 | 4.4.12 | CRC commands `MC`, `MCn`, `CC`, `CCn`, and `RCn` append CRC to data responses. | Core/recorder/sensor | Partial | Core CRC vectors; `starts_measurement_and_returns_data_with_crc`; `crc_concurrent_and_continuous_commands_append_crc`; `reads_continuous_crc_response` | Additional indexed-family tests still useful. |
 | 4.4.12 | CRC command produces same measurements as non-CRC variant. | Sensor/docs | Partial | `docs/sensor_handler_contract.md`; `crc_measurement_returns_same_values_as_non_crc_variant`; `crc_concurrent_and_continuous_commands_append_crc` | Framework carries CRC mode; handler owns semantic equivalence of measured values. |
 | 4.4.12.1 | CRC-16 algorithm initialized to zero with polynomial `0xA001`. | Core | Implemented | CRC spec examples |  |
-| 4.4.12.2 | CRC encoded as three ASCII characters after data before CR/LF. | Core | Implemented | CRC spec examples |  |
+| 4.4.12.2 | CRC encoded as three ASCII characters after data before CR/LF. | Core | Implemented | CRC spec examples; `crc_ascii_round_trips` |  |
 | 4.4.12 | Version 1.3+ sensors must support CRCs. | Sensor/compliance | Partial | Sensor can respond with CRC | Compliance profile planned. |
 
 ## Extended And Transparent Commands

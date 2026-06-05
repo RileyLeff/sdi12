@@ -23,6 +23,7 @@ embedded-io = { version = "0.7.1", default-features = false }
 embedded-io-async = { version = "0.7.0", default-features = false }
 embedded-hal = { version = "1.0.0", default-features = false }
 nb = "1.1.0"
+proptest = "1.11.0"
 serialport = { version = "4.9.0", default-features = false }
 sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features = false }
 sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }
