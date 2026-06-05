@@ -1,0 +1,600 @@
+#![cfg_attr(not(feature = "std"), no_std)]
+#![deny(unsafe_code)]
+
+pub use sdi12_bus as bus;
+pub use sdi12_core as protocol;
+
+use heapless::{String, Vec};
+use sdi12_bus::{
+    BlockingBus, Duration, FrameMode, INTER_CHARACTER_MAX, RESPONSE_START_MAX,
+    RETRY_RESPONSE_WAIT_MIN,
+};
+use sdi12_core::{
+    Address, AsciiValue, BinaryPacket, Command, DataResponse, Error as ProtocolError,
+    Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
+    Result as ProtocolResult,
+};
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RetryPolicy {
+    pub outer_attempts: u8,
+    pub inner_attempts: u8,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            outer_attempts: 3,
+            inner_attempts: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Error<E> {
+    Bus(E),
+    Protocol(ProtocolError),
+    NoResponse,
+    UnexpectedAddress {
+        expected: Address,
+        actual: Address,
+    },
+    IncompleteData {
+        expected: u16,
+        actual: u16,
+    },
+    TooManyValues,
+}
+
+impl<E> From<ProtocolError> for Error<E> {
+    fn from(value: ProtocolError) -> Self {
+        Self::Protocol(value)
+    }
+}
+
+pub type Result<T, E> = core::result::Result<T, Error<E>>;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct CollectedData<const N: usize> {
+    pub values: Vec<AsciiValue, N>,
+    pub fragments: u16,
+}
+
+pub struct Recorder<B> {
+    bus: B,
+    retries: RetryPolicy,
+}
+
+impl<B> Recorder<B> {
+    pub fn new(bus: B) -> Self {
+        Self {
+            bus,
+            retries: RetryPolicy::default(),
+        }
+    }
+
+    pub fn with_retries(bus: B, retries: RetryPolicy) -> Self {
+        Self { bus, retries }
+    }
+
+    pub fn into_inner(self) -> B {
+        self.bus
+    }
+
+    pub fn bus_mut(&mut self) -> &mut B {
+        &mut self.bus
+    }
+}
+
+impl<B> Recorder<B>
+where
+    B: BlockingBus,
+{
+    pub fn acknowledge<const BUF: usize>(&mut self, address: Address) -> Result<(), B::Error> {
+        let mut buf: Vec<u8, BUF> = Vec::new();
+        self.transact_command(
+            Command::Acknowledge {
+                target: sdi12_core::Target::Address(address),
+            },
+            &mut buf,
+            |line| sdi12_core::parse_ack_response(line) == Ok(address),
+        )?;
+        let actual = sdi12_core::parse_ack_response(buf.as_slice())?;
+        self.expect_address(address, actual)
+    }
+
+    pub fn query_address<const BUF: usize>(
+        &mut self,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<Address, B::Error> {
+        self.transact_command(Command::AddressQuery, buf, |line| {
+            sdi12_core::parse_ack_response(line).is_ok()
+        })?;
+        Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
+    }
+
+    pub fn change_address<const BUF: usize>(
+        &mut self,
+        address: Address,
+        new_address: Address,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<Address, B::Error> {
+        self.transact_command(
+            Command::ChangeAddress {
+                address,
+                new_address,
+            },
+            buf,
+            |line| sdi12_core::parse_ack_response(line).is_ok(),
+        )?;
+        Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
+    }
+
+    pub fn identify<'a, const BUF: usize>(
+        &mut self,
+        address: Address,
+        buf: &'a mut Vec<u8, BUF>,
+    ) -> Result<Identification<'a>, B::Error> {
+        self.transact_command(
+            Command::SendIdentification {
+                target: sdi12_core::Target::Address(address),
+            },
+            buf,
+            |line| matches_address(address, sdi12_core::parse_identification_response(line).map(|id| id.address)),
+        )?;
+        let identification = sdi12_core::parse_identification_response(buf.as_slice())?;
+        self.expect_address(address, identification.address)?;
+        Ok(identification)
+    }
+
+    pub fn start_measurement<const BUF: usize>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<MeasurementStatus, B::Error> {
+        let width = kind.count_width();
+        self.transact_command(
+            Command::StartMeasurement {
+                address,
+                kind,
+                identify: false,
+                parameter: None,
+            },
+            buf,
+            |line| {
+                matches_address(
+                    address,
+                    sdi12_core::parse_measurement_status_response(line, width)
+                        .map(|status| status.address),
+                )
+            },
+        )?;
+        let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
+        self.expect_address(address, status.address)?;
+        Ok(status)
+    }
+
+    pub fn identify_measurement<const BUF: usize>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<MeasurementStatus, B::Error> {
+        let width = kind.count_width();
+        self.transact_command(
+            Command::StartMeasurement {
+                address,
+                kind,
+                identify: true,
+                parameter: None,
+            },
+            buf,
+            |line| {
+                matches_address(
+                    address,
+                    sdi12_core::parse_measurement_status_response(line, width)
+                        .map(|status| status.address),
+                )
+            },
+        )?;
+        let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
+        self.expect_address(address, status.address)?;
+        Ok(status)
+    }
+
+    pub fn metadata_parameter<'a, const FIELDS: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        parameter: u16,
+        buf: &'a mut Vec<u8, BUF>,
+    ) -> Result<MetadataResponse<'a, FIELDS>, B::Error> {
+        let crc_expected = kind.expects_data_crc();
+        self.transact_command(
+            Command::StartMeasurement {
+                address,
+                kind,
+                identify: true,
+                parameter: Some(parameter),
+            },
+            buf,
+            |line| {
+                matches_address(
+                    address,
+                    sdi12_core::parse_metadata_response::<FIELDS>(line, crc_expected)
+                        .map(|response| response.address),
+                )
+            },
+        )?;
+        let response = sdi12_core::parse_metadata_response::<FIELDS>(buf.as_slice(), crc_expected)?;
+        self.expect_address(address, response.address)?;
+        Ok(response)
+    }
+
+    pub fn read_data_fragment<const VALUES: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u16,
+        crc_expected: bool,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<DataResponse<VALUES>, B::Error> {
+        self.transact_command(
+            Command::SendData {
+                address,
+                index,
+                binary: false,
+            },
+            buf,
+            |line| {
+                matches_address(
+                    address,
+                    sdi12_core::parse_data_response::<VALUES>(line, crc_expected)
+                        .map(|response| response.address),
+                )
+            },
+        )?;
+        let response = sdi12_core::parse_data_response::<VALUES>(buf.as_slice(), crc_expected)?;
+        self.expect_address(address, response.address)?;
+        Ok(response)
+    }
+
+    pub fn continuous<const VALUES: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u8,
+        crc: bool,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<DataResponse<VALUES>, B::Error> {
+        self.transact_command(
+            Command::StartMeasurement {
+                address,
+                kind: MeasurementKind::Continuous { index, crc },
+                identify: false,
+                parameter: None,
+            },
+            buf,
+            |line| {
+                matches_address(
+                    address,
+                    sdi12_core::parse_data_response::<VALUES>(line, crc)
+                        .map(|response| response.address),
+                )
+            },
+        )?;
+        let response = sdi12_core::parse_data_response::<VALUES>(buf.as_slice(), crc)?;
+        self.expect_address(address, response.address)?;
+        Ok(response)
+    }
+
+    pub fn collect_ascii<const TOTAL: usize, const FRAGMENT_VALUES: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<CollectedData<TOTAL>, B::Error> {
+        let status = self.start_measurement(address, kind, buf)?;
+        if !kind.is_concurrent() && status.seconds > 0 {
+            let _ = self.wait_for_service_request(address, status.seconds, buf)?;
+        } else if kind.is_concurrent() && status.seconds > 0 {
+            self.bus
+                .delay(Duration::from_millis(u64::from(status.seconds) * 1_000))
+                .map_err(Error::Bus)?;
+        }
+
+        let mut values = Vec::new();
+        let mut fragments = 0u16;
+        let max_index = if matches!(
+            kind,
+            MeasurementKind::HighVolumeAscii | MeasurementKind::HighVolumeBinary
+        ) {
+            999
+        } else {
+            9
+        };
+
+        for index in 0..=max_index {
+            let fragment =
+                self.read_data_fragment::<FRAGMENT_VALUES, BUF>(address, index, kind.expects_data_crc(), buf)?;
+            fragments += 1;
+            if fragment.values.is_empty() && status.count != 0 {
+                break;
+            }
+            for value in fragment.values {
+                values.push(value).map_err(|_| Error::TooManyValues)?;
+            }
+            if values.len() >= usize::from(status.count) {
+                break;
+            }
+        }
+
+        if values.len() < usize::from(status.count) {
+            return Err(Error::IncompleteData {
+                expected: status.count,
+                actual: values.len() as u16,
+            });
+        }
+
+        Ok(CollectedData { values, fragments })
+    }
+
+    pub fn start_high_volume_binary<const BUF: usize>(
+        &mut self,
+        address: Address,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<MeasurementStatus, B::Error> {
+        self.start_measurement(address, MeasurementKind::HighVolumeBinary, buf)
+    }
+
+    pub fn read_binary_packet<'a, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u16,
+        buf: &'a mut Vec<u8, BUF>,
+    ) -> Result<BinaryPacket<'a>, B::Error> {
+        let mut command = String::<16>::new();
+        Command::SendData {
+            address,
+            index,
+            binary: true,
+        }
+        .write_to(&mut command)?;
+
+        for outer in 0..self.retries.outer_attempts {
+            self.bus.send_break().map_err(Error::Bus)?;
+            for inner in 0..self.retries.inner_attempts {
+                if outer != 0 || inner != 0 {
+                    self.bus.delay(RETRY_RESPONSE_WAIT_MIN).map_err(Error::Bus)?;
+                }
+                self.send_command_bytes(command.as_bytes())?;
+                self.bus
+                    .set_frame_mode(FrameMode::Binary8N1)
+                    .map_err(Error::Bus)?;
+                match self.read_binary_response(buf) {
+                    Ok(()) => {
+                        let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
+                        self.expect_address(address, packet.address)?;
+                        return Ok(packet);
+                    }
+                    Err(Error::NoResponse) | Err(Error::Protocol(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Err(Error::NoResponse)
+    }
+
+    pub fn transparent_command<const BUF: usize>(
+        &mut self,
+        command: &[u8],
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<(), B::Error> {
+        if !command.ends_with(b"!") {
+            return Err(Error::Protocol(ProtocolError::MissingTerminator));
+        }
+        self.transact_line(command, buf, |_| true)
+    }
+
+    fn transact_command<const BUF: usize, F>(
+        &mut self,
+        command: Command<'_>,
+        buf: &mut Vec<u8, BUF>,
+        accept: F,
+    ) -> Result<(), B::Error>
+    where
+        F: FnMut(&[u8]) -> bool,
+    {
+        let mut encoded = String::<32>::new();
+        command.write_to(&mut encoded)?;
+        self.transact_line(encoded.as_bytes(), buf, accept)
+    }
+
+    fn transact_line<const BUF: usize, F>(
+        &mut self,
+        command: &[u8],
+        buf: &mut Vec<u8, BUF>,
+        mut accept: F,
+    ) -> Result<(), B::Error>
+    where
+        F: FnMut(&[u8]) -> bool,
+    {
+        for outer in 0..self.retries.outer_attempts {
+            self.bus.send_break().map_err(Error::Bus)?;
+            for inner in 0..self.retries.inner_attempts {
+                if outer != 0 || inner != 0 {
+                    self.bus.delay(RETRY_RESPONSE_WAIT_MIN).map_err(Error::Bus)?;
+                }
+                self.send_command_bytes(command)?;
+                match self.read_line(buf) {
+                    Ok(()) if accept(buf.as_slice()) => return Ok(()),
+                    Ok(()) | Err(Error::NoResponse) | Err(Error::Protocol(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Err(Error::NoResponse)
+    }
+
+    fn send_command_bytes(&mut self, command: &[u8]) -> Result<(), B::Error> {
+        self.bus.mark_before_command().map_err(Error::Bus)?;
+        self.bus
+            .write_all(FrameMode::Ascii7E1, command)
+            .map_err(Error::Bus)?;
+        self.bus.release_line().map_err(Error::Bus)
+    }
+
+    fn read_line<const BUF: usize>(&mut self, buf: &mut Vec<u8, BUF>) -> Result<(), B::Error> {
+        buf.clear();
+        let mut timeout = RESPONSE_START_MAX;
+        loop {
+            let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
+                return Err(Error::NoResponse);
+            };
+            buf.push(byte)
+                .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
+            if buf.len() >= 2 && buf[buf.len() - 2] == sdi12_core::CR && buf[buf.len() - 1] == sdi12_core::LF {
+                return Ok(());
+            }
+            timeout = INTER_CHARACTER_MAX;
+        }
+    }
+
+    fn read_binary_response<const BUF: usize>(&mut self, buf: &mut Vec<u8, BUF>) -> Result<(), B::Error> {
+        buf.clear();
+        for index in 0..4 {
+            let timeout = if index == 0 {
+                RESPONSE_START_MAX
+            } else {
+                INTER_CHARACTER_MAX
+            };
+            let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
+                return Err(Error::NoResponse);
+            };
+            buf.push(byte)
+                .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
+        }
+
+        let packet_size = u16::from_le_bytes([buf[1], buf[2]]) as usize;
+        let remaining = packet_size + 2;
+        for _ in 0..remaining {
+            let Some(byte) = self.bus.read_byte(INTER_CHARACTER_MAX).map_err(Error::Bus)? else {
+                return Err(Error::NoResponse);
+            };
+            buf.push(byte)
+                .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
+        }
+        Ok(())
+    }
+
+    fn wait_for_service_request<const BUF: usize>(
+        &mut self,
+        address: Address,
+        seconds: u16,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<bool, B::Error> {
+        buf.clear();
+        let first_timeout = Duration::from_millis(u64::from(seconds) * 1_000);
+        let Some(first) = self.bus.read_byte(first_timeout).map_err(Error::Bus)? else {
+            return Ok(false);
+        };
+        buf.push(first)
+            .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
+        let mut timeout = INTER_CHARACTER_MAX;
+        loop {
+            let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
+                return Err(Error::NoResponse);
+            };
+            buf.push(byte)
+                .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
+            if buf.len() >= 2 && buf[buf.len() - 2] == sdi12_core::CR && buf[buf.len() - 1] == sdi12_core::LF {
+                let actual = sdi12_core::parse_ack_response(buf.as_slice())?;
+                self.expect_address(address, actual)?;
+                return Ok(true);
+            }
+            timeout = INTER_CHARACTER_MAX;
+        }
+    }
+
+    fn expect_address(&self, expected: Address, actual: Address) -> Result<(), B::Error> {
+        if expected == actual {
+            Ok(())
+        } else {
+            Err(Error::UnexpectedAddress { expected, actual })
+        }
+    }
+}
+
+fn matches_address(expected: Address, parsed: ProtocolResult<Address>) -> bool {
+    parsed == Ok(expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdi12_bus::fake::{FakeBus, WriteOp};
+
+    #[test]
+    fn acknowledge_sends_break_and_command() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+        recorder.acknowledge::<8>(address).unwrap();
+        let bus = recorder.into_inner();
+        assert!(bus.writes().contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing)));
+        assert_eq!(bus.written_bytes(), b"0!");
+    }
+
+    #[test]
+    fn retries_after_no_response() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_read(sdi12_bus::fake::ReadOp::Timeout);
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+        recorder.acknowledge::<8>(address).unwrap();
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn collects_fragmented_measurement_from_spec() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00059\r\n");
+        bus.push_bytes(b"0\r\n");
+        bus.push_bytes(b"0+1.11+2.22+3.33+4.44+5.55+6.66\r\n");
+        bus.push_bytes(b"0+7.77+8.88+9.99\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 96> = Vec::new();
+        let data = recorder
+            .collect_ascii::<16, 16, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        assert_eq!(data.values.len(), 9);
+        assert_eq!(data.fragments, 2);
+        assert_eq!(data.values[8].as_str(), "+9.99");
+    }
+
+    #[test]
+    fn reads_high_volume_binary_packet() {
+        let address = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(&[
+            0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac,
+        ]);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();
+        assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!");
+        assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+}

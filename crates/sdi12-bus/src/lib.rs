@@ -1,0 +1,321 @@
+#![cfg_attr(not(feature = "std"), no_std)]
+#![deny(unsafe_code)]
+#![allow(async_fn_in_trait)]
+
+pub use sdi12_core as protocol;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct Duration {
+    micros: u64,
+}
+
+impl Duration {
+    pub const fn from_micros(micros: u64) -> Self {
+        Self { micros }
+    }
+
+    pub const fn from_millis(millis: u64) -> Self {
+        Self {
+            micros: millis * 1_000,
+        }
+    }
+
+    pub const fn as_micros(self) -> u64 {
+        self.micros
+    }
+
+    pub const fn as_millis(self) -> u64 {
+        self.micros / 1_000
+    }
+}
+
+pub const BAUD_RATE: u32 = 1200;
+pub const BIT_TIME_US: u64 = 833;
+pub const BYTE_TIME_7E1_US: u64 = 8_333;
+pub const BREAK_MIN: Duration = Duration::from_millis(12);
+pub const BREAK_RECOGNIZE_ALWAYS: Duration = Duration::from_millis(12);
+pub const BREAK_RECOGNIZE_NEVER_BELOW_US: u64 = 6_500;
+pub const MARK_BEFORE_COMMAND: Duration = Duration::from_micros(8_330);
+pub const MARK_BEFORE_RESPONSE: Duration = Duration::from_micros(8_330);
+pub const SENSOR_WAKE_MAX: Duration = Duration::from_millis(100);
+pub const RESPONSE_START_MAX: Duration = Duration::from_millis(15);
+pub const RECORDER_RELEASE_MAX: Duration = Duration::from_micros(7_500);
+pub const SENSOR_RELEASE_MAX: Duration = Duration::from_micros(7_500);
+pub const INTER_CHARACTER_MAX: Duration = Duration::from_micros(1_660);
+pub const IDLE_BEFORE_BREAK_REQUIRED: Duration = Duration::from_millis(87);
+pub const LOW_POWER_IDLE: Duration = Duration::from_millis(100);
+pub const RETRY_RESPONSE_WAIT_MIN: Duration = Duration::from_micros(16_670);
+pub const RECORDER_FLOWCHART_BREAK: Duration = Duration::from_micros(12_500);
+pub const RECORDER_FLOWCHART_RETRY_WINDOW: Duration = Duration::from_micros(112_500);
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum LineState {
+    Marking,
+    Spacing,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum FrameMode {
+    Ascii7E1,
+    Binary8N1,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum BusEvent {
+    Break,
+    Byte(u8),
+    Idle,
+}
+
+pub trait ErrorType {
+    type Error;
+}
+
+pub trait BlockingBus: ErrorType {
+    fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+    fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error>;
+    fn release_line(&mut self) -> Result<(), Self::Error>;
+    fn delay(&mut self, duration: Duration) -> Result<(), Self::Error>;
+    fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error>;
+    fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
+    fn flush(&mut self) -> Result<(), Self::Error>;
+
+    fn send_break(&mut self) -> Result<(), Self::Error> {
+        self.drive_line(LineState::Spacing)?;
+        self.delay(RECORDER_FLOWCHART_BREAK)?;
+        self.release_line()
+    }
+
+    fn mark_before_command(&mut self) -> Result<(), Self::Error> {
+        self.drive_line(LineState::Marking)?;
+        self.delay(MARK_BEFORE_COMMAND)
+    }
+
+    fn mark_before_response(&mut self) -> Result<(), Self::Error> {
+        self.drive_line(LineState::Marking)?;
+        self.delay(MARK_BEFORE_RESPONSE)
+    }
+
+    fn write_all(&mut self, mode: FrameMode, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.set_frame_mode(mode)?;
+        for &byte in bytes {
+            self.write_byte(byte)?;
+        }
+        self.flush()
+    }
+}
+
+pub trait BlockingResponderBus: BlockingBus {
+    fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error>;
+}
+
+pub trait PollingBus: ErrorType {
+    fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+    fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error>;
+    fn release_line(&mut self) -> Result<(), Self::Error>;
+    fn write_byte(&mut self, byte: u8) -> nb::Result<(), Self::Error>;
+    fn read_byte(&mut self) -> nb::Result<u8, Self::Error>;
+    fn flush(&mut self) -> nb::Result<(), Self::Error>;
+}
+
+pub trait PollingResponderBus: PollingBus {
+    fn poll_event(&mut self) -> nb::Result<BusEvent, Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncBus: ErrorType {
+    async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+    async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error>;
+    async fn release_line(&mut self) -> Result<(), Self::Error>;
+    async fn delay(&mut self, duration: Duration) -> Result<(), Self::Error>;
+    async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error>;
+    async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
+    async fn flush(&mut self) -> Result<(), Self::Error>;
+
+    async fn send_break(&mut self) -> Result<(), Self::Error> {
+        self.drive_line(LineState::Spacing).await?;
+        self.delay(RECORDER_FLOWCHART_BREAK).await?;
+        self.release_line().await
+    }
+
+    async fn mark_before_command(&mut self) -> Result<(), Self::Error> {
+        self.drive_line(LineState::Marking).await?;
+        self.delay(MARK_BEFORE_COMMAND).await
+    }
+
+    async fn mark_before_response(&mut self) -> Result<(), Self::Error> {
+        self.drive_line(LineState::Marking).await?;
+        self.delay(MARK_BEFORE_RESPONSE).await
+    }
+
+    async fn write_all(&mut self, mode: FrameMode, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.set_frame_mode(mode).await?;
+        for &byte in bytes {
+            self.write_byte(byte).await?;
+        }
+        self.flush().await
+    }
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncResponderBus: AsyncBus {
+    async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error>;
+}
+
+pub trait SerialLike {
+    type Error;
+
+    fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "std")]
+pub mod fake {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::vec::Vec;
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub enum ReadOp {
+        Byte(u8),
+        Timeout,
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub enum WriteOp {
+        SetFrameMode(FrameMode),
+        Drive(LineState),
+        Release,
+        Delay(Duration),
+        Byte(FrameMode, u8),
+        Flush,
+        Read(Duration),
+    }
+
+    #[derive(Debug, Default)]
+    pub struct FakeBus {
+        frame_mode: Option<FrameMode>,
+        reads: VecDeque<ReadOp>,
+        events: VecDeque<BusEvent>,
+        writes: Vec<WriteOp>,
+    }
+
+    impl FakeBus {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn push_read(&mut self, op: ReadOp) {
+            self.reads.push_back(op);
+        }
+
+        pub fn push_bytes(&mut self, bytes: &[u8]) {
+            for &byte in bytes {
+                self.push_read(ReadOp::Byte(byte));
+            }
+        }
+
+        pub fn push_event(&mut self, event: BusEvent) {
+            self.events.push_back(event);
+        }
+
+        pub fn writes(&self) -> &[WriteOp] {
+            &self.writes
+        }
+
+        pub fn written_bytes(&self) -> Vec<u8> {
+            self.writes
+                .iter()
+                .filter_map(|op| match *op {
+                    WriteOp::Byte(_, byte) => Some(byte),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        pub fn current_frame_mode(&self) -> Option<FrameMode> {
+            self.frame_mode
+        }
+    }
+
+    impl ErrorType for FakeBus {
+        type Error = ::core::convert::Infallible;
+    }
+
+    impl BlockingBus for FakeBus {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            self.frame_mode = Some(mode);
+            self.writes.push(WriteOp::SetFrameMode(mode));
+            Ok(())
+        }
+
+        fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+            self.writes.push(WriteOp::Drive(state));
+            Ok(())
+        }
+
+        fn release_line(&mut self) -> Result<(), Self::Error> {
+            self.writes.push(WriteOp::Release);
+            Ok(())
+        }
+
+        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.writes.push(WriteOp::Delay(duration));
+            Ok(())
+        }
+
+        fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+            self.writes.push(WriteOp::Byte(
+                self.frame_mode.unwrap_or(FrameMode::Ascii7E1),
+                byte,
+            ));
+            Ok(())
+        }
+
+        fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            self.writes.push(WriteOp::Read(timeout));
+            match self.reads.pop_front() {
+                Some(ReadOp::Byte(byte)) => Ok(Some(byte)),
+                Some(ReadOp::Timeout) | None => Ok(None),
+            }
+        }
+
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.writes.push(WriteOp::Flush);
+            Ok(())
+        }
+    }
+
+    impl BlockingResponderBus for FakeBus {
+        fn wait_for_event(&mut self, _timeout: Duration) -> Result<BusEvent, Self::Error> {
+            Ok(self.events.pop_front().unwrap_or(BusEvent::Idle))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fake::{FakeBus, WriteOp};
+
+    #[test]
+    fn break_drives_spacing_then_releases() {
+        let mut bus = FakeBus::new();
+        bus.send_break().unwrap();
+        assert_eq!(
+            bus.writes(),
+            &[
+                WriteOp::Drive(LineState::Spacing),
+                WriteOp::Delay(RECORDER_FLOWCHART_BREAK),
+                WriteOp::Release
+            ]
+        );
+    }
+
+    #[test]
+    fn write_all_records_frame_mode() {
+        let mut bus = FakeBus::new();
+        bus.write_all(FrameMode::Binary8N1, &[1, 2]).unwrap();
+        assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+        assert_eq!(bus.written_bytes(), vec![1, 2]);
+    }
+}

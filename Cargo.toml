@@ -1,0 +1,22 @@
+[workspace]
+members = [
+    "crates/sdi12-core",
+    "crates/sdi12-bus",
+    "crates/sdi12-recorder",
+    "crates/sdi12-sensor",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+heapless = { version = "0.9.3", default-features = false }
+embedded-io = { version = "0.7.1", default-features = false }
+embedded-io-async = { version = "0.7.0", default-features = false }
+nb = "1.1.0"
+sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features = false }
+sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }
+
