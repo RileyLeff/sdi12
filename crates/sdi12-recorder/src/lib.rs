@@ -1269,6 +1269,70 @@ mod tests {
     }
 
     #[test]
+    fn reads_high_volume_ascii_fragment_999_without_padded_index() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        let values = [AsciiValue::new("+9.99").unwrap()];
+        let mut line: heapless::String<32> = heapless::String::new();
+        sdi12_core::write_data_response_limited(
+            address,
+            &values,
+            true,
+            ValuesFieldLimit::Large,
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let response = recorder
+            .read_data_fragment::<4, 32>(address, 999, true, ValuesFieldLimit::Large, &mut buf)
+            .unwrap();
+
+        assert_eq!(response.values[0].as_str(), "+9.99");
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0D999!");
+    }
+
+    #[test]
+    fn collects_999_high_volume_ascii_fragments_without_padded_indices() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000999\r\n");
+
+        let values = [AsciiValue::new("+1").unwrap()];
+        for _ in 0..999 {
+            let mut line: heapless::String<16> = heapless::String::new();
+            sdi12_core::write_data_response_limited(
+                address,
+                &values,
+                true,
+                ValuesFieldLimit::Large,
+                &mut line,
+            )
+            .unwrap();
+            bus.push_bytes(line.as_bytes());
+        }
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let data = recorder
+            .collect_ascii::<999, 1, 32>(address, MeasurementKind::HighVolumeAscii, &mut buf)
+            .unwrap();
+
+        assert_eq!(data.values.len(), 999);
+        assert_eq!(data.fragments, 999);
+        let bus = recorder.into_inner();
+        let written = bus.written_bytes();
+        let written = core::str::from_utf8(written.as_slice()).unwrap();
+        assert!(written.starts_with("0HA!0D0!0D1!0D2!"));
+        assert!(written.ends_with("0D998!"));
+        assert!(!written.contains("0D099!"));
+        assert!(!written.contains("0D999!"));
+    }
+
+    #[test]
     fn reads_continuous_crc_response() {
         let address = Address::zero();
         let mut bus = FakeBus::new();
