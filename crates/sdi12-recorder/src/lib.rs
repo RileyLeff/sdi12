@@ -18,9 +18,9 @@ use sdi12_bus::{
     RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
-    Address, AsciiValue, BinaryPacket, Command, DataResponse, Error as ProtocolError,
-    ExtendedTextResponse, Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
-    Result as ProtocolResult, ValuesFieldLimit,
+    Address, AsciiValue, BinaryDataType, BinaryPacket, BinaryValue, Command, DataResponse,
+    Error as ProtocolError, ExtendedTextResponse, Identification, MeasurementKind,
+    MeasurementStatus, MetadataResponse, Result as ProtocolResult, ValuesFieldLimit,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -60,6 +60,13 @@ pub type Result<T, E> = core::result::Result<T, Error<E>>;
 pub struct CollectedData<const N: usize> {
     pub values: Vec<AsciiValue, N>,
     pub fragments: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectedBinaryData<const N: usize> {
+    pub values: Vec<BinaryValue, N>,
+    pub packets: u16,
+    pub data_type: Option<BinaryDataType>,
 }
 
 pub struct Recorder<B> {
@@ -472,6 +479,59 @@ where
         Err(Error::NoResponse)
     }
 
+    pub fn collect_binary<const TOTAL: usize, const PACKET_VALUES: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<CollectedBinaryData<TOTAL>, B::Error> {
+        let status = self.start_high_volume_binary(address, buf)?;
+        if status.seconds > 0 {
+            self.bus
+                .delay(Duration::from_millis(u64::from(status.seconds) * 1_000))
+                .map_err(Error::Bus)?;
+        }
+
+        let mut values = Vec::new();
+        let mut packets = 0u16;
+        let mut data_type = None;
+
+        for index in 0..=sdi12_core::MAX_HIGH_VOLUME_ASCII_VALUES {
+            let packet = self.read_binary_packet(address, index, buf)?;
+            packets += 1;
+            if packet.data_type == BinaryDataType::InvalidRequest && packet.payload.is_empty() {
+                break;
+            }
+            if let Some(expected) = data_type {
+                if packet.data_type != expected {
+                    return Err(Error::Protocol(ProtocolError::InvalidValue));
+                }
+            } else {
+                data_type = Some(packet.data_type);
+            }
+
+            let decoded = packet.decode_values::<PACKET_VALUES>()?;
+            for value in decoded {
+                values.push(value).map_err(|_| Error::TooManyValues)?;
+            }
+            if values.len() >= usize::from(status.count) {
+                break;
+            }
+        }
+
+        if values.len() < usize::from(status.count) {
+            return Err(Error::IncompleteData {
+                expected: status.count,
+                actual: values.len() as u16,
+            });
+        }
+
+        Ok(CollectedBinaryData {
+            values,
+            packets,
+            data_type,
+        })
+    }
+
     pub fn transparent_command<const BUF: usize>(
         &mut self,
         command: &[u8],
@@ -855,6 +915,38 @@ mod tests {
         assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"1DB0!");
+        assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+
+    #[test]
+    fn collects_high_volume_binary_values() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000002\r\n");
+
+        let mut packet: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_values_packet(
+            address,
+            &[BinaryValue::I16(-1), BinaryValue::I16(1)],
+            &mut packet,
+        )
+        .unwrap();
+        bus.push_bytes(packet.as_slice());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let data = recorder
+            .collect_binary::<4, 4, 32>(address, &mut buf)
+            .unwrap();
+        assert_eq!(
+            data.values.as_slice(),
+            &[BinaryValue::I16(-1), BinaryValue::I16(1)]
+        );
+        assert_eq!(data.packets, 1);
+        assert_eq!(data.data_type, Some(BinaryDataType::I16));
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
     }
 

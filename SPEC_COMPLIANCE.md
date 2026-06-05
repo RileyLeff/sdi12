@@ -99,14 +99,14 @@ Status legend:
 | 5.1 | High-volume ASCII `aHA!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors; `high_volume_ascii_returns_three_digit_status_and_crc_data`; `collects_high_volume_ascii_with_crc_fragments` | Scheduler timing still partial. |
 | 5.1 | High-volume ASCII data uses `D0 ... D999`, no leading zeros. | Core/recorder/sensor | Partial | Parser supports `D999`; `collects_high_volume_ascii_with_crc_fragments` | Full 999-fragment stress test planned. |
 | 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc`; `ValuesFieldLimit::Large`; `collects_high_volume_ascii_with_crc_fragments`; `high_volume_ascii_returns_three_digit_status_and_crc_data` |  |
-| 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end tests partial. |
-| 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser, recorder binary test, `command_builders_encode_all_command_families` | Runtime frame switching remains partial. |
+| 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors; `collects_high_volume_binary_values`; `binary_high_volume_packet_round_trip` | Scheduler timing still partial. |
+| 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser, recorder binary tests, `command_builders_encode_all_command_families`, `collects_high_volume_binary_values` | Runtime frame switching remains partial. |
 | 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
 | 5.2 | Binary packet: address, 16-bit little-endian size, data type, <=1000 byte payload, 16-bit little-endian CRC. | Core | Implemented | Binary packet vectors |  |
 | 5.2 | Empty invalid DB packet has address, zero size, zero data type, CRC. | Core | Implemented | Binary packet vectors |  |
 | 5.2.1 | Binary data types 0-10 supported. | Core | Implemented | `writes_and_decodes_all_binary_value_types`; binary packet vectors | Core exposes raw packet APIs and typed `BinaryValue` helpers. |
 | 5.3 | High-volume commands are concurrent commands. | Core/recorder/sensor | Partial | `is_concurrent` | Scheduler incomplete. |
-| 5.4 | Version 1.4 recorders must support high-volume commands. | Recorder/compliance | Partial | Initial APIs | Full scheduler/fragmentation incomplete. |
+| 5.4 | Version 1.4 recorders must support high-volume commands. | Recorder/compliance | Partial | `collects_high_volume_ascii_with_crc_fragments`; `collects_high_volume_binary_values` | Full scheduler stress coverage incomplete. |
 | 5.4 | Sensors not supporting high-volume should return `a000000`. | Sensor | Planned | None | Default profile needed. |
 
 ## Metadata Commands
