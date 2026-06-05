@@ -50,6 +50,7 @@ pub enum Error<E> {
     UnexpectedAddress { expected: Address, actual: Address },
     IncompleteData { expected: u16, actual: u16 },
     MeasurementAborted,
+    MeasurementNotReady,
     TooManyValues,
 }
 
@@ -72,6 +73,57 @@ pub struct CollectedBinaryData<const N: usize> {
     pub values: Vec<BinaryValue, N>,
     pub packets: u16,
     pub data_type: Option<BinaryDataType>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum MeasurementReadiness {
+    Immediate,
+    WaitingForServiceRequest,
+    WaitingForProcessingTime,
+    ServiceRequestReceived,
+    ProcessingTimeElapsed,
+}
+
+impl MeasurementReadiness {
+    pub const fn is_ready(self) -> bool {
+        matches!(
+            self,
+            Self::Immediate | Self::ServiceRequestReceived | Self::ProcessingTimeElapsed
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct MeasurementSession {
+    pub address: Address,
+    pub kind: MeasurementKind,
+    pub status: MeasurementStatus,
+    readiness: MeasurementReadiness,
+}
+
+impl MeasurementSession {
+    pub const fn readiness(self) -> MeasurementReadiness {
+        self.readiness
+    }
+
+    pub const fn ready_for_data(self) -> bool {
+        self.readiness.is_ready()
+    }
+
+    pub const fn service_request_received(self) -> bool {
+        matches!(self.readiness, MeasurementReadiness::ServiceRequestReceived)
+    }
+
+    pub const fn requires_recorder_lockout(self) -> bool {
+        matches!(
+            self.readiness,
+            MeasurementReadiness::WaitingForServiceRequest
+        )
+    }
+
+    pub const fn allows_other_sensor_traffic(self) -> bool {
+        !self.requires_recorder_lockout()
+    }
 }
 
 pub struct Recorder<B> {
@@ -192,6 +244,58 @@ where
         let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
         self.expect_address(address, status.address)?;
         Ok(status)
+    }
+
+    pub fn start_measurement_session<const BUF: usize>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<MeasurementSession, B::Error> {
+        let status = self.start_measurement(address, kind, buf)?;
+        let readiness = if status.seconds == 0 {
+            MeasurementReadiness::Immediate
+        } else if kind.is_concurrent() {
+            MeasurementReadiness::WaitingForProcessingTime
+        } else {
+            MeasurementReadiness::WaitingForServiceRequest
+        };
+        Ok(MeasurementSession {
+            address,
+            kind,
+            status,
+            readiness,
+        })
+    }
+
+    pub fn wait_for_measurement_ready<const BUF: usize>(
+        &mut self,
+        session: &mut MeasurementSession,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<MeasurementReadiness, B::Error> {
+        match session.readiness {
+            MeasurementReadiness::WaitingForServiceRequest => {
+                let received =
+                    self.wait_for_service_request(session.address, session.status.seconds, buf)?;
+                session.readiness = if received {
+                    MeasurementReadiness::ServiceRequestReceived
+                } else {
+                    MeasurementReadiness::ProcessingTimeElapsed
+                };
+            }
+            MeasurementReadiness::WaitingForProcessingTime => {
+                self.bus
+                    .delay(Duration::from_millis(
+                        u64::from(session.status.seconds) * 1_000,
+                    ))
+                    .map_err(Error::Bus)?;
+                session.readiness = MeasurementReadiness::ProcessingTimeElapsed;
+            }
+            MeasurementReadiness::Immediate
+            | MeasurementReadiness::ServiceRequestReceived
+            | MeasurementReadiness::ProcessingTimeElapsed => {}
+        }
+        Ok(session.readiness)
     }
 
     pub fn identify_measurement<const BUF: usize>(
@@ -395,54 +499,64 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
-        let status = self.start_measurement(address, kind, buf)?;
-        let service_request_received = if !kind.is_concurrent() && status.seconds > 0 {
-            self.wait_for_service_request(address, status.seconds, buf)?
-        } else if kind.is_concurrent() && status.seconds > 0 {
-            self.bus
-                .delay(Duration::from_millis(u64::from(status.seconds) * 1_000))
-                .map_err(Error::Bus)?;
-            false
-        } else {
-            false
-        };
+        let mut session = self.start_measurement_session(address, kind, buf)?;
+        self.wait_for_measurement_ready(&mut session, buf)?;
+        self.collect_ascii_from_session::<TOTAL, FRAGMENT_VALUES, BUF>(&session, buf)
+    }
 
+    pub fn collect_ascii_from_session<
+        const TOTAL: usize,
+        const FRAGMENT_VALUES: usize,
+        const BUF: usize,
+    >(
+        &mut self,
+        session: &MeasurementSession,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<CollectedData<TOTAL>, B::Error> {
+        if !session.ready_for_data() {
+            return Err(Error::MeasurementNotReady);
+        }
         let mut values = Vec::new();
         let mut fragments = 0u16;
+
+        if session.status.count == 0 {
+            return Ok(CollectedData { values, fragments });
+        }
+
         let max_index = if matches!(
-            kind,
+            session.kind,
             MeasurementKind::HighVolumeAscii | MeasurementKind::HighVolumeBinary
         ) {
             999
         } else {
             9
         };
-        let limit = kind.values_field_limit();
+        let limit = session.kind.values_field_limit();
 
         for index in 0..=max_index {
             let fragment = self.read_data_fragment_inner::<FRAGMENT_VALUES, BUF>(
-                address,
+                session.address,
                 index,
-                kind.expects_data_crc(),
+                session.kind.expects_data_crc(),
                 limit,
                 buf,
-                !(service_request_received && index == 0),
+                !(session.service_request_received() && index == 0),
             )?;
             fragments += 1;
-            if fragment.values.is_empty() && status.count != 0 {
+            if fragment.values.is_empty() && session.status.count != 0 {
                 return Err(Error::MeasurementAborted);
             }
             for value in fragment.values {
                 values.push(value).map_err(|_| Error::TooManyValues)?;
             }
-            if values.len() >= usize::from(status.count) {
+            if values.len() >= usize::from(session.status.count) {
                 break;
             }
         }
 
-        if values.len() < usize::from(status.count) {
+        if values.len() < usize::from(session.status.count) {
             return Err(Error::IncompleteData {
-                expected: status.count,
+                expected: session.status.count,
                 actual: values.len() as u16,
             });
         }
@@ -1052,6 +1166,138 @@ mod tests {
             .count();
         assert_eq!(breaks, 1);
         assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[test]
+    fn measurement_session_tracks_lockout_until_service_request_or_ttt() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_read(ReadOp::Timeout);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(
+            session.readiness(),
+            MeasurementReadiness::WaitingForServiceRequest
+        );
+        assert!(session.requires_recorder_lockout());
+        assert!(!session.allows_other_sensor_traffic());
+
+        let readiness = recorder
+            .wait_for_measurement_ready(&mut session, &mut buf)
+            .unwrap();
+
+        assert_eq!(readiness, MeasurementReadiness::ProcessingTimeElapsed);
+        assert!(session.ready_for_data());
+        assert!(!session.requires_recorder_lockout());
+        assert!(session.allows_other_sensor_traffic());
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0M!");
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Read(Duration::from_millis(1_000)))
+        );
+    }
+
+    #[test]
+    fn concurrent_measurement_session_allows_other_sensor_traffic_while_waiting() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"000512\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(
+            session.readiness(),
+            MeasurementReadiness::WaitingForProcessingTime
+        );
+        assert!(session.allows_other_sensor_traffic());
+
+        let readiness = recorder
+            .wait_for_measurement_ready(&mut session, &mut buf)
+            .unwrap();
+
+        assert_eq!(readiness, MeasurementReadiness::ProcessingTimeElapsed);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0C!");
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Delay(Duration::from_millis(5_000)))
+        );
+    }
+
+    #[test]
+    fn collect_ascii_from_unready_session_reports_not_ready() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"000501\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        let error = recorder
+            .collect_ascii_from_session::<4, 4, 32>(&session, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::MeasurementNotReady);
+    }
+
+    #[test]
+    fn zero_count_collection_does_not_send_data_command() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00000\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let data = recorder
+            .collect_ascii::<4, 4, 32>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 1,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert!(data.values.is_empty());
+        assert_eq!(data.fragments, 0);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0M1!");
     }
 
     #[test]

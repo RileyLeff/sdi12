@@ -41,6 +41,20 @@ Defaults are intentionally empty. Common facade features:
 Chip-specific adapters will land as opt-in crates/features rather than default
 dependencies.
 
+## Recorder Scheduling
+
+`sdi12-recorder` exposes `MeasurementSession` for measurement workflows that
+need to reason about SDI-12 lockout and concurrent scheduling. A normal `M`,
+`MC`, or `V` session with nonzero `ttt` reports a service-request wait that
+requires recorder lockout until either the service request arrives or the full
+processing interval elapses. Concurrent and high-volume sessions report a
+processing-time wait that allows other-sensor traffic.
+
+The convenience `collect_ascii` path uses the same session state internally.
+Applications with their own schedulers can call `start_measurement_session`,
+inspect readiness/lockout state, call `wait_for_measurement_ready`, and then
+collect data from the ready session.
+
 ## Validation
 
 Current baseline:
