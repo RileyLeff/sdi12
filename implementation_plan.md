@@ -86,6 +86,8 @@ crates/
   sdi12-adapter-packed-uart/
   sdi12-adapter-embedded-io/
   sdi12-adapter-serialport/
+  sdi12-adapter-linux-gpio/
+  sdi12-adapter-rppal/
   sdi12-adapter-embassy-rp/
   sdi12-adapter-embassy-stm32/
   sdi12-adapter-esp/
@@ -96,6 +98,9 @@ Examples:
 ```text
 examples/
   linux-serial-recorder/
+  linux-gpio-recorder/
+  raspberry-pi-recorder/
+  raspberry-pi-sensor/
   bitbang-recorder/
   bitbang-sensor/
   embassy-rp-pio-recorder/
@@ -134,6 +139,8 @@ Facade feature flags:
 - `packed-uart`
 - `embedded-io`
 - `serialport`
+- `linux-gpio`
+- `rppal`
 - `embassy-rp-pio`
 - `embassy-stm32-uart`
 - `esp-uart`
@@ -406,15 +413,60 @@ Limitations:
 
 Use case:
 
-- Desktop recorder and future CLI.
+- Desktop/Linux recorder and future CLI.
 
 Capabilities:
 
 - Host-side testing with USB SDI-12 adapters.
+- Raspberry Pi or Linux SBC recorder support when SDI-12 is accessed through a USB or UART-attached adapter that handles the electrical layer.
 
 Risks:
 
 - Real adapter behavior varies widely.
+- Host serial APIs may not expose all parity, break, idle, line-release, or contention details needed for strict sensor/responder mode.
+
+### Linux GPIO adapter
+
+Use case:
+
+- Full-fat Linux SBCs, including Raspberry Pi-class boards, using Linux GPIO access rather than MCU HALs.
+
+Dependencies:
+
+- `std`.
+- A Linux GPIO backend such as `gpio-cdev` or `libgpiod` bindings.
+- A monotonic clock/timer suitable for fake-time tests and best-effort real-time delays.
+
+Capabilities:
+
+- Recorder support where line drive/release, break generation, and read timing can be implemented reliably enough.
+- Potential sensor/responder support when break and idle detection are available and timing can be validated on the target OS/kernel.
+- Useful for Raspberry Pi deployments where a full Linux computer is the logger/controller.
+
+Risks:
+
+- Linux userspace scheduling jitter may violate SDI-12 responder timing.
+- GPIO edge timestamp quality varies by kernel, library, and board.
+- Sensor/responder mode on Linux should be treated as hardware/OS validation dependent.
+
+### Raspberry Pi rppal adapter
+
+Use case:
+
+- Raspberry Pi SBCs using `rppal` GPIO and UART support.
+
+Capabilities:
+
+- First-class Raspberry Pi recorder support for field loggers, bench tools, and local gateways.
+- GPIO-backed break generation and line release where the electrical interface supports it.
+- UART-backed recorder support when parity/frame-mode switching is exposed sufficiently.
+- Possible sensor/responder mode with documented real-time limitations and hardware validation.
+
+Risks:
+
+- Raspberry Pi Linux is not a real-time environment by default.
+- UART, GPIO, and line-inversion behavior differ across Pi models and OS configuration.
+- Strict responder timing may require careful configuration, a helper peripheral, a kernel/daemon approach, or an external adapter.
 
 ### Embassy RP PIO adapter
 
@@ -464,12 +516,21 @@ Risks:
 - ESP family differences.
 - Async/blocking mode differences.
 
+### Linux SBC support policy
+
+Linux SBC support is first-class, not merely a side effect of desktop serial support.
+
+Recorder mode should be pursued aggressively for Raspberry Pi and generic Linux boards because the timing requirements are more achievable through UART, USB SDI-12 adapters, GPIO-assisted break generation, or external interface circuits.
+
+Sensor/responder mode should also be designed for, but strict compliance depends on break detection, idle detection, line release, and response timing under a non-real-time OS. If those cannot be proven without hardware, Linux sensor/responder support should stop at the hardware validation boundary for that adapter while core responder logic continues to completion.
+
 Acceptance criteria:
 
 - Each adapter declares capabilities in types.
 - Each adapter has at least one example.
 - Generic adapters have host/fake tests where possible.
 - Chip-specific adapters compile for their target examples in CI or documented local commands.
+- Linux SBC adapters document whether they are recorder-only, best-effort responder-capable, or validated responder-capable.
 
 ## Phase 7: Testing Strategy
 
@@ -523,6 +584,8 @@ Examples:
 - Pico PIO recorder.
 - Pico PIO sensor.
 - Desktop serial recorder.
+- Raspberry Pi recorder.
+- Raspberry Pi sensor or responder feasibility example, clearly marked as hardware/OS validation dependent if strict timing has not been proven.
 
 Acceptance criteria:
 
@@ -564,6 +627,8 @@ Before first public release:
 - Should responder measurement callbacks be synchronous only at first, with an async responder added later?
 - How should we model bus contention in adapters that cannot directly detect it?
 - What hardware should be used for the first hardware-in-loop test setup?
+- Should Raspberry Pi responder mode use userspace GPIO, UART plus helper GPIO, a small companion MCU/PIO-style peripheral, or a kernel/daemon-assisted approach?
+- Which Linux GPIO backend should be the default: `gpio-cdev`, `libgpiod`, `rppal`, or multiple adapters?
 
 ## Near-Term Milestones
 
@@ -574,5 +639,6 @@ Before first public release:
 5. Implement exact sensor standby/wake state machine.
 6. Add generic bitbang adapter.
 7. Add packed UART adapter.
-8. Add Embassy RP PIO adapter.
-9. Add first hardware smoke example.
+8. Add Linux/Raspberry Pi recorder adapter.
+9. Add Embassy RP PIO adapter.
+10. Add first hardware smoke example.
