@@ -146,7 +146,7 @@ Status legend:
 | 7.2 | Recorder must support retries. | Recorder | Partial | Basic retry test | Exact nested retry flow incomplete. |
 | 7.2 | Retry wait is at least 16.67 ms and no more than 87 ms after command. | Recorder | Partial | Constants/basic delay | Exact fake-time tests planned. |
 | 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Planned | None | Appendix B flow implementation planned. |
-| 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus | Partial | No-response and invalid parse paths; `BusEvent::{ParityError, FramingError, BusContention, Timeout}` | Recorder retry integration for bus events planned. |
+| 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus/core | Partial | No-response and invalid parse paths; `BusEvent::{ParityError, FramingError, BusContention, Timeout}`; `Error::{ParityError, FramingError, BusContention, Timeout}` | Recorder retry integration for bus events planned. |
 | Appendix B | Recorder flow chart nested inner/outer retries. | Recorder | Partial | Basic retry loop | Needs exact state machine. |
 | Appendix B | Sensor flow chart standby, command parsing, processing, service request, abort paths. | Sensor | Partial | Initial responder | Needs event-driven state machine. |
 

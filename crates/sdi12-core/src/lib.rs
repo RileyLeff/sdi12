@@ -46,6 +46,10 @@ pub enum Error {
     InvalidValue,
     InvalidCrc,
     CrcMismatch { expected: u16, actual: u16 },
+    ParityError,
+    FramingError,
+    BusContention,
+    Timeout,
     TooLong,
     TooManyValues,
     TooManyFields,
@@ -54,6 +58,48 @@ pub enum Error {
     PacketSizeMismatch,
     UnsupportedDataType,
 }
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("empty input"),
+            Self::MissingTerminator => f.write_str("missing command terminator"),
+            Self::MissingCrlf => f.write_str("missing CRLF terminator"),
+            Self::MissingStx => f.write_str("missing STX marker"),
+            Self::MissingEtx => f.write_str("missing ETX marker"),
+            Self::NonAscii => f.write_str("non-ASCII byte"),
+            Self::NonPrintable => f.write_str("non-printable byte"),
+            Self::InvalidAddress => f.write_str("invalid address"),
+            Self::InvalidCommand => f.write_str("invalid command"),
+            Self::UnsupportedCommand => f.write_str("unsupported command"),
+            Self::InvalidDigit => f.write_str("invalid digit"),
+            Self::InvalidLength => f.write_str("invalid length"),
+            Self::InvalidNumber => f.write_str("invalid number"),
+            Self::InvalidValue => f.write_str("invalid value"),
+            Self::InvalidCrc => f.write_str("invalid CRC characters"),
+            Self::CrcMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "CRC mismatch: expected {expected:#06x}, actual {actual:#06x}"
+                )
+            }
+            Self::ParityError => f.write_str("parity error"),
+            Self::FramingError => f.write_str("framing error"),
+            Self::BusContention => f.write_str("bus contention"),
+            Self::Timeout => f.write_str("timeout"),
+            Self::TooLong => f.write_str("buffer too long"),
+            Self::TooManyValues => f.write_str("too many values"),
+            Self::TooManyFields => f.write_str("too many fields"),
+            Self::MissingSemicolon => f.write_str("missing semicolon"),
+            Self::PayloadTooLarge => f.write_str("payload too large"),
+            Self::PacketSizeMismatch => f.write_str("packet size mismatch"),
+            Self::UnsupportedDataType => f.write_str("unsupported binary data type"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for Error {}
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -2060,6 +2106,23 @@ mod tests {
         for command in [b"?I!".as_slice(), b"?M!".as_slice(), b"?XHELP!".as_slice()] {
             assert_eq!(parse_command(command).unwrap_err(), Error::InvalidCommand);
         }
+    }
+
+    #[test]
+    fn error_display_names_transport_error_taxonomy() {
+        assert_eq!(Error::ParityError.to_string().as_str(), "parity error");
+        assert_eq!(Error::FramingError.to_string().as_str(), "framing error");
+        assert_eq!(Error::BusContention.to_string().as_str(), "bus contention");
+        assert_eq!(Error::Timeout.to_string().as_str(), "timeout");
+        assert_eq!(
+            Error::CrcMismatch {
+                expected: 0x1234,
+                actual: 0xabcd,
+            }
+            .to_string()
+            .as_str(),
+            "CRC mismatch: expected 0x1234, actual 0xabcd"
+        );
     }
 
     #[test]
