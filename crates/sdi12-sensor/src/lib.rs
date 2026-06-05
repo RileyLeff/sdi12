@@ -13,8 +13,8 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX, MARK_BEFORE_COMMAND,
-    SENSOR_WAKE_MAX,
+    BlockingBus, BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX,
+    MARK_BEFORE_COMMAND, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
@@ -348,6 +348,23 @@ where
         }
     }
 
+    pub fn serve_service_request<B, const ASCII: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<bool, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingBus,
+    {
+        let Some(response) = self
+            .service_request::<ASCII>()
+            .map_err(RuntimeError::Sensor)?
+        else {
+            return Ok(false);
+        };
+        self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
+        Ok(true)
+    }
+
     fn handle_parsed_command<const ASCII: usize, const BINARY: usize>(
         &mut self,
         command: Command<'_>,
@@ -452,7 +469,7 @@ where
         bytes: &[u8],
     ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
     where
-        B: BlockingResponderBus,
+        B: BlockingBus,
     {
         bus.mark_before_response().map_err(RuntimeError::Bus)?;
         bus.write_all(mode, bytes).map_err(RuntimeError::Bus)?;
@@ -1161,6 +1178,39 @@ mod tests {
             let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
 
             assert_eq!(outcome, ServeOutcome::IgnoredCommand);
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_service_request_writes_one_shot_request_when_due() {
+            let mut responder = Responder::new(MockSensor::delayed());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: true
+                    }
+                }
+            );
+
+            assert!(responder.serve_service_request::<_, 8>(&mut bus).unwrap());
+            assert!(!responder.serve_service_request::<_, 8>(&mut bus).unwrap());
+            assert_eq!(bus.written_bytes(), b"00011\r\n0\r\n");
+        }
+
+        #[test]
+        fn serve_service_request_is_quiet_when_not_due() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            responder.handle_command::<64, 64>(b"0M!").unwrap();
+
+            assert!(!responder.serve_service_request::<_, 8>(&mut bus).unwrap());
             assert!(bus.written_bytes().is_empty());
         }
     }
