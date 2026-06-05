@@ -14,8 +14,8 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingBus, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode, INTER_CHARACTER_MAX,
-    RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
+    BlockingBus, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
+    INTER_CHARACTER_MAX, RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, BinaryPacket, BinaryValue, Command, DataResponse,
@@ -303,6 +303,20 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<DataResponse<VALUES>, B::Error> {
         self.read_data_fragment_inner(address, index, crc_expected, limit, buf, true)
+    }
+
+    pub fn read_data_fragment_after_service_request<const VALUES: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u16,
+        crc_expected: bool,
+        limit: ValuesFieldLimit,
+        elapsed_since_service_request: Duration,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<DataResponse<VALUES>, B::Error> {
+        let initial_break =
+            index != 0 || elapsed_since_service_request > IDLE_BEFORE_BREAK_REQUIRED;
+        self.read_data_fragment_inner(address, index, crc_expected, limit, buf, initial_break)
     }
 
     fn read_data_fragment_inner<const VALUES: usize, const BUF: usize>(
@@ -959,6 +973,62 @@ mod tests {
             .count();
         assert_eq!(breaks, 1);
         assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[test]
+    fn d0_after_recent_service_request_can_be_read_without_break() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let response = recorder
+            .read_data_fragment_after_service_request::<4, 32>(
+                address,
+                0,
+                false,
+                ValuesFieldLimit::Standard,
+                Duration::from_millis(86),
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(response.values[0].as_str(), "+1.23");
+        let bus = recorder.into_inner();
+        assert!(
+            !bus.writes()
+                .contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing))
+        );
+        assert_eq!(bus.written_bytes(), b"0D0!");
+    }
+
+    #[test]
+    fn d0_after_stale_service_request_uses_break() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let response = recorder
+            .read_data_fragment_after_service_request::<4, 32>(
+                address,
+                0,
+                false,
+                ValuesFieldLimit::Standard,
+                IDLE_BEFORE_BREAK_REQUIRED.saturating_add(Duration::from_micros(1)),
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(response.values[0].as_str(), "+1.23");
+        let bus = recorder.into_inner();
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing))
+        );
+        assert_eq!(bus.written_bytes(), b"0D0!");
     }
 
     #[test]
