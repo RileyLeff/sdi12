@@ -1059,6 +1059,23 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_indexed_measurement_commands_return_zero_count_status() {
+        let mut responder = Responder::new(UnsupportedSensor);
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0M1!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00000\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0MC9!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00000\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0C1!").unwrap();
+        assert_eq!(response.as_ascii(), Some("000000\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0CC9!").unwrap();
+        assert_eq!(response.as_ascii(), Some("000000\r\n"));
+    }
+
+    #[test]
     fn unsupported_continuous_measurement_returns_address_only_response() {
         let mut responder = Responder::new(UnsupportedSensor);
 

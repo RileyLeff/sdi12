@@ -65,8 +65,8 @@ Status legend:
 | 4.4.8 | Sensor must not split an individual data value across D responses. | Sensor/core | Partial | `fragment_ascii_values`; `fragments_ascii_values_without_splitting_values` | Responder does not yet auto-fragment handler data. |
 | 4.4.8 | Empty valid D response means measurement aborted. | Core/sensor/recorder | Partial | Sensor abort test | Recorder interpretation needs tests. |
 | 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser, recorder methods, metadata polling test, `unsupported_continuous_measurement_returns_address_only_response` | Broader indexed coverage still useful. |
-| 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
-| 4.4.10 | Additional `C1 ... C9` supported; unsupported returns `a00000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
+| 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser; `unsupported_indexed_measurement_commands_return_zero_count_status` | Recorder flow coverage still partial. |
+| 4.4.10 | Additional `C1 ... C9` supported; unsupported returns `a00000`. | Core/sensor/recorder | Partial | Parser; `unsupported_indexed_measurement_commands_return_zero_count_status` | Recorder flow coverage still partial. |
 | 4.4.11 | Verification `aV!` returns M-style status and D-style diagnostic data. | Core/sensor/recorder | Partial | Parser/status code | End-to-end tests planned. |
 
 ## CRC
