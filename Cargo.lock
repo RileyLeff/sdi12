@@ -131,10 +131,19 @@ dependencies = [
 name = "sdi12"
 version = "0.1.0"
 dependencies = [
+ "sdi12-adapter-packed-uart",
  "sdi12-bus",
  "sdi12-core",
  "sdi12-recorder",
  "sdi12-sensor",
+]
+
+[[package]]
+name = "sdi12-adapter-packed-uart"
+version = "0.1.0"
+dependencies = [
+ "sdi12-bus",
+ "sdi12-core",
 ]
 
 [[package]]

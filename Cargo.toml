@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/sdi12",
+    "crates/sdi12-adapter-packed-uart",
     "crates/sdi12-core",
     "crates/sdi12-bus",
     "crates/sdi12-recorder",
@@ -22,3 +23,4 @@ sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features =
 sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }
 sdi12-recorder = { path = "crates/sdi12-recorder", version = "0.1.0", default-features = false }
 sdi12-sensor = { path = "crates/sdi12-sensor", version = "0.1.0", default-features = false }
+sdi12-adapter-packed-uart = { path = "crates/sdi12-adapter-packed-uart", version = "0.1.0", default-features = false }
