@@ -901,6 +901,33 @@ mod tests {
     }
 
     #[test]
+    fn reads_continuous_crc_response() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        let values = [AsciiValue::new("+7.89").unwrap()];
+        let mut line: heapless::String<32> = heapless::String::new();
+        sdi12_core::write_data_response_limited(
+            address,
+            &values,
+            true,
+            ValuesFieldLimit::Large,
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let data = recorder
+            .continuous::<4, 32>(address, 0, true, &mut buf)
+            .unwrap();
+        assert_eq!(data.values[0].as_str(), "+7.89");
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0RC0!");
+    }
+
+    #[test]
     fn transparent_extended_text_reads_until_etx() {
         let mut bus = FakeBus::new();
         bus.push_bytes(

@@ -701,6 +701,24 @@ mod tests {
     }
 
     #[test]
+    fn crc_concurrent_and_continuous_commands_append_crc() {
+        let mut responder = Responder::new(MockSensor::new());
+
+        responder.handle_command::<64, 64>(b"0CC!").unwrap();
+        let (_, response) = responder.handle_command::<96, 64>(b"0D0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+        assert_eq!(parsed.values[0].as_str(), "+3.14");
+
+        let (_, response) = responder.handle_command::<96, 64>(b"0RC0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+        assert_eq!(parsed.values[1].as_str(), "+2.718");
+    }
+
+    #[test]
     fn metadata_command_returns_csv_response() {
         let mut responder = Responder::new(MockSensor::new());
         let (_, response) = responder.handle_command::<96, 64>(b"0IM_001!").unwrap();

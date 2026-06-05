@@ -73,7 +73,7 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 4.4.12 | CRC commands `MC`, `MCn`, `CC`, `CCn`, and `RCn` append CRC to data responses. | Core/recorder/sensor | Partial | Core CRC vectors, sensor data test | Need full command-family coverage. |
+| 4.4.12 | CRC commands `MC`, `MCn`, `CC`, `CCn`, and `RCn` append CRC to data responses. | Core/recorder/sensor | Partial | Core CRC vectors; `starts_measurement_and_returns_data_with_crc`; `crc_concurrent_and_continuous_commands_append_crc`; `reads_continuous_crc_response` | Additional indexed-family tests still useful. |
 | 4.4.12 | CRC command produces same measurements as non-CRC variant. | Sensor/docs | Planned | None | Handler contract/tests needed. |
 | 4.4.12.1 | CRC-16 algorithm initialized to zero with polynomial `0xA001`. | Core | Implemented | CRC spec examples |  |
 | 4.4.12.2 | CRC encoded as three ASCII characters after data before CR/LF. | Core | Implemented | CRC spec examples |  |
