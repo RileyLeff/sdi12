@@ -1301,6 +1301,26 @@ mod tests {
     }
 
     #[test]
+    fn collects_verification_diagnostic_data() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+9.9\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let data = recorder
+            .collect_ascii::<4, 4, 32>(address, MeasurementKind::Verification, &mut buf)
+            .unwrap();
+
+        assert_eq!(data.values.len(), 1);
+        assert_eq!(data.values[0].as_str(), "+9.9");
+        assert_eq!(data.fragments, 1);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0V!0D0!");
+    }
+
+    #[test]
     fn d0_after_recent_service_request_can_be_read_without_break() {
         let address = Address::zero();
         let mut bus = FakeBus::new();

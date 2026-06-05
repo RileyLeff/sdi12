@@ -67,7 +67,7 @@ Status legend:
 | 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser, recorder methods, metadata polling test, `unsupported_continuous_measurement_returns_address_only_response` | Broader indexed coverage still useful. |
 | 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser; `unsupported_indexed_measurement_commands_return_zero_count_status`; `zero_count_collection_does_not_send_data_command` | Recorder stops collection without `D` reads when status reports zero values. |
 | 4.4.10 | Additional `C1 ... C9` supported; unsupported returns `a00000`. | Core/sensor/recorder | Partial | Parser; `unsupported_indexed_measurement_commands_return_zero_count_status` | Recorder flow coverage still partial. |
-| 4.4.11 | Verification `aV!` returns M-style status and D-style diagnostic data. | Core/sensor/recorder | Partial | Parser/status code | End-to-end tests planned. |
+| 4.4.11 | Verification `aV!` returns M-style status and D-style diagnostic data. | Core/sensor/recorder | Partial | Parser/status code; `verification_starts_diagnostic_transfer`; `collects_verification_diagnostic_data` | End-to-end responder and recorder paths are covered; broader delayed-service-request verification timing remains part of scheduler work. |
 
 ## CRC
 

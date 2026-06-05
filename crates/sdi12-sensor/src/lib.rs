@@ -1085,6 +1085,24 @@ mod tests {
     }
 
     #[test]
+    fn verification_starts_diagnostic_transfer() {
+        let mut responder = Responder::new(KindAwareSensor::default());
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0V!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<4>(response.as_ascii().unwrap().as_bytes(), false)
+                .unwrap();
+        assert_eq!(parsed.values[0].as_str(), "+3");
+
+        let sensor = responder.into_inner();
+        assert_eq!(sensor.start_calls, 1);
+        assert_eq!(sensor.started, Some(MeasurementKind::Verification));
+    }
+
+    #[test]
     fn crc_measurement_returns_same_values_as_non_crc_variant() {
         let mut plain = Responder::new(MockSensor::new());
         plain.handle_command::<64, 64>(b"0M!").unwrap();
