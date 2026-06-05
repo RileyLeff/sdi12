@@ -1,0 +1,188 @@
+# Platform Adapter Validation Plan
+
+This document records hardware-facing adapter subtasks that cannot be completed
+to strict SDI-12 confidence from host-only tests. Each section names the
+hardware, procedure, current confidence, and resume criteria.
+
+The core protocol crates, fake-time recorder/sensor tests, and generic adapters
+should continue independently of these hardware checkpoints.
+
+## Linux GPIO Adapter
+
+Required hardware:
+
+- Linux SBC with GPIO character-device support, such as a Raspberry Pi or other
+  `/dev/gpiochipN` system.
+- External SDI-12 interface circuit that provides negative logic, line release,
+  current limiting, and protection.
+- Known-good SDI-12 sensor and 12 V sensor supply.
+- Logic analyzer or oscilloscope.
+
+Tooling:
+
+- Rust stable toolchain for the SBC target.
+- `libgpiod` command-line tools or equivalent GPIO inspection utility.
+- Future candidate crates: `gpiod`, `gpio-cdev`, or `linux-embedded-hal` plus
+  `sdi12-adapter-bitbang`.
+
+Validation procedure:
+
+1. Confirm pinout and idle voltage before connecting a sensor.
+2. Generate a recorder break and measure spacing duration and release behavior.
+3. Send `?!`, `a!`, `aI!`, `aM!`, and `aD0!` against a real sensor.
+4. Capture response timing and verify no line contention.
+5. Repeat with long enough idle marking to require a fresh break.
+
+Current confidence:
+
+- Protocol and bitbang transmit waveforms are covered by fake/unit tests.
+- Linux userspace scheduling and GPIO edge timing are not yet proven.
+
+Resume criteria:
+
+- Pick one GPIO backend crate.
+- Add a recorder-only adapter or example that compiles on Linux.
+- Record timing captures and update `SPEC_COMPLIANCE.md`.
+
+## Raspberry Pi `rppal` Adapter
+
+Required hardware:
+
+- Raspberry Pi 4, 5, Zero 2 W, or equivalent supported by `rppal`.
+- External SDI-12 interface circuit.
+- Known-good SDI-12 sensor and 12 V supply.
+- Logic analyzer or oscilloscope.
+
+Tooling:
+
+- Rust stable on the Pi or cross-compile target.
+- `rppal` with its `embedded-hal` feature.
+- `sdi12-adapter-bitbang` with `std` delay, or a Pi-specific timer/delay if
+  userspace sleep is not precise enough.
+
+Validation procedure:
+
+1. Wrap an `rppal` output pin with `BitBangTxBus`.
+2. Measure 1200-baud bit periods for `a!` and `aD0!` writes.
+3. Measure break duration and release/idle behavior.
+4. Communicate with a real sensor using a serial or GPIO-assisted receive path.
+5. Decide whether the adapter is recorder-only or can support best-effort
+   responder mode.
+
+Current confidence:
+
+- `BitBangTxBus` can generate the transmit waveform from an `embedded-hal`
+  output and delay provider.
+- Pi userspace timing and receive strategy require hardware measurement.
+
+Resume criteria:
+
+- Add `sdi12-adapter-rppal` only after choosing GPIO receive and timing
+  strategy.
+- Document whether responder mode is unsupported, best effort, or validated.
+
+## Embassy RP PIO Adapter
+
+Required hardware:
+
+- Raspberry Pi Pico, Pico W, Pico 2, or another RP2040/RP2350 board.
+- External SDI-12 interface circuit.
+- Known-good SDI-12 sensor and 12 V supply.
+- Debug probe compatible with `probe-rs`.
+- Logic analyzer or oscilloscope.
+
+Tooling:
+
+- Current Embassy RP stack.
+- PIO program for 1200-baud 7E1 transmit, 8N1 binary mode, break generation,
+  break detection, and idle detection.
+- `probe-rs` or equivalent flashing workflow.
+
+Validation procedure:
+
+1. Build a PIO transmit-only prototype and compare waveform captures with
+   `sdi12-adapter-bitbang` expectations.
+2. Add receive sampling and verify parity/framing error reporting.
+3. Exercise recorder commands against a real sensor.
+4. Exercise responder `serve_one` with real recorder traffic.
+5. Measure response mark, first-byte latency, release timing, and inter-byte
+   gaps.
+
+Current confidence:
+
+- RP PIO is a strong fit for strict recorder and responder timing.
+- No PIO program or target compile check is in the workspace yet.
+
+Resume criteria:
+
+- Add an opt-in `sdi12-adapter-embassy-rp` crate with target-specific CI or a
+  documented local build command.
+- Attach timing captures to the compliance row.
+
+## Embassy STM32 Adapter
+
+Required hardware:
+
+- STM32 development board with UART, GPIO, and timer resources suitable for
+  SDI-12.
+- External SDI-12 interface circuit.
+- Known-good SDI-12 sensor and 12 V supply.
+- Debug probe and logic analyzer or oscilloscope.
+
+Tooling:
+
+- Current Embassy STM32 stack.
+- Board-specific UART/GPIO/timer selection.
+- `probe-rs` flashing workflow.
+
+Validation procedure:
+
+1. Confirm whether the chosen UART can produce true 7E1 and 8N1 at 1200 baud.
+2. Implement break generation and line release with GPIO/timer support.
+3. Validate recorder command/response timing against a real sensor.
+4. For responder mode, validate break detection, idle detection, and first-byte
+   latency on the selected MCU family.
+
+Current confidence:
+
+- The bus traits are suitable for an Embassy STM32 adapter.
+- STM32 family differences make a generic implementation unsafe to claim
+  without choosing specific peripherals.
+
+Resume criteria:
+
+- Pick one supported Nucleo/Discovery board as the reference target.
+- Add a compile-checked adapter example before expanding families.
+
+## ESP UART/RMT Adapter
+
+Required hardware:
+
+- ESP32-family board with UART and/or RMT support.
+- External SDI-12 interface circuit.
+- Known-good SDI-12 sensor and 12 V supply.
+- Logic analyzer or oscilloscope.
+
+Tooling:
+
+- Current `esp-hal` stack for the selected chip.
+- UART approach for true 7E1 or packed 8N1, plus RMT/GPIO timing if needed.
+
+Validation procedure:
+
+1. Validate UART 1200-baud frame modes or packed 8N1 wrapping.
+2. Validate break generation and release behavior.
+3. Exercise recorder commands against a real sensor.
+4. If responder mode is attempted, validate break/idle detection and response
+   latency under interrupts and peripheral load.
+
+Current confidence:
+
+- The packed UART adapter and bus traits should compose with ESP UART/RMT
+  peripherals.
+- Family differences require target hardware before claiming a reusable crate.
+
+Resume criteria:
+
+- Pick one ESP32 family and HAL version.
+- Add target compile checks and timing captures for recorder mode first.

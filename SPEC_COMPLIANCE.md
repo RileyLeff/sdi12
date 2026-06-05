@@ -159,8 +159,8 @@ Status legend:
 | Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `FrameMode::PackedAscii7E1Over8N1`; packed adapter tests | Hardware UART break/line-release validation still adapter/platform dependent. |
 | Plan | Embedded-io adapter. | Adapter | Partial | `sdi12-adapter-embedded-io`; `reads_and_writes_bytes_over_embedded_io` | Byte-stream only; recorder/sensor use still requires composition with break/line-control capabilities. |
 | Plan | Serialport adapter. | Adapter | Partial | `sdi12-adapter-serialport`; `configures_ascii_and_binary_frame_modes`; `reads_with_timeout_and_writes_bytes`; `break_control_maps_to_serial_break` | Host serial break/line-release semantics and electrical compliance require adapter hardware validation. |
-| Plan | Linux GPIO adapter. | Adapter | Planned | None | Recorder first, responder hardware/OS validation dependent. |
-| Plan | Raspberry Pi `rppal` adapter. | Adapter | Planned | None | Recorder first-class; responder timing caveats. |
-| Plan | Embassy RP PIO adapter. | Adapter | Planned | None | Strong recorder/sensor candidate for Pico/RP. |
-| Plan | Embassy STM32 adapter. | Adapter | Planned | None | UART/GPIO/timer family differences. |
-| Plan | ESP UART/RMT adapter. | Adapter | Planned | None | Family differences and timing validation. |
+| Plan | Linux GPIO adapter. | Adapter | Planned | `docs/platform_validation.md` | Recorder first, responder hardware/OS validation dependent. |
+| Plan | Raspberry Pi `rppal` adapter. | Adapter | Planned | `docs/platform_validation.md` | Recorder first-class; responder timing caveats. |
+| Plan | Embassy RP PIO adapter. | Adapter | Planned | `docs/platform_validation.md` | Strong recorder/sensor candidate for Pico/RP. |
+| Plan | Embassy STM32 adapter. | Adapter | Planned | `docs/platform_validation.md` | UART/GPIO/timer family differences. |
+| Plan | ESP UART/RMT adapter. | Adapter | Planned | `docs/platform_validation.md` | Family differences and timing validation. |

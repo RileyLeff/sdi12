@@ -58,7 +58,8 @@ See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
 `implementation_plan.md` for the remaining implementation plan. See
 `docs/hardware.md` for electrical-interface assumptions and hardware validation
 checklists, and `docs/sensor_handler_contract.md` for obligations owned by
-sensor application code.
+sensor application code. See `docs/platform_validation.md` for hardware
+checkpoints for Linux, Raspberry Pi, Embassy, and ESP adapters.
 
 ## Examples
 

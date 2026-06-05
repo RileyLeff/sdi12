@@ -63,6 +63,7 @@ Current validation:
 - Unit tests across all crates.
 - Dedicated spec-vector integration tests.
 - `proptest` property tests for core CRC, parity packing, command roundtrips, and parser no-panic coverage.
+- Hardware validation checkpoints in `docs/platform_validation.md`.
 - `cargo test --workspace --all-features`
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo check --workspace --no-default-features`
