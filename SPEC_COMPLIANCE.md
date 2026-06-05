@@ -131,7 +131,7 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants; `MonotonicClock` trait | Fake-time model planned. |
+| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants; `MonotonicClock`; `fake_bus_advances_deterministic_time` | Full flow-chart fake-time tests planned. |
 | 7.0 | Recorder break is spacing for at least 12 ms. | Bus/recorder | Partial | `send_break` fake bus test | Adapter enforcement planned. |
 | 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Partial | Constants; `BusEvent::Break(Duration)`; `DetectBreak` | Sensor state-machine enforcement planned. |
 | 7.0 | After break, sensor detects 8.33 ms marking before address. | Sensor/bus | Planned | Constants only | State-machine test planned. |

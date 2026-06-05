@@ -4,12 +4,16 @@
 
 pub use sdi12_core as protocol;
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Duration {
     micros: u64,
 }
 
 impl Duration {
+    pub const fn zero() -> Self {
+        Self { micros: 0 }
+    }
+
     pub const fn from_micros(micros: u64) -> Self {
         Self { micros }
     }
@@ -26,6 +30,12 @@ impl Duration {
 
     pub const fn as_millis(self) -> u64 {
         self.micros / 1_000
+    }
+
+    pub const fn saturating_add(self, other: Self) -> Self {
+        Self {
+            micros: self.micros.saturating_add(other.micros),
+        }
     }
 }
 
@@ -246,6 +256,7 @@ pub mod fake {
     #[derive(Debug, Default)]
     pub struct FakeBus {
         frame_mode: Option<FrameMode>,
+        now: Duration,
         reads: VecDeque<ReadOp>,
         events: VecDeque<BusEvent>,
         writes: Vec<WriteOp>,
@@ -287,6 +298,14 @@ pub mod fake {
         pub fn current_frame_mode(&self) -> Option<FrameMode> {
             self.frame_mode
         }
+
+        pub fn current_time(&self) -> Duration {
+            self.now
+        }
+
+        pub fn advance_time(&mut self, duration: Duration) {
+            self.now = self.now.saturating_add(duration);
+        }
     }
 
     impl ErrorType for FakeBus {
@@ -317,6 +336,7 @@ pub mod fake {
 
     impl Delay for FakeBus {
         fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.advance_time(duration);
             self.writes.push(WriteOp::Delay(duration));
             Ok(())
         }
@@ -337,7 +357,10 @@ pub mod fake {
             self.writes.push(WriteOp::Read(timeout));
             match self.reads.pop_front() {
                 Some(ReadOp::Byte(byte)) => Ok(Some(byte)),
-                Some(ReadOp::Timeout) | None => Ok(None),
+                Some(ReadOp::Timeout) | None => {
+                    self.advance_time(timeout);
+                    Ok(None)
+                }
             }
         }
     }
@@ -351,7 +374,7 @@ pub mod fake {
 
     impl MonotonicClock for FakeBus {
         fn now(&mut self) -> Result<Duration, Self::Error> {
-            Ok(Duration::from_micros(0))
+            Ok(self.now)
         }
     }
 
@@ -380,7 +403,7 @@ pub mod fake {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use fake::{FakeBus, WriteOp};
@@ -425,6 +448,27 @@ mod tests {
         assert_eq!(
             bus.wait_for_event(SENSOR_WAKE_MAX).unwrap(),
             BusEvent::Timeout
+        );
+    }
+
+    #[test]
+    fn fake_bus_advances_deterministic_time() {
+        let mut bus = FakeBus::new();
+        assert_eq!(bus.current_time(), Duration::zero());
+
+        bus.delay(Duration::from_millis(10)).unwrap();
+        assert_eq!(bus.current_time(), Duration::from_millis(10));
+        assert_eq!(bus.now().unwrap(), Duration::from_millis(10));
+
+        bus.push_read(fake::ReadOp::Byte(b'0'));
+        assert_eq!(bus.read_byte(RESPONSE_START_MAX).unwrap(), Some(b'0'));
+        assert_eq!(bus.current_time(), Duration::from_millis(10));
+
+        bus.push_read(fake::ReadOp::Timeout);
+        assert_eq!(bus.read_byte(RESPONSE_START_MAX).unwrap(), None);
+        assert_eq!(
+            bus.current_time(),
+            Duration::from_millis(10).saturating_add(RESPONSE_START_MAX)
         );
     }
 }
