@@ -14,7 +14,7 @@ pub use sdi12_core as protocol;
 use heapless::{String, Vec};
 use sdi12_bus::{
     BlockingBus, BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX,
-    MARK_BEFORE_COMMAND, SENSOR_WAKE_MAX,
+    MARK_BEFORE_COMMAND, MonotonicClock, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
@@ -221,6 +221,14 @@ pub enum ServiceRequestOutcome<const ASCII: usize> {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ServiceRequestRuntimeOutcome {
+    NotRequired,
+    Pending,
+    Expired,
+    Sent,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct PendingTransfer {
     kind: MeasurementKind,
     crc: bool,
@@ -419,6 +427,30 @@ where
         };
         self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
         Ok(true)
+    }
+
+    pub fn serve_service_request_since<B, const ASCII: usize>(
+        &mut self,
+        bus: &mut B,
+        measurement_started_at: Duration,
+    ) -> core::result::Result<ServiceRequestRuntimeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingBus + MonotonicClock,
+    {
+        let now = bus.now().map_err(RuntimeError::Bus)?;
+        let elapsed = now.saturating_sub(measurement_started_at);
+        match self
+            .service_request_after_elapsed::<ASCII>(elapsed)
+            .map_err(RuntimeError::Sensor)?
+        {
+            ServiceRequestOutcome::NotRequired => Ok(ServiceRequestRuntimeOutcome::NotRequired),
+            ServiceRequestOutcome::Pending => Ok(ServiceRequestRuntimeOutcome::Pending),
+            ServiceRequestOutcome::Expired => Ok(ServiceRequestRuntimeOutcome::Expired),
+            ServiceRequestOutcome::Ready(response) => {
+                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
+                Ok(ServiceRequestRuntimeOutcome::Sent)
+            }
+        }
     }
 
     fn handle_parsed_command<const ASCII: usize, const BINARY: usize>(
@@ -1646,6 +1678,53 @@ mod tests {
             assert!(responder.serve_service_request::<_, 8>(&mut bus).unwrap());
             assert!(!responder.serve_service_request::<_, 8>(&mut bus).unwrap());
             assert_eq!(bus.written_bytes(), b"00011\r\n0\r\n");
+        }
+
+        #[test]
+        fn serve_service_request_since_uses_fake_time_deadline() {
+            let mut responder = Responder::new(ReadyLaterSensor {
+                ready_calls: 0,
+                ready_after: 2,
+            });
+            let mut bus = FakeBus::new();
+            responder.handle_command::<64, 64>(b"0M!").unwrap();
+            let started_at = bus.current_time();
+
+            bus.advance_time(Duration::from_millis(250));
+            assert_eq!(
+                responder
+                    .serve_service_request_since::<_, 8>(&mut bus, started_at)
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Pending
+            );
+            assert!(bus.written_bytes().is_empty());
+
+            bus.advance_time(Duration::from_millis(500));
+            assert_eq!(
+                responder
+                    .serve_service_request_since::<_, 8>(&mut bus, started_at)
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Sent
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n");
+        }
+
+        #[test]
+        fn serve_service_request_since_expires_without_writing_at_ttt() {
+            let mut responder = Responder::new(MockSensor::delayed());
+            let mut bus = FakeBus::new();
+            responder.handle_command::<64, 64>(b"0M!").unwrap();
+            let started_at = bus.current_time();
+            bus.advance_time(Duration::from_millis(1_000));
+
+            assert_eq!(
+                responder
+                    .serve_service_request_since::<_, 8>(&mut bus, started_at)
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Expired
+            );
+            assert!(bus.written_bytes().is_empty());
+            assert!(!responder.serve_service_request::<_, 8>(&mut bus).unwrap());
         }
 
         #[test]

@@ -84,6 +84,11 @@ required and prevents a late service request at or after the advertised `ttt`
 deadline. The untimed `service_request()` helper is for runtimes that already
 enforce the deadline externally.
 
+Blocking runtimes with a monotonic clock can call `serve_service_request_since`
+with the captured measurement start time. It computes elapsed time, writes the
+service request only when ready and before `ttt`, and reports whether it sent,
+is pending, expired, or was not required.
+
 Concurrent and high-volume measurements must not issue service requests. The
 recorder side polls them after their reported processing interval.
 

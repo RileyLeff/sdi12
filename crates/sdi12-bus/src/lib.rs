@@ -46,6 +46,12 @@ impl Duration {
             micros: self.micros.saturating_add(other.micros),
         }
     }
+
+    pub const fn saturating_sub(self, other: Self) -> Self {
+        Self {
+            micros: self.micros.saturating_sub(other.micros),
+        }
+    }
 }
 
 pub const BAUD_RATE: u32 = 1200;
@@ -553,6 +559,14 @@ mod tests {
         bus.delay(Duration::from_millis(10)).unwrap();
         assert_eq!(bus.current_time(), Duration::from_millis(10));
         assert_eq!(bus.now().unwrap(), Duration::from_millis(10));
+        assert_eq!(
+            bus.current_time().saturating_sub(Duration::from_millis(7)),
+            Duration::from_millis(3)
+        );
+        assert_eq!(
+            Duration::from_millis(3).saturating_sub(Duration::from_millis(7)),
+            Duration::zero()
+        );
 
         bus.push_read(fake::ReadOp::Byte(b'0'));
         assert_eq!(bus.read_byte(RESPONSE_START_MAX).unwrap(), Some(b'0'));
