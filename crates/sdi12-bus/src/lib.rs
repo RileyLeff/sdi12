@@ -263,6 +263,12 @@ pub mod fake {
         Read(Duration),
     }
 
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct WriteRecord {
+        pub at: Duration,
+        pub op: WriteOp,
+    }
+
     #[derive(Debug, Default)]
     pub struct FakeBus {
         frame_mode: Option<FrameMode>,
@@ -270,6 +276,7 @@ pub mod fake {
         reads: VecDeque<ReadOp>,
         events: VecDeque<BusEvent>,
         writes: Vec<WriteOp>,
+        write_records: Vec<WriteRecord>,
     }
 
     impl FakeBus {
@@ -295,6 +302,10 @@ pub mod fake {
             &self.writes
         }
 
+        pub fn write_records(&self) -> &[WriteRecord] {
+            &self.write_records
+        }
+
         pub fn written_bytes(&self) -> Vec<u8> {
             self.writes
                 .iter()
@@ -316,6 +327,14 @@ pub mod fake {
         pub fn advance_time(&mut self, duration: Duration) {
             self.now = self.now.saturating_add(duration);
         }
+
+        fn record_write(&mut self, op: WriteOp) {
+            self.write_records.push(WriteRecord {
+                at: self.now,
+                op: op.clone(),
+            });
+            self.writes.push(op);
+        }
     }
 
     impl ErrorType for FakeBus {
@@ -325,46 +344,47 @@ pub mod fake {
     impl SetFrameMode for FakeBus {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
             self.frame_mode = Some(mode);
-            self.writes.push(WriteOp::SetFrameMode(mode));
+            self.record_write(WriteOp::SetFrameMode(mode));
             Ok(())
         }
     }
 
     impl DriveLine for FakeBus {
         fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
-            self.writes.push(WriteOp::Drive(state));
+            self.record_write(WriteOp::Drive(state));
             Ok(())
         }
     }
 
     impl ReleaseLine for FakeBus {
         fn release_line(&mut self) -> Result<(), Self::Error> {
-            self.writes.push(WriteOp::Release);
+            self.record_write(WriteOp::Release);
             Ok(())
         }
     }
 
     impl Delay for FakeBus {
         fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.record_write(WriteOp::Delay(duration));
             self.advance_time(duration);
-            self.writes.push(WriteOp::Delay(duration));
             Ok(())
         }
     }
 
     impl WriteByte for FakeBus {
         fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
-            self.writes.push(WriteOp::Byte(
+            self.record_write(WriteOp::Byte(
                 self.frame_mode.unwrap_or(FrameMode::Ascii7E1),
                 byte,
             ));
+            self.advance_time(Duration::from_micros(BYTE_TIME_7E1_US));
             Ok(())
         }
     }
 
     impl ReadByte for FakeBus {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
-            self.writes.push(WriteOp::Read(timeout));
+            self.record_write(WriteOp::Read(timeout));
             match self.reads.pop_front() {
                 Some(ReadOp::Byte(byte)) => Ok(Some(byte)),
                 Some(ReadOp::Timeout) | None => {
@@ -377,7 +397,7 @@ pub mod fake {
 
     impl Flush for FakeBus {
         fn flush(&mut self) -> Result<(), Self::Error> {
-            self.writes.push(WriteOp::Flush);
+            self.record_write(WriteOp::Flush);
             Ok(())
         }
     }
@@ -444,6 +464,33 @@ mod tests {
         assert_eq!(
             bus.current_frame_mode(),
             Some(FrameMode::PackedAscii7E1Over8N1)
+        );
+    }
+
+    #[test]
+    fn fake_bus_timestamps_writes_and_advances_byte_time() {
+        let mut bus = FakeBus::new();
+        bus.write_all(FrameMode::Ascii7E1, b"0!").unwrap();
+
+        let byte_starts: Vec<_> = bus
+            .write_records()
+            .iter()
+            .filter_map(|record| match &record.op {
+                WriteOp::Byte(_, byte) => Some((*byte, record.at)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            byte_starts,
+            vec![
+                (b'0', Duration::zero()),
+                (b'!', Duration::from_micros(BYTE_TIME_7E1_US))
+            ]
+        );
+        assert_eq!(
+            bus.current_time(),
+            Duration::from_micros(BYTE_TIME_7E1_US * 2)
         );
     }
 

@@ -789,6 +789,7 @@ fn matches_address(expected: Address, parsed: ProtocolResult<Address>) -> bool {
 mod tests {
     use super::*;
     use sdi12_bus::fake::{FakeBus, WriteOp};
+    use sdi12_bus::{BYTE_TIME_7E1_US, IDLE_BEFORE_BREAK_REQUIRED, LineState, SENSOR_WAKE_MAX};
 
     #[test]
     fn acknowledge_sends_break_and_command() {
@@ -815,6 +816,49 @@ mod tests {
         recorder.acknowledge(address).unwrap();
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn retry_timing_keeps_retry_gap_bounded_and_late_retry_after_break_edge() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_read(sdi12_bus::fake::ReadOp::Timeout);
+        bus.push_read(sdi12_bus::fake::ReadOp::Timeout);
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+
+        recorder.acknowledge(address).unwrap();
+
+        let bus = recorder.into_inner();
+        let break_start = bus
+            .write_records()
+            .iter()
+            .find_map(|record| match &record.op {
+                WriteOp::Drive(LineState::Spacing) => Some(record.at),
+                _ => None,
+            })
+            .unwrap();
+        let command_starts: std::vec::Vec<_> = bus
+            .write_records()
+            .iter()
+            .filter_map(|record| match &record.op {
+                WriteOp::Byte(_, byte) if *byte == b'0' => Some(record.at),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(command_starts.len(), 3);
+        assert!(
+            command_starts[2].as_micros() - break_start.as_micros() > SENSOR_WAKE_MAX.as_micros()
+        );
+
+        let command_wire_time = BYTE_TIME_7E1_US * 2;
+        for starts in command_starts.windows(2) {
+            let previous_stop = starts[0].as_micros() + command_wire_time;
+            let retry_gap = starts[1].as_micros() - previous_stop;
+            assert!(retry_gap >= RETRY_RESPONSE_WAIT_MIN.as_micros());
+            assert!(retry_gap <= IDLE_BEFORE_BREAK_REQUIRED.as_micros());
+        }
     }
 
     #[test]

@@ -131,7 +131,7 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants; `MonotonicClock`; `fake_bus_advances_deterministic_time` | Full flow-chart fake-time tests planned. |
+| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants; `MonotonicClock`; `fake_bus_advances_deterministic_time`; `fake_bus_timestamps_writes_and_advances_byte_time` | Full flow-chart fake-time tests planned. |
 | 7.0 | Recorder break is spacing for at least 12 ms. | Bus/recorder | Partial | `send_break` fake bus test | Adapter enforcement planned. |
 | 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Partial | Constants; `BusEvent::Break(Duration)`; `DetectBreak` | Sensor state-machine enforcement planned. |
 | 7.0 | After break, sensor detects 8.33 ms marking before address. | Sensor/bus | Planned | Constants only | State-machine test planned. |
@@ -144,8 +144,8 @@ Status legend:
 | 7.0 | New sensor address or >87 ms marking requires break. | Recorder | Planned | Constants only | Retry/scheduler planned. |
 | 7.1 | D0 after service request within 87 ms does not require break; after >87 ms requires break. | Recorder | Partial | `d0_after_service_request_omits_initial_break` | >87 ms fake-time branch planned. |
 | 7.2 | Recorder must support retries. | Recorder | Partial | Basic retry test | Exact nested retry flow incomplete. |
-| 7.2 | Retry wait is at least 16.67 ms and no more than 87 ms after command. | Recorder | Partial | Constants/basic delay | Exact fake-time tests planned. |
-| 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Planned | None | Appendix B flow implementation planned. |
+| 7.2 | Retry wait is at least 16.67 ms and no more than 87 ms after command. | Recorder | Partial | `retry_timing_keeps_retry_gap_bounded_and_late_retry_after_break_edge` | Covered for default ASCII transaction path; exact binary/extended/state-machine variants still planned. |
+| 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Partial | `retry_timing_keeps_retry_gap_bounded_and_late_retry_after_break_edge` | Covered for default retry policy on ASCII transaction path; exact Appendix B state-machine coverage still planned. |
 | 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus/core | Partial | No-response and invalid parse paths; `BusEvent::{ParityError, FramingError, BusContention, Timeout}`; `Error::{ParityError, FramingError, BusContention, Timeout}` | Recorder retry integration for bus events planned. |
 | Appendix B | Recorder flow chart nested inner/outer retries. | Recorder | Partial | Basic retry loop | Needs exact state machine. |
 | Appendix B | Sensor flow chart standby, command parsing, processing, service request, abort paths. | Sensor | Partial | Initial responder | Needs event-driven state machine. |
