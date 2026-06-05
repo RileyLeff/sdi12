@@ -64,7 +64,7 @@ Status legend:
 | 4.4.8 | Values require sign, 1-7 digits, optional decimal, max 9 chars. | Core | Implemented | `AsciiValue` tests |  |
 | 4.4.8 | Sensor must not split an individual data value across D responses. | Sensor/core | Partial | `fragment_ascii_values`; `fragments_ascii_values_without_splitting_values` | Responder does not yet auto-fragment handler data. |
 | 4.4.8 | Empty valid D response means measurement aborted. | Core/sensor/recorder | Partial | Sensor abort test | Recorder interpretation needs tests. |
-| 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser, recorder methods, metadata polling test | Unsupported response behavior still needs tests. |
+| 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser, recorder methods, metadata polling test, `unsupported_continuous_measurement_returns_address_only_response` | Broader indexed coverage still useful. |
 | 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
 | 4.4.10 | Additional `C1 ... C9` supported; unsupported returns `a00000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
 | 4.4.11 | Verification `aV!` returns M-style status and D-style diagnostic data. | Core/sensor/recorder | Partial | Parser/status code | End-to-end tests planned. |
@@ -107,7 +107,7 @@ Status legend:
 | 5.2.1 | Binary data types 0-10 supported. | Core | Implemented | `writes_and_decodes_all_binary_value_types`; binary packet vectors | Core exposes raw packet APIs and typed `BinaryValue` helpers. |
 | 5.3 | High-volume commands are concurrent commands. | Core/recorder/sensor | Partial | `is_concurrent` | Scheduler incomplete. |
 | 5.4 | Version 1.4 recorders must support high-volume commands. | Recorder/compliance | Partial | `collects_high_volume_ascii_with_crc_fragments`; `collects_high_volume_binary_values` | Full scheduler stress coverage incomplete. |
-| 5.4 | Sensors not supporting high-volume should return `a000000`. | Sensor | Planned | None | Default profile needed. |
+| 5.4 | Sensors not supporting high-volume should return `a000000`. | Sensor | Implemented | `unsupported_high_volume_commands_return_zero_count_status` | Handler expresses unsupported high-volume by returning `MeasurementPlan::unavailable(kind.count_width())`. |
 
 ## Metadata Commands
 

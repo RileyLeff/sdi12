@@ -650,6 +650,48 @@ mod tests {
         }
     }
 
+    struct UnsupportedSensor;
+
+    impl SensorHandler for UnsupportedSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "UNSUPP",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan::unavailable(kind.count_width()))
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn responds_to_basic_commands() {
         let mut responder = Responder::new(MockSensor::new());
@@ -780,6 +822,32 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.values.len(), 2);
         assert_eq!(parsed.values[0].as_str(), "+3.14");
+    }
+
+    #[test]
+    fn unsupported_high_volume_commands_return_zero_count_status() {
+        let mut responder = Responder::new(UnsupportedSensor);
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0HA!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000000\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0HB!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000000\r\n"));
+    }
+
+    #[test]
+    fn unsupported_continuous_measurement_returns_address_only_response() {
+        let mut responder = Responder::new(UnsupportedSensor);
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0R0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0RC0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<4>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+        assert!(parsed.values.is_empty());
+        assert_eq!(parsed.crc, Some(sdi12_core::crc16(b"0")));
     }
 
     #[test]
