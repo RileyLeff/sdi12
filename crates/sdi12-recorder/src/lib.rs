@@ -819,6 +819,50 @@ mod tests {
     }
 
     #[test]
+    fn new_sensor_address_gets_fresh_break() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0\r\n");
+        bus.push_bytes(b"1\r\n");
+        let mut recorder = Recorder::new(bus);
+
+        recorder.acknowledge(zero).unwrap();
+        recorder.acknowledge(one).unwrap();
+
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 2);
+        assert_eq!(bus.written_bytes(), b"0!1!");
+    }
+
+    #[test]
+    fn standalone_data_command_after_idle_boundary_sends_break() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.advance_time(IDLE_BEFORE_BREAK_REQUIRED.saturating_add(Duration::from_micros(1)));
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let response = recorder
+            .read_data_fragment::<4, 32>(address, 0, false, ValuesFieldLimit::Standard, &mut buf)
+            .unwrap();
+
+        assert_eq!(response.values[0].as_str(), "+1.23");
+        let bus = recorder.into_inner();
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing))
+        );
+        assert_eq!(bus.written_bytes(), b"0D0!");
+    }
+
+    #[test]
     fn retry_timing_keeps_retry_gap_bounded_and_late_retry_after_break_edge() {
         let address = Address::zero();
         let mut bus = FakeBus::new();
