@@ -14,17 +14,17 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 3.0 | SDI-12 bus has serial data, ground, and 12 V conductors. | Adapter/docs | Planned | None | Needs adapter docs and wiring examples. |
-| 3.0 | Bus supports at least 10 sensors with 200 ft cable each. | Adapter/docs | Hardware validation | None | Software can document limits; electrical validation is hardware dependent. |
-| 3.1 | Data line is bidirectional and tri-state. | Bus/adapter | Partial | `DriveLine`; `ReleaseLine`; `SendBreak`; fake bus tests | Adapter implementations still needed. |
-| 3.1 | Data line uses negative logic: marking is logical 1 and low voltage, spacing is logical 0 and high voltage. | Bus/adapter/docs | Partial | `LineState::{Marking, Spacing}` | Adapters must document inversion/electrical interface. |
-| 3.1.1 | Data line slew rate must not exceed 1.5 V/us. | Adapter/hardware | Hardware validation | None | Electrical circuit concern; adapter docs should call it out. |
-| 3.1.2 | Transmitter-on DC source resistance is >1000 and <2000 ohms. | Adapter/hardware | Hardware validation | None | Electrical circuit concern. |
-| 3.1.2 | Transmitter-off resistance to ground is 160K to 360K ohms. | Adapter/hardware | Hardware validation | None | Electrical circuit concern. |
-| 3.2 | Ground line grounding guidance and max voltage drop. | Adapter/docs | Planned | None | Needs hardware guide. |
-| 3.2.1 | Transient protection recommended. | Adapter/docs | Planned | None | Needs hardware guide based on Appendix A. |
-| 3.3 | 12 V line is 9.6 V to 16 V under load. | Adapter/docs | Planned | None | Needs hardware guide. |
-| 3.4 | Connector type unspecified. | Docs | Planned | None | Mention in hardware docs. |
+| 3.0 | SDI-12 bus has serial data, ground, and 12 V conductors. | Adapter/docs | Partial | `docs/hardware.md` | Adapter examples still need concrete wiring diagrams. |
+| 3.0 | Bus supports at least 10 sensors with 200 ft cable each. | Adapter/docs | Hardware validation | `docs/hardware.md` | Electrical validation is hardware and installation dependent. |
+| 3.1 | Data line is bidirectional and tri-state. | Bus/adapter | Partial | `DriveLine`; `ReleaseLine`; `SendBreak`; fake bus tests; `docs/hardware.md` | Adapter implementations still need hardware validation. |
+| 3.1 | Data line uses negative logic: marking is logical 1 and low voltage, spacing is logical 0 and high voltage. | Bus/adapter/docs | Partial | `LineState::{Marking, Spacing}`; `docs/hardware.md` | Adapters must still document target-specific inversion/electrical interface. |
+| 3.1.1 | Data line slew rate must not exceed 1.5 V/us. | Adapter/hardware | Hardware validation | `docs/hardware.md` | Circuit measurement required. |
+| 3.1.2 | Transmitter-on DC source resistance is >1000 and <2000 ohms. | Adapter/hardware | Hardware validation | `docs/hardware.md` | Circuit measurement required. |
+| 3.1.2 | Transmitter-off resistance to ground is 160K to 360K ohms. | Adapter/hardware | Hardware validation | `docs/hardware.md` | Circuit measurement required. |
+| 3.2 | Ground line grounding guidance and max voltage drop. | Adapter/docs | Partial | `docs/hardware.md` | Concrete adapter wiring examples still planned. |
+| 3.2.1 | Transient protection recommended. | Adapter/docs | Partial | `docs/hardware.md` | Concrete adapter circuits still planned. |
+| 3.3 | 12 V line is 9.6 V to 16 V under load. | Adapter/docs | Partial | `docs/hardware.md` | Supply/load validation is hardware dependent. |
+| 3.4 | Connector type unspecified. | Docs | Partial | `docs/hardware.md` | Product examples should document their own pinouts. |
 
 ## Byte Framing And Characters
 

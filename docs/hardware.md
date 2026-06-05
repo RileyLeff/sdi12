@@ -1,0 +1,101 @@
+# SDI-12 Hardware Guide
+
+This workspace keeps SDI-12 protocol logic hardware agnostic, but a compliant
+system still depends on the physical interface. This guide records the hardware
+assumptions adapters must satisfy and the validation work that cannot be proven
+by unit tests alone.
+
+## Bus Conductors
+
+An SDI-12 bus has three conductors:
+
+- Serial data.
+- Ground.
+- 12 V sensor power.
+
+The specification does not require one connector style. Product examples should
+therefore document the pinout they use rather than implying that any connector
+is canonical.
+
+## Data Line
+
+The data conductor is bidirectional and must be releasable by every transmitter.
+In Rust terms, an adapter that can participate in complete recorder traffic
+needs at least `DriveLine`, `ReleaseLine`, `SendBreak`, byte read/write, flush,
+delay, and frame-mode control. A sensor/responder adapter also needs break and
+idle detection.
+
+SDI-12 uses negative logic:
+
+- Marking is logical 1 and low voltage.
+- Spacing is logical 0 and high voltage.
+
+Do not connect ordinary MCU GPIO directly to a field SDI-12 bus. The interface
+normally needs level shifting, current limiting, inversion or open-drain style
+behavior as appropriate for the circuit, and protection suitable for the cable
+environment.
+
+## Electrical Limits To Validate
+
+Adapter hardware should be validated against these physical requirements:
+
+- Transmitter-on DC source resistance is greater than 1000 ohms and less than
+  2000 ohms.
+- Transmitter-off resistance to ground is 160K to 360K ohms.
+- Data-line slew rate does not exceed 1.5 V/us.
+- A loaded 12 V line remains between 9.6 V and 16 V.
+- Grounding keeps voltage drop within the installation requirements.
+- Transient protection is appropriate for the installation.
+- The bus supports the expected cable length and sensor count.
+
+These are circuit and installation properties. Software tests can check that an
+adapter calls the right traits in the right order, but an oscilloscope, meter,
+load, real cable, and representative sensors are needed to claim electrical
+compliance.
+
+## Host Serial Adapters
+
+The `sdi12-adapter-serialport` crate is intended for Linux, desktop, and SBC
+recorder applications that reach SDI-12 through a serial or USB interface. It
+can configure 1200-baud 7E1 ASCII traffic, switch to 8N1 for binary traffic, set
+per-read timeouts, and request host-driver break signaling.
+
+That does not automatically make a generic UART or USB serial dongle an SDI-12
+interface. Validate that the external adapter handles the SDI-12 data-line
+electrical layer, line release, negative logic, and bus contention behavior.
+Responder mode on a non-real-time OS should be considered unvalidated until the
+target hardware and driver prove break detection, idle detection, response
+latency, and release timing.
+
+## MCU Adapters
+
+For STM32, ESP32, RP2040/RP2350, and similar MCUs, prefer a small adapter crate
+that binds the platform HAL or peripheral to the `sdi12-bus` capability traits.
+Good candidates are:
+
+- UART configured as true 7E1 plus a GPIO or peripheral break mechanism.
+- UART in raw 8N1 mode wrapped by `sdi12-adapter-packed-uart` when true 7E1 is
+  awkward.
+- RP PIO, ESP RMT, or timer/GPIO bit-banging where precise break/idle timing is
+  needed.
+
+Chip-specific crates should remain opt-in facade features so users of other
+targets do not inherit unrelated HAL dependencies.
+
+## Hardware Validation Checklist
+
+For each hardware-facing adapter, record:
+
+- Board, MCU or host, OS if relevant, and exact adapter circuit.
+- SDI-12 sensor or recorder used for the test.
+- Wiring and bus power arrangement.
+- Command sequence used for recorder mode.
+- Break/idle/response timing measurements.
+- Frame-mode measurements for 7E1 ASCII and 8N1 binary traffic.
+- Data-line voltage levels, source resistance, release resistance, and slew
+  rate.
+- Known limitations, especially for responder mode.
+
+If a subtask reaches this checklist and cannot proceed without hardware, it is
+a valid stopping point for that adapter only. Core protocol, fake-time state
+machines, feature gates, and non-hardware tests should continue independently.
