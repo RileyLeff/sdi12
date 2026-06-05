@@ -2,5 +2,649 @@
 #![deny(unsafe_code)]
 
 pub use sdi12_bus as bus;
-pub use sdi12_core as core;
+pub use sdi12_core as protocol;
 
+use heapless::{String, Vec};
+use sdi12_core::{
+    Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
+    MeasurementKind, Target, Version,
+};
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct IdentificationParts<'a> {
+    pub compatibility: Version,
+    pub vendor: &'a str,
+    pub model: &'a str,
+    pub sensor_version: &'a str,
+    pub extra: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct MeasurementPlan {
+    pub seconds: u16,
+    pub count: u16,
+}
+
+impl MeasurementPlan {
+    pub const fn immediate(count: u16) -> Self {
+        Self { seconds: 0, count }
+    }
+
+    pub const fn unavailable(width: MeasurementCountWidth) -> Self {
+        let _ = width;
+        Self {
+            seconds: 0,
+            count: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct DataRequest {
+    pub kind: Option<MeasurementKind>,
+    pub index: u16,
+    pub crc: bool,
+    pub aborted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct BinaryDataInfo {
+    pub data_type: BinaryDataType,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Error<E> {
+    Protocol(ProtocolError),
+    Handler(E),
+    TooLong,
+}
+
+impl<E> From<ProtocolError> for Error<E> {
+    fn from(value: ProtocolError) -> Self {
+        Self::Protocol(value)
+    }
+}
+
+pub type Result<T, E> = core::result::Result<T, Error<E>>;
+
+pub trait SensorHandler {
+    type Error;
+
+    fn address(&self) -> Address;
+
+    fn set_address(&mut self, _new_address: Address) -> core::result::Result<Address, Self::Error> {
+        Ok(self.address())
+    }
+
+    fn identification(&self) -> IdentificationParts<'_>;
+
+    fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> core::result::Result<MeasurementPlan, Self::Error>;
+
+    fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> core::result::Result<MeasurementPlan, Self::Error>;
+
+    fn measurement_ready(&mut self, _kind: MeasurementKind) -> core::result::Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut Vec<AsciiValue, N>,
+    ) -> core::result::Result<(), Self::Error>;
+
+    fn read_binary_data<const N: usize>(
+        &mut self,
+        _index: u16,
+        _out: &mut Vec<u8, N>,
+    ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::InvalidRequest,
+        })
+    }
+
+    fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        _kind: MeasurementKind,
+        _parameter: u16,
+        _out: &mut Vec<&'a str, N>,
+    ) -> core::result::Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn extended_command<const N: usize>(
+        &mut self,
+        _body: &str,
+        _out: &mut String<N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(false)
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum WireResponse<const ASCII: usize, const BINARY: usize> {
+    None,
+    Ascii(String<ASCII>),
+    Binary(Vec<u8, BINARY>),
+}
+
+impl<const ASCII: usize, const BINARY: usize> WireResponse<ASCII, BINARY> {
+    pub const fn none() -> Self {
+        Self::None
+    }
+
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub fn as_ascii(&self) -> Option<&str> {
+        match self {
+            Self::Ascii(value) => Some(value.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_binary(&self) -> Option<&[u8]> {
+        match self {
+            Self::Binary(value) => Some(value.as_slice()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ResponseAction {
+    Ignored,
+    Responded,
+    MeasurementStarted {
+        service_request_required: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct PendingTransfer {
+    kind: MeasurementKind,
+    crc: bool,
+    aborted: bool,
+}
+
+pub struct Responder<H> {
+    handler: H,
+    pending: Option<PendingTransfer>,
+}
+
+impl<H> Responder<H> {
+    pub fn new(handler: H) -> Self {
+        Self {
+            handler,
+            pending: None,
+        }
+    }
+
+    pub fn into_inner(self) -> H {
+        self.handler
+    }
+
+    pub fn handler_mut(&mut self) -> &mut H {
+        &mut self.handler
+    }
+}
+
+impl<H> Responder<H>
+where
+    H: SensorHandler,
+{
+    pub fn on_break(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            if !pending.kind.is_concurrent() {
+                pending.aborted = true;
+            }
+        }
+    }
+
+    pub fn service_request<const ASCII: usize>(&mut self) -> Result<String<ASCII>, H::Error> {
+        let mut out = String::new();
+        sdi12_core::write_ack_response(self.handler.address(), &mut out)?;
+        Ok(out)
+    }
+
+    pub fn handle_command<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        command: &[u8],
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let command = sdi12_core::parse_command(command)?;
+        if !self.is_addressed(command.target()) {
+            return Ok((ResponseAction::Ignored, WireResponse::None));
+        }
+
+        self.apply_concurrent_abort_rule(command)?;
+
+        match command {
+            Command::AddressQuery | Command::Acknowledge { .. } => {
+                let mut out = String::new();
+                sdi12_core::write_ack_response(self.handler.address(), &mut out)?;
+                Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+            }
+            Command::SendIdentification { .. } => {
+                let id = self.handler.identification();
+                let mut out = String::new();
+                sdi12_core::write_identification_response(
+                    self.handler.address(),
+                    id.compatibility,
+                    id.vendor,
+                    id.model,
+                    id.sensor_version,
+                    id.extra,
+                    &mut out,
+                )?;
+                Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+            }
+            Command::ChangeAddress { new_address, .. } => {
+                let address = self.handler.set_address(new_address).map_err(Error::Handler)?;
+                self.pending = None;
+                let mut out = String::new();
+                sdi12_core::write_ack_response(address, &mut out)?;
+                Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+            }
+            Command::StartMeasurement {
+                kind,
+                identify,
+                parameter,
+                ..
+            } => {
+                if let Some(parameter) = parameter {
+                    self.respond_metadata::<ASCII, BINARY>(kind, parameter)
+                } else if identify {
+                    self.respond_measurement_plan::<ASCII, BINARY>(kind, false)
+                } else if matches!(kind, MeasurementKind::Continuous { .. }) {
+                    self.respond_continuous::<ASCII, BINARY>(kind)
+                } else {
+                    self.respond_measurement_plan::<ASCII, BINARY>(kind, true)
+                }
+            }
+            Command::SendData {
+                index,
+                binary: true,
+                ..
+            } => self.respond_binary_data::<ASCII, BINARY>(index),
+            Command::SendData {
+                index,
+                binary: false,
+                ..
+            } => self.respond_ascii_data::<ASCII, BINARY>(index),
+            Command::Extended { body, .. } => {
+                let mut out = String::new();
+                let handled = self
+                    .handler
+                    .extended_command(body, &mut out)
+                    .map_err(Error::Handler)?;
+                if handled {
+                    Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+                } else {
+                    Ok((ResponseAction::Ignored, WireResponse::None))
+                }
+            }
+        }
+    }
+
+    fn is_addressed(&self, target: Target) -> bool {
+        matches!(target, Target::Query) || target.address() == Some(self.handler.address())
+    }
+
+    fn apply_concurrent_abort_rule(&mut self, command: Command<'_>) -> Result<(), H::Error> {
+        let Some(pending) = self.pending else {
+            return Ok(());
+        };
+        if !pending.kind.is_concurrent() || pending.aborted {
+            return Ok(());
+        }
+
+        match command {
+            Command::SendData { binary, .. } => {
+                let wants_binary = matches!(pending.kind, MeasurementKind::HighVolumeBinary);
+                if binary == wants_binary
+                    && self
+                        .handler
+                        .measurement_ready(pending.kind)
+                        .map_err(Error::Handler)?
+                {
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+
+        self.pending = Some(PendingTransfer {
+            aborted: true,
+            ..pending
+        });
+        Ok(())
+    }
+
+    fn respond_measurement_plan<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        kind: MeasurementKind,
+        start: bool,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let plan = if start {
+            self.handler.start_measurement(kind).map_err(Error::Handler)?
+        } else {
+            self.handler.identify_measurement(kind).map_err(Error::Handler)?
+        };
+        if start {
+            self.pending = Some(PendingTransfer {
+                kind,
+                crc: kind.expects_data_crc(),
+                aborted: false,
+            });
+        }
+        let mut out = String::new();
+        sdi12_core::write_measurement_status_response(
+            self.handler.address(),
+            plan.seconds,
+            plan.count,
+            kind.count_width(),
+            &mut out,
+        )?;
+        let action = if start {
+            ResponseAction::MeasurementStarted {
+                service_request_required: !kind.is_concurrent() && plan.seconds > 0,
+            }
+        } else {
+            ResponseAction::Responded
+        };
+        Ok((action, WireResponse::Ascii(out)))
+    }
+
+    fn respond_continuous<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let MeasurementKind::Continuous { crc, .. } = kind else {
+            unreachable!();
+        };
+        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        self.handler
+            .read_ascii_data(
+                DataRequest {
+                    kind: Some(kind),
+                    index: 0,
+                    crc,
+                    aborted: false,
+                },
+                &mut values,
+            )
+            .map_err(Error::Handler)?;
+        let mut out = String::new();
+        sdi12_core::write_data_response(self.handler.address(), values.as_slice(), crc, &mut out)?;
+        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+    }
+
+    fn respond_ascii_data<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        index: u16,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let pending = self.pending.unwrap_or(PendingTransfer {
+            kind: MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            crc: false,
+            aborted: true,
+        });
+        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        if !pending.aborted {
+            self.handler
+                .read_ascii_data(
+                    DataRequest {
+                        kind: Some(pending.kind),
+                        index,
+                        crc: pending.crc,
+                        aborted: false,
+                    },
+                    &mut values,
+                )
+                .map_err(Error::Handler)?;
+        }
+        let mut out = String::new();
+        sdi12_core::write_data_response(
+            self.handler.address(),
+            values.as_slice(),
+            pending.crc,
+            &mut out,
+        )?;
+        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+    }
+
+    fn respond_binary_data<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        index: u16,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let mut payload: Vec<u8, BINARY> = Vec::new();
+        let info = match self.pending {
+            Some(pending) if !pending.aborted && matches!(pending.kind, MeasurementKind::HighVolumeBinary) => self
+                .handler
+                .read_binary_data(index, &mut payload)
+                .map_err(Error::Handler)?,
+            _ => BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            },
+        };
+        let mut out = Vec::new();
+        sdi12_core::write_binary_packet(
+            self.handler.address(),
+            info.data_type,
+            payload.as_slice(),
+            &mut out,
+        )?;
+        Ok((ResponseAction::Responded, WireResponse::Binary(out)))
+    }
+
+    fn respond_metadata<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        kind: MeasurementKind,
+        parameter: u16,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let address = self.handler.address();
+        let mut fields: Vec<&str, 16> = Vec::new();
+        self.handler
+            .metadata_fields(kind, parameter, &mut fields)
+            .map_err(Error::Handler)?;
+        let mut out = String::new();
+        if fields.is_empty() {
+            sdi12_core::write_ack_response(address, &mut out)?;
+        } else {
+            sdi12_core::write_metadata_response(
+                address,
+                fields.as_slice(),
+                kind.expects_data_crc(),
+                &mut out,
+            )?;
+        }
+        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdi12_core::BinaryValue;
+
+    struct MockSensor {
+        address: Address,
+    }
+
+    impl MockSensor {
+        fn new() -> Self {
+            Self {
+                address: Address::zero(),
+            }
+        }
+    }
+
+    impl SensorHandler for MockSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            self.address
+        }
+
+        fn set_address(&mut self, new_address: Address) -> core::result::Result<Address, Self::Error> {
+            self.address = new_address;
+            Ok(new_address)
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "MOCK01",
+                sensor_version: "0.1",
+                extra: "SN1",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(match kind {
+                MeasurementKind::HighVolumeBinary => MeasurementPlan {
+                    seconds: 5,
+                    count: 4,
+                },
+                MeasurementKind::Concurrent { .. } => MeasurementPlan {
+                    seconds: 10,
+                    count: 99,
+                },
+                _ => MeasurementPlan::immediate(1),
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            if request.aborted {
+                return Ok(());
+            }
+            let values = match request.index {
+                0 => ["+3.14", "+2.718"],
+                _ => ["+1.414", "+0"],
+            };
+            for value in values {
+                out.push(AsciiValue::new(value).unwrap()).ok();
+            }
+            Ok(())
+        }
+
+        fn read_binary_data<const N: usize>(
+            &mut self,
+            _index: u16,
+            out: &mut Vec<u8, N>,
+        ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+            out.extend_from_slice(&(-1_i16).to_le_bytes()).ok();
+            out.extend_from_slice(&1_i16.to_le_bytes()).ok();
+            Ok(BinaryDataInfo {
+                data_type: BinaryDataType::I16,
+            })
+        }
+
+        fn metadata_fields<'a, const N: usize>(
+            &'a mut self,
+            _kind: MeasurementKind,
+            parameter: u16,
+            out: &mut Vec<&'a str, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            if parameter == 1 {
+                out.push("PR").ok();
+                out.push("mm").ok();
+                out.push("precipitation rate per day").ok();
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn responds_to_basic_commands() {
+        let mut responder = Responder::new(MockSensor::new());
+        let (_, response) = responder.handle_command::<64, 64>(b"0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0A1!").unwrap();
+        assert_eq!(response.as_ascii(), Some("1\r\n"));
+        assert!(responder.handle_command::<64, 64>(b"0!").unwrap().1.is_none());
+        assert_eq!(
+            responder.handle_command::<64, 64>(b"1!").unwrap().1.as_ascii(),
+            Some("1\r\n")
+        );
+    }
+
+    #[test]
+    fn responds_to_identification() {
+        let mut responder = Responder::new(MockSensor::new());
+        let (_, response) = responder.handle_command::<64, 64>(b"0I!").unwrap();
+        assert_eq!(response.as_ascii(), Some("014RUSTSDI MOCK010.1SN1\r\n"));
+    }
+
+    #[test]
+    fn starts_measurement_and_returns_data_with_crc() {
+        let mut responder = Responder::new(MockSensor::new());
+        let (action, response) = responder.handle_command::<64, 64>(b"0MC!").unwrap();
+        assert_eq!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: false
+            }
+        );
+        assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        let line = response.as_ascii().unwrap();
+        let parsed = sdi12_core::parse_data_response::<8>(line.as_bytes(), true).unwrap();
+        assert_eq!(parsed.values[0].as_str(), "+3.14");
+    }
+
+    #[test]
+    fn metadata_command_returns_csv_response() {
+        let mut responder = Responder::new(MockSensor::new());
+        let (_, response) = responder.handle_command::<96, 64>(b"0IM_001!").unwrap();
+        assert_eq!(
+            response.as_ascii(),
+            Some("0,PR,mm,precipitation rate per day;\r\n")
+        );
+    }
+
+    #[test]
+    fn binary_high_volume_packet_round_trip() {
+        let mut responder = Responder::new(MockSensor::new());
+        responder.handle_command::<64, 64>(b"0HB!").unwrap();
+        let (_, response) = responder.handle_command::<64, 64>(b"0DB0!").unwrap();
+        let packet = sdi12_core::parse_binary_packet(response.as_binary().unwrap()).unwrap();
+        let values = packet.decode_values::<4>().unwrap();
+        assert_eq!(values[0], BinaryValue::I16(-1));
+        assert_eq!(values[1], BinaryValue::I16(1));
+    }
+
+    #[test]
+    fn break_aborts_non_concurrent_measurement() {
+        let mut responder = Responder::new(MockSensor::new());
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+        responder.on_break();
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+}
