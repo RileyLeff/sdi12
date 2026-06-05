@@ -473,7 +473,11 @@ where
             .map_err(Error::Handler)?;
         let mut out = String::new();
         if fields.is_empty() {
-            sdi12_core::write_ack_response(address, &mut out)?;
+            sdi12_core::write_metadata_invalid_parameter_response(
+                address,
+                kind.expects_data_crc(),
+                &mut out,
+            )?;
         } else {
             sdi12_core::write_metadata_response(
                 address,
@@ -655,6 +659,20 @@ mod tests {
             response.as_ascii(),
             Some("0,PR,mm,precipitation rate per day;\r\n")
         );
+    }
+
+    #[test]
+    fn metadata_invalid_parameter_uses_crc_when_command_requires_it() {
+        let mut responder = Responder::new(MockSensor::new());
+
+        let (_, response) = responder.handle_command::<16, 64>(b"0IM_002!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+
+        let (_, response) = responder.handle_command::<16, 64>(b"0IMC_002!").unwrap();
+        let line = response.as_ascii().unwrap();
+        let parsed = sdi12_core::parse_metadata_response::<4>(line.as_bytes(), true).unwrap();
+        assert!(parsed.fields.is_empty());
+        assert_eq!(parsed.crc, Some(sdi12_core::crc16(b"0")));
     }
 
     #[test]

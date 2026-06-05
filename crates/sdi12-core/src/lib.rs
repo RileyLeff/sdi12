@@ -13,6 +13,7 @@ pub const MAX_ASCII_VALUE_CHARS: usize = 9;
 pub const MAX_ASCII_VALUE_DIGITS: usize = 7;
 pub const MAX_STANDARD_VALUES_CHARS: usize = 35;
 pub const MAX_CONCURRENT_VALUES_CHARS: usize = 75;
+pub const MAX_METADATA_RESPONSE_CHARS: usize = 75;
 pub const MAX_HIGH_VOLUME_ASCII_VALUES: u16 = 999;
 pub const MAX_HIGH_VOLUME_BINARY_PAYLOAD: usize = 1000;
 pub const MAX_EXTENDED_TEXT_LINE_CHARS: usize = 75;
@@ -731,6 +732,30 @@ pub fn fragment_ascii_values<'a, const N: usize>(
     Ok(())
 }
 
+pub fn metadata_response_data_len(fields: &[&str]) -> Result<usize> {
+    if fields.len() < 2 {
+        return Err(Error::InvalidValue);
+    }
+
+    let mut len = 2usize; // Address plus terminating semicolon.
+    for field in fields {
+        ensure_metadata_field(field.as_bytes())?;
+        len = len
+            .checked_add(1)
+            .and_then(|value| value.checked_add(field.len()))
+            .ok_or(Error::InvalidLength)?;
+    }
+    Ok(len)
+}
+
+pub fn validate_metadata_response_len(data_len: usize) -> Result<()> {
+    if data_len > MAX_METADATA_RESPONSE_CHARS {
+        Err(Error::InvalidLength)
+    } else {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Version {
     pub major: u8,
@@ -1076,6 +1101,7 @@ pub fn parse_metadata_response<'a, const N: usize>(
 
     let (data_part, crc) = split_and_check_crc(line, crc_expected)?;
     ensure_printable(data_part)?;
+    validate_metadata_response_len(data_part.len())?;
     let address = Address::new(data_part[0])?;
     let fields_part = &data_part[1..];
     if fields_part.is_empty() {
@@ -1096,6 +1122,7 @@ pub fn parse_metadata_response<'a, const N: usize>(
         str::from_utf8(&fields_part[1..fields_part.len() - 1]).map_err(|_| Error::NonAscii)?;
     let mut fields = Vec::new();
     for field in fields_str.split(',') {
+        ensure_metadata_field(field.as_bytes())?;
         fields.push(field).map_err(|_| Error::TooManyFields)?;
     }
     if fields.len() < 2 {
@@ -1231,16 +1258,26 @@ pub fn write_metadata_response<const N: usize>(
     crc: bool,
     out: &mut String<N>,
 ) -> Result<()> {
-    if fields.len() < 2 {
-        return Err(Error::InvalidValue);
-    }
+    validate_metadata_response_len(metadata_response_data_len(fields)?)?;
     push_byte(out, address.as_byte())?;
     for field in fields {
-        ensure_metadata_field(field.as_bytes())?;
         push_byte(out, b',')?;
         push_str(out, field)?;
     }
     push_byte(out, b';')?;
+    if crc {
+        let crc = crc16(out.as_bytes());
+        push_crc(out, crc)?;
+    }
+    push_crlf(out)
+}
+
+pub fn write_metadata_invalid_parameter_response<const N: usize>(
+    address: Address,
+    crc: bool,
+    out: &mut String<N>,
+) -> Result<()> {
+    push_byte(out, address.as_byte())?;
     if crc {
         let crc = crc16(out.as_bytes());
         push_crc(out, crc)?;
@@ -1769,8 +1806,7 @@ mod tests {
             Error::InvalidLength
         );
         assert!(
-            parse_data_response_limited::<8>(long_standard, false, ValuesFieldLimit::Large)
-                .is_ok()
+            parse_data_response_limited::<8>(long_standard, false, ValuesFieldLimit::Large).is_ok()
         );
     }
 
@@ -1817,6 +1853,68 @@ mod tests {
     }
 
     #[test]
+    fn enforces_metadata_response_length_and_field_rules() {
+        let mut max_field: String<80> = String::new();
+        for _ in 0..69 {
+            max_field.push('x').unwrap();
+        }
+        let fields = ["ID", max_field.as_str()];
+        assert_eq!(
+            metadata_response_data_len(&fields).unwrap(),
+            MAX_METADATA_RESPONSE_CHARS
+        );
+
+        let mut out: String<96> = String::new();
+        write_metadata_response(Address::zero(), &fields, false, &mut out).unwrap();
+        let parsed = parse_metadata_response::<4>(out.as_bytes(), false).unwrap();
+        assert_eq!(parsed.fields[0], "ID");
+        assert_eq!(parsed.fields[1].len(), 69);
+
+        max_field.push('x').unwrap();
+        let too_long_fields = ["ID", max_field.as_str()];
+        assert_eq!(
+            metadata_response_data_len(&too_long_fields).unwrap(),
+            MAX_METADATA_RESPONSE_CHARS + 1
+        );
+        let mut too_long_out: String<96> = String::new();
+        assert_eq!(
+            write_metadata_response(Address::zero(), &too_long_fields, false, &mut too_long_out),
+            Err(Error::InvalidLength)
+        );
+        assert_eq!(
+            parse_metadata_response::<4>(b"0,ID,ok;bad;\r\n", false),
+            Err(Error::InvalidValue)
+        );
+
+        let mut invalid_field_out: String<32> = String::new();
+        assert_eq!(
+            write_metadata_response(
+                Address::zero(),
+                &["ID", "bad;field"],
+                false,
+                &mut invalid_field_out,
+            ),
+            Err(Error::InvalidValue)
+        );
+    }
+
+    #[test]
+    fn writes_metadata_invalid_parameter_response_with_optional_crc() {
+        let mut plain: String<8> = String::new();
+        write_metadata_invalid_parameter_response(Address::zero(), false, &mut plain).unwrap();
+        assert_eq!(plain.as_str(), "0\r\n");
+        let parsed = parse_metadata_response::<4>(plain.as_bytes(), false).unwrap();
+        assert!(parsed.fields.is_empty());
+        assert_eq!(parsed.crc, None);
+
+        let mut with_crc: String<8> = String::new();
+        write_metadata_invalid_parameter_response(Address::zero(), true, &mut with_crc).unwrap();
+        let parsed = parse_metadata_response::<4>(with_crc.as_bytes(), true).unwrap();
+        assert!(parsed.fields.is_empty());
+        assert_eq!(parsed.crc, Some(crc16(b"0")));
+    }
+
+    #[test]
     fn parses_binary_packet_examples() {
         let packet =
             parse_binary_packet(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac])
@@ -1858,8 +1956,14 @@ mod tests {
             assert_eq!(decoded.as_slice(), values);
         }
 
-        assert_round_trip(&[BinaryValue::I8(-2), BinaryValue::I8(3)], BinaryDataType::I8);
-        assert_round_trip(&[BinaryValue::U8(2), BinaryValue::U8(255)], BinaryDataType::U8);
+        assert_round_trip(
+            &[BinaryValue::I8(-2), BinaryValue::I8(3)],
+            BinaryDataType::I8,
+        );
+        assert_round_trip(
+            &[BinaryValue::U8(2), BinaryValue::U8(255)],
+            BinaryDataType::U8,
+        );
         assert_round_trip(
             &[BinaryValue::I16(-300), BinaryValue::I16(300)],
             BinaryDataType::I16,
@@ -1877,7 +1981,10 @@ mod tests {
             BinaryDataType::U32,
         );
         assert_round_trip(
-            &[BinaryValue::I64(-5_000_000_000), BinaryValue::I64(5_000_000_000)],
+            &[
+                BinaryValue::I64(-5_000_000_000),
+                BinaryValue::I64(5_000_000_000),
+            ],
             BinaryDataType::I64,
         );
         assert_round_trip(

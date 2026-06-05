@@ -249,12 +249,8 @@ where
             |line| {
                 matches_address(
                     address,
-                    sdi12_core::parse_data_response_limited::<VALUES>(
-                        line,
-                        crc_expected,
-                        limit,
-                    )
-                    .map(|response| response.address),
+                    sdi12_core::parse_data_response_limited::<VALUES>(line, crc_expected, limit)
+                        .map(|response| response.address),
                 )
             },
         )?;

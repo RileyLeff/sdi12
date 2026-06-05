@@ -117,12 +117,12 @@ Status legend:
 | 6.1 | Continuous measurements do not have identify measurement commands. | Core | Partial | Parser rejects `IRn` without parameter after strict parsing | Needs explicit tests. |
 | 6.1 | `IHA` and `IHB` return high-volume status. | Core/recorder/sensor | Partial | Parser tests |  |
 | 6.2 | Identify measurement parameter commands use `_nnn` before `!`. | Core/recorder/sensor | Implemented | Metadata command vectors |  |
-| 6.2 | Metadata response is CSV, first two fields required. | Core/sensor | Partial | Metadata parser/writer tests | Field validation and length enforcement incomplete. |
+| 6.2 | Metadata response is CSV, first two fields required. | Core/sensor | Implemented | `parses_metadata_response_with_crc`; `enforces_metadata_response_length_and_field_rules`; `metadata_command_returns_csv_response` | Core enforces syntactic fields; semantic field meaning is handler/docs responsibility. |
 | 6.2.1 | Field one should use concise ID/SHEF code when appropriate. | Sensor/docs | Planned | None | Documentation/handler contract. |
 | 6.2.2 | Field two contains units; present even when unitless. | Core/sensor | Partial | Parser requires >=2 fields | No semantic enforcement beyond presence. |
-| 6.2.3 | Optional fields allowed; comma/semicolon delimiters not allowed in fields. | Core/sensor | Partial | Writer validates; parser splits | Parser should reject semicolon/comma misuse more explicitly. |
-| 6.2.3 | Metadata response through semicolon max 75 chars. | Core/sensor | Planned | None |  |
-| 6.2.3 | Invalid parameter returns address-only response, with CRC if expected. | Sensor/core | Partial | Responder returns address-only without CRC | CRC invalid-parameter path planned. |
+| 6.2.3 | Optional fields allowed; comma/semicolon delimiters not allowed in fields. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | Writer rejects commas/semicolons inside fields; parser rejects interior semicolons. |
+| 6.2.3 | Metadata response through semicolon max 75 chars. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | CRC characters and CRLF are excluded from the 75-character data-part limit. |
+| 6.2.3 | Invalid parameter returns address-only response, with CRC if expected. | Sensor/core | Implemented | `writes_metadata_invalid_parameter_response_with_optional_crc`; `metadata_invalid_parameter_uses_crc_when_command_requires_it` |  |
 | 6.2.3 | Continuous metadata is polled by incrementing parameter until invalid. | Recorder/sensor | Planned | None | Helper planned. |
 | 6.3 | Version 1.4 sensors must support metadata commands. | Sensor/compliance | Partial | Handler hook exists | Compliance profile planned. |
 | 6.3 | Recorder transparent mode is sufficient metadata support. | Recorder | Partial | `transparent_command` | Multi-line and strict timing incomplete. |
