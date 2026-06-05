@@ -44,6 +44,20 @@ pub struct BitBangTxBus<P, D> {
     mode: FrameMode,
 }
 
+#[cfg(feature = "std")]
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub struct StdDelay;
+
+#[cfg(feature = "std")]
+pub type StdBitBangTxBus<P> = BitBangTxBus<P, StdDelay>;
+
+#[cfg(feature = "std")]
+impl DelayNs for StdDelay {
+    fn delay_ns(&mut self, ns: u32) {
+        std::thread::sleep(std::time::Duration::from_nanos(u64::from(ns)));
+    }
+}
+
 impl<P, D> BitBangTxBus<P, D> {
     pub const fn new(pin: P, delay: D) -> Self {
         Self {
@@ -263,5 +277,13 @@ mod tests {
             pin.states,
             [true, true, true, true, true, true, true, true, false, false,]
         );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn std_delay_supports_host_side_bitbang_construction() {
+        let mut bus: StdBitBangTxBus<MockPin> = BitBangTxBus::new(MockPin::default(), StdDelay);
+        bus.delay(Duration::zero()).unwrap();
+        assert_eq!(bus.frame_mode(), FrameMode::Ascii7E1);
     }
 }
