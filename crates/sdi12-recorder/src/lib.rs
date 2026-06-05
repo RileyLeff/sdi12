@@ -83,8 +83,8 @@ impl<B> Recorder<B>
 where
     B: BlockingBus,
 {
-    pub fn acknowledge<const BUF: usize>(&mut self, address: Address) -> Result<(), B::Error> {
-        let mut buf: Vec<u8, BUF> = Vec::new();
+    pub fn acknowledge(&mut self, address: Address) -> Result<(), B::Error> {
+        let mut buf: Vec<u8, 8> = Vec::new();
         self.transact_command(
             Command::Acknowledge {
                 target: sdi12_core::Target::Address(address),
@@ -558,7 +558,7 @@ mod tests {
         let mut bus = FakeBus::new();
         bus.push_bytes(b"0\r\n");
         let mut recorder = Recorder::new(bus);
-        recorder.acknowledge::<8>(address).unwrap();
+        recorder.acknowledge(address).unwrap();
         let bus = recorder.into_inner();
         assert!(
             bus.writes()
@@ -574,7 +574,7 @@ mod tests {
         bus.push_read(sdi12_bus::fake::ReadOp::Timeout);
         bus.push_bytes(b"0\r\n");
         let mut recorder = Recorder::new(bus);
-        recorder.acknowledge::<8>(address).unwrap();
+        recorder.acknowledge(address).unwrap();
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0!");
     }
