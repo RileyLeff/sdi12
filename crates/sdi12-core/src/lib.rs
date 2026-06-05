@@ -26,6 +26,7 @@ pub enum Error {
     NonPrintable,
     InvalidAddress,
     InvalidCommand,
+    UnsupportedCommand,
     InvalidDigit,
     InvalidLength,
     InvalidNumber,
@@ -217,6 +218,14 @@ impl<'a> Command<'a> {
         parse_command(input)
     }
 
+    pub fn parse_basic(input: &'a [u8]) -> Result<Self> {
+        parse_basic_command(input)
+    }
+
+    pub fn parse_extended(input: &'a [u8]) -> Result<Self> {
+        parse_extended_command(input)
+    }
+
     pub fn target(self) -> Target {
         match self {
             Self::Acknowledge { target }
@@ -294,7 +303,32 @@ impl<'a> Command<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CommandParts<'a> {
+    target: Target,
+    body: &'a str,
+}
+
 pub fn parse_command(input: &[u8]) -> Result<Command<'_>> {
+    let parts = split_command(input)?;
+    match parse_basic_command_parts(parts) {
+        Ok(command) => Ok(command),
+        Err(Error::UnsupportedCommand) => parse_extended_command_parts(parts),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn parse_basic_command(input: &[u8]) -> Result<Command<'_>> {
+    let parts = split_command(input)?;
+    parse_basic_command_parts(parts)
+}
+
+pub fn parse_extended_command(input: &[u8]) -> Result<Command<'_>> {
+    let parts = split_command(input)?;
+    parse_extended_command_parts(parts)
+}
+
+fn split_command(input: &[u8]) -> Result<CommandParts<'_>> {
     if input.is_empty() {
         return Err(Error::Empty);
     }
@@ -321,6 +355,13 @@ pub fn parse_command(input: &[u8]) -> Result<Command<'_>> {
     };
     let body = str::from_utf8(&command[1..]).map_err(|_| Error::NonAscii)?;
 
+    Ok(CommandParts { target, body })
+}
+
+fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>> {
+    let target = parts.target;
+    let body = parts.body;
+
     if body.is_empty() {
         return if matches!(target, Target::Query) {
             Ok(Command::AddressQuery)
@@ -329,20 +370,19 @@ pub fn parse_command(input: &[u8]) -> Result<Command<'_>> {
         };
     }
 
-    parse_command_body(target, body)
-}
-
-fn parse_command_body<'a>(target: Target, body: &'a str) -> Result<Command<'a>> {
     if body == "I" {
         return Ok(Command::SendIdentification { target });
     }
 
     let Some(address) = target.address() else {
-        return Ok(Command::Extended { target, body });
+        return Err(Error::InvalidCommand);
     };
 
     let bytes = body.as_bytes();
-    if bytes.len() == 2 && bytes[0] == b'A' {
+    if body.starts_with('A') {
+        if bytes.len() != 2 {
+            return Err(Error::InvalidCommand);
+        }
         return Ok(Command::ChangeAddress {
             address,
             new_address: Address::new(bytes[1])?,
@@ -378,9 +418,15 @@ fn parse_command_body<'a>(target: Target, body: &'a str) -> Result<Command<'a>> 
             Some((base, parameter)) => (base, Some(parse_fixed_u16(parameter, 3)?)),
             None => (rest, None),
         };
-        let kind = parse_measurement_kind(base, true)?;
+        let kind = match parse_measurement_kind(base, true) {
+            Ok(kind) => kind,
+            Err(_) if is_reserved_command_body(base) || base.is_empty() => {
+                return Err(Error::InvalidCommand);
+            }
+            Err(_) => return Err(Error::UnsupportedCommand),
+        };
         if parameter.is_none() && matches!(kind, MeasurementKind::Continuous { .. }) {
-            return Ok(Command::Extended { target, body });
+            return Err(Error::InvalidCommand);
         }
         return Ok(Command::StartMeasurement {
             address,
@@ -397,8 +443,26 @@ fn parse_command_body<'a>(target: Target, body: &'a str) -> Result<Command<'a>> 
             identify: false,
             parameter: None,
         }),
-        Err(_) => Ok(Command::Extended { target, body }),
+        Err(_) if is_reserved_command_body(body) => Err(Error::InvalidCommand),
+        Err(_) => Err(Error::UnsupportedCommand),
     }
+}
+
+fn parse_extended_command_parts(parts: CommandParts<'_>) -> Result<Command<'_>> {
+    if parts.body.is_empty() {
+        return Err(Error::InvalidCommand);
+    }
+    Ok(Command::Extended {
+        target: parts.target,
+        body: parts.body,
+    })
+}
+
+fn is_reserved_command_body(body: &str) -> bool {
+    matches!(
+        body.as_bytes().first(),
+        Some(b'A' | b'C' | b'D' | b'H' | b'I' | b'M' | b'R' | b'V')
+    )
 }
 
 fn parse_measurement_kind(body: &str, allow_parameter_only: bool) -> Result<MeasurementKind> {
@@ -1299,6 +1363,58 @@ mod tests {
                 binary: true
             }
         );
+    }
+
+    #[test]
+    fn separates_basic_and_extended_command_parsing() {
+        assert_eq!(
+            parse_command(b"0XHELP!").unwrap(),
+            Command::Extended {
+                target: Target::Address(Address::zero()),
+                body: "XHELP"
+            }
+        );
+        assert_eq!(
+            parse_command(b"0BESPOKE!").unwrap(),
+            Command::Extended {
+                target: Target::Address(Address::zero()),
+                body: "BESPOKE"
+            }
+        );
+        assert_eq!(
+            parse_basic_command(b"0BESPOKE!").unwrap_err(),
+            Error::UnsupportedCommand
+        );
+        assert_eq!(
+            parse_extended_command(b"0M0!").unwrap(),
+            Command::Extended {
+                target: Target::Address(Address::zero()),
+                body: "M0"
+            }
+        );
+    }
+
+    #[test]
+    fn malformed_reserved_commands_do_not_fall_back_to_extended() {
+        let invalid = [
+            b"0M0!".as_slice(),
+            b"0MC0!".as_slice(),
+            b"0C0!".as_slice(),
+            b"0CC0!".as_slice(),
+            b"0R!".as_slice(),
+            b"0RC!".as_slice(),
+            b"0V1!".as_slice(),
+            b"0HA1!".as_slice(),
+            b"0HB1!".as_slice(),
+            b"0A!".as_slice(),
+            b"0ABC!".as_slice(),
+            b"0IM0!".as_slice(),
+            b"0IR0!".as_slice(),
+        ];
+
+        for command in invalid {
+            assert_eq!(parse_command(command).unwrap_err(), Error::InvalidCommand);
+        }
     }
 
     #[test]

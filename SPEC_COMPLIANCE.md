@@ -1,0 +1,165 @@
+# SDI-12 1.4 Compliance Matrix
+
+This matrix tracks SDI-12 Version 1.4 behavior against the Rust implementation. It is intentionally conservative: a row is `Implemented` only when current code and tests directly cover it. `Partial` means there is useful support, but not enough to claim spec parity.
+
+Status legend:
+
+- `Implemented`: Code and tests currently cover the behavior.
+- `Partial`: Some code exists, but behavior is incomplete or not fully verified.
+- `Planned`: Required by the plan, but not implemented yet.
+- `Adapter`: Depends on physical bus adapter capabilities.
+- `Hardware validation`: Implementable in software, but strict correctness requires target hardware/OS validation.
+
+## Electrical Interface
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 3.0 | SDI-12 bus has serial data, ground, and 12 V conductors. | Adapter/docs | Planned | None | Needs adapter docs and wiring examples. |
+| 3.0 | Bus supports at least 10 sensors with 200 ft cable each. | Adapter/docs | Hardware validation | None | Software can document limits; electrical validation is hardware dependent. |
+| 3.1 | Data line is bidirectional and tri-state. | Bus/adapter | Partial | `sdi12-bus::drive_line`, `release_line` | Capability typing needs to be split and enforced. |
+| 3.1 | Data line uses negative logic: marking is logical 1 and low voltage, spacing is logical 0 and high voltage. | Bus/adapter/docs | Partial | `LineState::{Marking, Spacing}` | Adapters must document inversion/electrical interface. |
+| 3.1.1 | Data line slew rate must not exceed 1.5 V/us. | Adapter/hardware | Hardware validation | None | Electrical circuit concern; adapter docs should call it out. |
+| 3.1.2 | Transmitter-on DC source resistance is >1000 and <2000 ohms. | Adapter/hardware | Hardware validation | None | Electrical circuit concern. |
+| 3.1.2 | Transmitter-off resistance to ground is 160K to 360K ohms. | Adapter/hardware | Hardware validation | None | Electrical circuit concern. |
+| 3.2 | Ground line grounding guidance and max voltage drop. | Adapter/docs | Planned | None | Needs hardware guide. |
+| 3.2.1 | Transient protection recommended. | Adapter/docs | Planned | None | Needs hardware guide based on Appendix A. |
+| 3.3 | 12 V line is 9.6 V to 16 V under load. | Adapter/docs | Planned | None | Needs hardware guide. |
+| 3.4 | Connector type unspecified. | Docs | Planned | None | Mention in hardware docs. |
+
+## Byte Framing And Characters
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 4.1 | SDI-12 baud rate is 1200. | Bus/adapter | Partial | `sdi12-bus::BAUD_RATE` | Adapters must apply it. |
+| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core | Partial | `FrameMode::Ascii7E1`; parity tests | Need adapter enforcement and error reporting. |
+| 4.2 | Commands and normal responses use printable ASCII, with CR/LF response terminator. | Core | Implemented | Core parser tests, spec vectors | Exceptions tracked separately. |
+| 4.2 | CRC second/third characters may be non-printable. | Core | Implemented | CRC encode/decode tests | Current parser permits CRC bytes through `decode_crc_ascii`. |
+| 4.2 | High-volume binary packet payload may contain arbitrary bytes. | Core | Implemented | Binary packet spec vectors | Adapter frame switching still partial. |
+| 4.3 | Standard addresses `0` through `9` are required. | Core | Implemented | `Address::new`, command tests | Extended `A-Z` and `a-z` also supported. |
+| 4.3 | Response starts with sensor address for verification. | Core/recorder | Partial | Parser tests, recorder address checks | More recorder flows need coverage. |
+
+## Basic Commands
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 4.4 | First command/response character is address; command ends with `!`; response ends with CR/LF. | Core | Implemented | `spec_vectors.rs` | Extended multi-line response is separate. |
+| 4.4 | Malformed reserved basic commands are rejected rather than treated as extensions. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; core parser unit tests | Explicit extended parser remains available for manufacturer commands. |
+| 4.4 | Basic commands must not affect sensor calibration. | Sensor/docs | Planned | None | Handler docs should make this contract explicit. |
+| 4.4 | D response values field max is 35 for non-concurrent/non-high-volume, 75 otherwise. | Core/recorder/sensor | Partial | Constants only | Needs enforcement and tests. |
+| 4.4.1 | Acknowledge active `a!` returns `a<CR><LF>`. | Core/recorder/sensor | Implemented | Core, recorder, sensor tests |  |
+| 4.4.2 | Identification `aI!` returns version, vendor, model, sensor version, optional extra. | Core/sensor/recorder | Implemented | Core and sensor tests | Need stricter field docs and builder tests. |
+| 4.4.3 | Address query `?!` returns sensor address; multiple sensors contend. | Core/sensor/recorder | Partial | Parser and sensor tests | Bus contention handling planned. |
+| 4.4.4 | Change address `aAb!` returns new or original address. | Core/sensor/recorder | Partial | Core and sensor tests | One-second non-response window not implemented. |
+| 4.4.5 | Start measurement `aM!` returns `atttn`. | Core/sensor/recorder | Partial | Core vectors, recorder/sensor tests | Full lockout/service-request flow incomplete. |
+| 4.4.5 | `ttt == 000` means data immediately available. | Recorder/sensor | Partial | Sensor tests | Recorder immediate path needs more explicit tests. |
+| 4.4.5 | If `ttt != 000`, recorder waits service request or full `ttt`; no other sensor communication. | Recorder | Partial | Initial `collect_ascii` | Exact lockout and break/no-break timing planned. |
+| 4.4.5 | Sensor retains measured data until another data-returning command. | Sensor | Partial | Responder pending state | Repeated `D` semantics need stronger tests. |
+| 4.4.5.1 | Break before service request aborts `M`; later `D` returns no data. | Sensor/recorder | Partial | Sensor abort test | Recorder abort API planned. |
+| 4.4.6 | Service request is `a<CR><LF>` after `M`, `MC`, or `V` when data are ready. | Sensor/recorder | Partial | `service_request` helper | Scheduling/timing incomplete. |
+| 4.4.6 | Service request required if sensor reports one second or longer; forbidden if zero seconds. | Sensor | Planned | None | Needs fake-time tests. |
+| 4.4.7 | Concurrent measurement `aC!` returns `atttnn`, allows other sensors during measurement. | Core/recorder/sensor | Partial | Core vectors, initial scheduler | Exact scheduler incomplete. |
+| 4.4.7 | Concurrent measurement must not issue service request. | Sensor/recorder | Partial | `MeasurementKind::is_concurrent` | Needs fake-time tests. |
+| 4.4.7.1 | Valid command to same sensor during concurrent measurement aborts unless retrieving completed data. | Sensor | Partial | Basic abort rule in responder | Needs flow-chart tests. |
+| 4.4.8 | Send data `aD0! ... aD9!` returns values with optional CRC. | Core/recorder/sensor | Partial | Core vectors, recorder/sensor tests | Fragmentation helper incomplete. |
+| 4.4.8 | Values require sign, 1-7 digits, optional decimal, max 9 chars. | Core | Implemented | `AsciiValue` tests |  |
+| 4.4.8 | Sensor must not split an individual data value across D responses. | Sensor/core | Planned | None | Needs fragmentation helper. |
+| 4.4.8 | Empty valid D response means measurement aborted. | Core/sensor/recorder | Partial | Sensor abort test | Recorder interpretation needs tests. |
+| 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser and recorder methods | Unsupported response and metadata polling need tests. |
+| 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
+| 4.4.10 | Additional `C1 ... C9` supported; unsupported returns `a00000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
+| 4.4.11 | Verification `aV!` returns M-style status and D-style diagnostic data. | Core/sensor/recorder | Partial | Parser/status code | End-to-end tests planned. |
+
+## CRC
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 4.4.12 | CRC commands `MC`, `MCn`, `CC`, `CCn`, and `RCn` append CRC to data responses. | Core/recorder/sensor | Partial | Core CRC vectors, sensor data test | Need full command-family coverage. |
+| 4.4.12 | CRC command produces same measurements as non-CRC variant. | Sensor/docs | Planned | None | Handler contract/tests needed. |
+| 4.4.12.1 | CRC-16 algorithm initialized to zero with polynomial `0xA001`. | Core | Implemented | CRC spec examples |  |
+| 4.4.12.2 | CRC encoded as three ASCII characters after data before CR/LF. | Core | Implemented | CRC spec examples |  |
+| 4.4.12 | Version 1.3+ sensors must support CRCs. | Sensor/compliance | Partial | Sensor can respond with CRC | Compliance profile planned. |
+
+## Extended And Transparent Commands
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 4.4.13 | Extended commands are address-prefixed, `!`-terminated, address-prefixed response, CR/LF-terminated. | Core/sensor/recorder | Partial | `Command::Extended`, sensor hook, explicit parser tests | Multi-line extended responses still planned. |
+| 4.4.13 | Extended commands should be prefixed with uppercase `X`, but not required. | Core/docs | Partial | `explicit_extended_command_parser_accepts_manufacturer_commands` | Need user-facing docs. |
+| 4.4.13.1 | Multi-line extended response starts first line with STX after address. | Core/sensor/recorder | Planned | None | Needs type and parser. |
+| 4.4.13.1 | Multi-line final line followed by ETX after CR/LF. | Core/sensor/recorder | Planned | None | Needs type and parser. |
+| 4.4.13.1 | Each text line max 75 chars excluding address/STX/CR/LF/ETX. | Core | Planned | None |  |
+| 4.4.13.1 | No CRC appended to multi-line text. | Core | Planned | None |  |
+| 4.4.13.1 | Inter-line time must be <=150 ms. | Bus/recorder/sensor | Planned | None | Fake-time tests needed. |
+| 4.4.14 | Transparent mode buffers external command, wakes sensor, sends command, relays response. | Recorder | Partial | `transparent_command` | Multi-line support incomplete. |
+
+## High-Volume Commands
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 5.1 | High-volume ASCII `aHA!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end high-volume ASCII tests planned. |
+| 5.1 | High-volume ASCII data uses `D0 ... D999`, no leading zeros. | Core/recorder/sensor | Partial | Parser supports `D999` | Fragmentation helper planned. |
+| 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc` | Length enforcement incomplete. |
+| 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end tests partial. |
+| 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser and recorder binary test | Needs stricter command builder tests. |
+| 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
+| 5.2 | Binary packet: address, 16-bit little-endian size, data type, <=1000 byte payload, 16-bit little-endian CRC. | Core | Implemented | Binary packet vectors |  |
+| 5.2 | Empty invalid DB packet has address, zero size, zero data type, CRC. | Core | Implemented | Binary packet vectors |  |
+| 5.2.1 | Binary data types 0-10 supported. | Core | Partial | Decode all type enum variants exist | Encode/decode tests for all types planned. |
+| 5.3 | High-volume commands are concurrent commands. | Core/recorder/sensor | Partial | `is_concurrent` | Scheduler incomplete. |
+| 5.4 | Version 1.4 recorders must support high-volume commands. | Recorder/compliance | Partial | Initial APIs | Full scheduler/fragmentation incomplete. |
+| 5.4 | Sensors not supporting high-volume should return `a000000`. | Sensor | Planned | None | Default profile needed. |
+
+## Metadata Commands
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 6.1 | Identify measurement commands insert `I` after address and return same status as measurement without starting it. | Core/recorder/sensor | Partial | Parser/status tests | Need handler contract tests. |
+| 6.1 | Continuous measurements do not have identify measurement commands. | Core | Partial | Parser rejects `IRn` without parameter after strict parsing | Needs explicit tests. |
+| 6.1 | `IHA` and `IHB` return high-volume status. | Core/recorder/sensor | Partial | Parser tests |  |
+| 6.2 | Identify measurement parameter commands use `_nnn` before `!`. | Core/recorder/sensor | Implemented | Metadata command vectors |  |
+| 6.2 | Metadata response is CSV, first two fields required. | Core/sensor | Partial | Metadata parser/writer tests | Field validation and length enforcement incomplete. |
+| 6.2.1 | Field one should use concise ID/SHEF code when appropriate. | Sensor/docs | Planned | None | Documentation/handler contract. |
+| 6.2.2 | Field two contains units; present even when unitless. | Core/sensor | Partial | Parser requires >=2 fields | No semantic enforcement beyond presence. |
+| 6.2.3 | Optional fields allowed; comma/semicolon delimiters not allowed in fields. | Core/sensor | Partial | Writer validates; parser splits | Parser should reject semicolon/comma misuse more explicitly. |
+| 6.2.3 | Metadata response through semicolon max 75 chars. | Core/sensor | Planned | None |  |
+| 6.2.3 | Invalid parameter returns address-only response, with CRC if expected. | Sensor/core | Partial | Responder returns address-only without CRC | CRC invalid-parameter path planned. |
+| 6.2.3 | Continuous metadata is polled by incrementing parameter until invalid. | Recorder/sensor | Planned | None | Helper planned. |
+| 6.3 | Version 1.4 sensors must support metadata commands. | Sensor/compliance | Partial | Handler hook exists | Compliance profile planned. |
+| 6.3 | Recorder transparent mode is sufficient metadata support. | Recorder | Partial | `transparent_command` | Multi-line and strict timing incomplete. |
+
+## Timing And Flow Control
+
+| Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants | Fake-time model planned. |
+| 7.0 | Recorder break is spacing for at least 12 ms. | Bus/recorder | Partial | `send_break` fake bus test | Adapter enforcement planned. |
+| 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Planned | Constants only | Break event duration support needed. |
+| 7.0 | After break, sensor detects 8.33 ms marking before address. | Sensor/bus | Planned | Constants only | State-machine test planned. |
+| 7.0 | Sensor wakes and detects command start within 100 ms after break. | Sensor/adapter | Planned | Constants only | Fake-time/hardware validation. |
+| 7.0 | Recorder releases data line within 7.5 ms after command. | Recorder/adapter | Partial | `release_line` call | Timing proof planned. |
+| 7.0 | Sensor marks 8.33 ms before response; first response byte starts within 15 ms after command stop bit. | Sensor/adapter | Planned | Constants only | State-machine test planned. |
+| 7.0 | Sensor releases data line within 7.5 ms after response. | Sensor/adapter | Planned | Trait exists | Timing proof planned. |
+| 7.0 | Max marking between characters is 1.66 ms. | Bus/recorder/sensor | Partial | Constants/read loop | Fake-time write/read enforcement planned. |
+| 7.0 | Sensors return to low-power standby after invalid address or 100 ms marking. | Sensor | Planned | None | State-machine planned. |
+| 7.0 | New sensor address or >87 ms marking requires break. | Recorder | Planned | Constants only | Retry/scheduler planned. |
+| 7.1 | D0 after service request within 87 ms does not require break; after >87 ms requires break. | Recorder | Planned | None | Fake-time tests planned. |
+| 7.2 | Recorder must support retries. | Recorder | Partial | Basic retry test | Exact nested retry flow incomplete. |
+| 7.2 | Retry wait is at least 16.67 ms and no more than 87 ms after command. | Recorder | Partial | Constants/basic delay | Exact fake-time tests planned. |
+| 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Planned | None | Appendix B flow implementation planned. |
+| 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus | Partial | No-response and invalid parse paths | Bus error taxonomy planned. |
+| Appendix B | Recorder flow chart nested inner/outer retries. | Recorder | Partial | Basic retry loop | Needs exact state machine. |
+| Appendix B | Sensor flow chart standby, command parsing, processing, service request, abort paths. | Sensor | Partial | Initial responder | Needs event-driven state machine. |
+
+## Adapter And Platform Support
+
+| Plan | Requirement | Applies To | Status | Evidence / Tests | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Plan | Generic bitbang adapter. | Adapter | Planned | None | Should support recorder and possibly sensor when edge timing exists. |
+| Plan | Packed UART adapter. | Adapter | Planned | `pack_7e1_as_8n1` core helper | Needs crate and tests. |
+| Plan | Embedded-io adapter. | Adapter | Planned | None | Recorder-only unless wrapped with line controls. |
+| Plan | Serialport adapter. | Adapter | Planned | None | Future desktop/Linux recorder and CLI foundation. |
+| Plan | Linux GPIO adapter. | Adapter | Planned | None | Recorder first, responder hardware/OS validation dependent. |
+| Plan | Raspberry Pi `rppal` adapter. | Adapter | Planned | None | Recorder first-class; responder timing caveats. |
+| Plan | Embassy RP PIO adapter. | Adapter | Planned | None | Strong recorder/sensor candidate for Pico/RP. |
+| Plan | Embassy STM32 adapter. | Adapter | Planned | None | UART/GPIO/timer family differences. |
+| Plan | ESP UART/RMT adapter. | Adapter | Planned | None | Family differences and timing validation. |

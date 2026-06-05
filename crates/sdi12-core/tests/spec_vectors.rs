@@ -168,6 +168,50 @@ fn metadata_command_vectors_parse() {
 }
 
 #[test]
+fn malformed_basic_command_vectors_are_rejected() {
+    let malformed = [
+        b"0M0!".as_slice(),
+        b"0MC0!".as_slice(),
+        b"0C0!".as_slice(),
+        b"0CC0!".as_slice(),
+        b"0D!".as_slice(),
+        b"0DB!".as_slice(),
+        b"0D1000!".as_slice(),
+        b"0DB1000!".as_slice(),
+        b"0R!".as_slice(),
+        b"0RC!".as_slice(),
+        b"0IR0!".as_slice(),
+        b"0IHA_1000!".as_slice(),
+    ];
+
+    for command in malformed {
+        assert!(sdi12_core::parse_command(command).is_err());
+    }
+}
+
+#[test]
+fn explicit_extended_command_parser_accepts_manufacturer_commands() {
+    assert_eq!(
+        sdi12_core::parse_command(b"0XHELP!").unwrap(),
+        Command::Extended {
+            target: Target::Address(Address::zero()),
+            body: "XHELP"
+        }
+    );
+    assert_eq!(
+        sdi12_core::parse_extended_command(b"0M0!").unwrap(),
+        Command::Extended {
+            target: Target::Address(Address::zero()),
+            body: "M0"
+        }
+    );
+    assert_eq!(
+        sdi12_core::parse_basic_command(b"0XHELP!").unwrap_err(),
+        sdi12_core::Error::UnsupportedCommand
+    );
+}
+
+#[test]
 fn identification_vector_parses_into_fixed_fields() {
     let id = sdi12_core::parse_identification_response(b"013NRSYSINC1000001.2101\r\n").unwrap();
     assert_eq!(id.address, Address::zero());
