@@ -7,7 +7,7 @@ Build a complete, tested, idiomatic Rust implementation of SDI-12 version 1.4 th
 - A recorder/logger/controller that talks to SDI-12 sensors.
 - A sensor/responder framework for building SDI-12 devices.
 
-The implementation should be hardware agnostic at the core, `no_std` friendly by default, and able to interoperate with modern embedded Rust ecosystems, especially Embassy, without making Embassy mandatory.
+The implementation should be hardware agnostic at the core, `no_std` friendly by default, and able to interoperate with modern embedded Rust ecosystems, especially Embassy, without making Embassy mandatory. It should also treat full Linux hosts and SBCs, including Raspberry Pi, as first-class `std` targets for recorder/logger use and as possible sensor/responder targets when adapter and OS timing can be validated.
 
 CLI and GUI products are future downstream applications and are intentionally out of scope for this plan except where they influence crate boundaries.
 
@@ -26,6 +26,7 @@ Complete implementation_plan.md in this repository. Implement all SDI-12 core pr
 - Make async support opt-in, not required.
 - Support blocking, polling/nonblocking, and async execution models over the same protocol state machines.
 - Avoid chip-specific dependencies in core crates.
+- Treat full Linux hosts and SBCs as first-class `std` platforms through opt-in serial, GPIO, and Raspberry Pi adapters, using the same recorder/sensor abstractions as MCU targets.
 - Ship reference adapters so users do not have to reinvent common transports such as RP PIO or packed UART.
 - Use the type system to distinguish recorder-capable, responder-capable, break-detecting, frame-switching, and line-release-capable transports.
 - Treat the SDI-12 PDF examples as golden protocol vectors.
@@ -156,6 +157,7 @@ Facade feature flags:
 Rule of thumb:
 
 - Generic adapters can live near the main workspace.
+- Linux host/SBC adapters should be opt-in and must not pull Linux-only dependencies into MCU builds.
 - Chip-specific adapters should be opt-in crates and re-exported by the facade crate.
 - Avoid enabling chip HALs through default features.
 
@@ -530,6 +532,8 @@ Risks:
 
 Linux SBC support is first-class, not merely a side effect of desktop serial support.
 
+Linux host support should reuse the same bus capability traits as Embassy, HAL, and generic adapters. The protocol stack should not fork into a separate "desktop protocol" implementation; only the physical adapter and timing backend should differ.
+
 Recorder mode should be pursued aggressively for Raspberry Pi and generic Linux boards because the timing requirements are more achievable through UART, USB SDI-12 adapters, GPIO-assisted break generation, or external interface circuits.
 
 Sensor/responder mode should also be designed for, but strict compliance depends on break detection, idle detection, line release, and response timing under a non-real-time OS. If those cannot be proven without hardware, Linux sensor/responder support should stop at the hardware validation boundary for that adapter while core responder logic continues to completion.
@@ -541,6 +545,7 @@ Acceptance criteria:
 - Generic adapters have host/fake tests where possible.
 - Chip-specific adapters compile for their target examples in CI or documented local commands.
 - Linux SBC adapters document whether they are recorder-only, best-effort responder-capable, or validated responder-capable.
+- Linux/Raspberry Pi examples demonstrate the same recorder and responder APIs used by MCU examples, with only the adapter type changing.
 
 ## Phase 7: Testing Strategy
 
