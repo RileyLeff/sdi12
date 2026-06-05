@@ -68,8 +68,9 @@ decide whether a parameter identifier is semantically appropriate for a device.
 
 For non-concurrent measurements with `ttt > 0`, the responder marks that a
 service request is required and `service_request()` emits the one-shot
-`a<CR><LF>` response. The handler remains responsible for making data available
-before advertising readiness.
+`a<CR><LF>` response after `measurement_ready(kind)` returns `true`. The handler
+remains responsible for making data available before advertising readiness.
+Until then, `service_request()` returns `None` and can be called again later.
 
 Concurrent and high-volume measurements must not issue service requests. The
 recorder side polls them after their reported processing interval.

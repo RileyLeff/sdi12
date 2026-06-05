@@ -250,23 +250,29 @@ where
     pub fn service_request<const ASCII: usize>(
         &mut self,
     ) -> Result<Option<String<ASCII>>, H::Error> {
-        let should_send = match &mut self.pending {
-            Some(pending)
-                if pending.service_request_required
-                    && !pending.service_request_sent
-                    && !pending.aborted =>
+        let Some(kind) = self.pending.and_then(|pending| {
+            if pending.service_request_required && !pending.service_request_sent && !pending.aborted
             {
-                pending.service_request_sent = true;
-                true
+                Some(pending.kind)
+            } else {
+                None
             }
-            _ => false,
+        }) else {
+            return Ok(None);
         };
-        if !should_send {
+
+        if !self
+            .handler
+            .measurement_ready(kind)
+            .map_err(Error::Handler)?
+        {
             return Ok(None);
         }
-
         let mut out = String::new();
         sdi12_core::write_ack_response(self.handler.address(), &mut out)?;
+        if let Some(pending) = &mut self.pending {
+            pending.service_request_sent = true;
+        }
         Ok(Some(out))
     }
 
@@ -858,6 +864,63 @@ mod tests {
         }
     }
 
+    struct ReadyLaterSensor {
+        ready_calls: u8,
+        ready_after: u8,
+    }
+
+    impl SensorHandler for ReadyLaterSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "READY1",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan {
+                seconds: 1,
+                count: 1,
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn measurement_ready(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<bool, Self::Error> {
+            self.ready_calls += 1;
+            Ok(self.ready_calls >= self.ready_after)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            out.push(AsciiValue::new("+1").unwrap()).ok();
+            Ok(())
+        }
+    }
+
     #[test]
     fn responds_to_basic_commands() {
         let mut responder = Responder::new(MockSensor::new());
@@ -963,6 +1026,46 @@ mod tests {
             }
         );
         assert!(concurrent.service_request::<8>().unwrap().is_none());
+    }
+
+    #[test]
+    fn service_request_waits_until_measurement_ready() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 2,
+        });
+        let (action, response) = responder.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: true
+            }
+        );
+        assert_eq!(response.as_ascii(), Some("00011\r\n"));
+
+        assert!(responder.service_request::<8>().unwrap().is_none());
+        assert_eq!(
+            responder.service_request::<8>().unwrap().as_deref(),
+            Some("0\r\n")
+        );
+        assert!(responder.service_request::<8>().unwrap().is_none());
+
+        let sensor = responder.into_inner();
+        assert_eq!(sensor.ready_calls, 2);
+    }
+
+    #[test]
+    fn service_request_encode_failure_does_not_consume_one_shot() {
+        let mut responder = Responder::new(MockSensor::delayed());
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+
+        let error = responder.service_request::<1>().unwrap_err();
+        assert_eq!(error, Error::Protocol(ProtocolError::TooLong));
+        assert_eq!(
+            responder.service_request::<8>().unwrap().as_deref(),
+            Some("0\r\n")
+        );
+        assert!(responder.service_request::<8>().unwrap().is_none());
     }
 
     #[test]
