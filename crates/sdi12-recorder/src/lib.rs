@@ -231,6 +231,54 @@ where
         Ok(response)
     }
 
+    pub fn poll_metadata_parameters<const FIELDS: usize, const BUF: usize, F>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        buf: &mut Vec<u8, BUF>,
+        on_response: F,
+    ) -> Result<u16, B::Error>
+    where
+        F: for<'response> FnMut(u16, &MetadataResponse<'response, FIELDS>),
+    {
+        self.poll_metadata_parameters_from(
+            address,
+            kind,
+            sdi12_core::MIN_METADATA_PARAMETER,
+            buf,
+            on_response,
+        )
+    }
+
+    pub fn poll_metadata_parameters_from<const FIELDS: usize, const BUF: usize, F>(
+        &mut self,
+        address: Address,
+        kind: MeasurementKind,
+        start_parameter: u16,
+        buf: &mut Vec<u8, BUF>,
+        mut on_response: F,
+    ) -> Result<u16, B::Error>
+    where
+        F: for<'response> FnMut(u16, &MetadataResponse<'response, FIELDS>),
+    {
+        if !(sdi12_core::MIN_METADATA_PARAMETER..=sdi12_core::MAX_METADATA_PARAMETER)
+            .contains(&start_parameter)
+        {
+            return Err(Error::Protocol(ProtocolError::InvalidNumber));
+        }
+
+        let mut count = 0u16;
+        for parameter in start_parameter..=sdi12_core::MAX_METADATA_PARAMETER {
+            let response = self.metadata_parameter::<FIELDS, BUF>(address, kind, parameter, buf)?;
+            if response.fields.is_empty() {
+                return Ok(count);
+            }
+            on_response(parameter, &response);
+            count += 1;
+        }
+        Ok(count)
+    }
+
     pub fn read_data_fragment<const VALUES: usize, const BUF: usize>(
         &mut self,
         address: Address,
@@ -694,6 +742,37 @@ mod tests {
         assert_eq!(data.values.len(), 9);
         assert_eq!(data.fragments, 2);
         assert_eq!(data.values[8].as_str(), "+9.99");
+    }
+
+    #[test]
+    fn polls_continuous_metadata_until_invalid_parameter() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0,PR,mm;\r\n");
+        bus.push_bytes(b"0,TA,degrees C;\r\n");
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 64> = Vec::new();
+        let mut seen: Vec<u16, 4> = Vec::new();
+        let count = recorder
+            .poll_metadata_parameters::<4, 64, _>(
+                address,
+                MeasurementKind::Continuous {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+                |parameter, response| {
+                    seen.push(parameter).unwrap();
+                    assert_eq!(response.fields.len(), 2);
+                },
+            )
+            .unwrap();
+
+        assert_eq!(count, 2);
+        assert_eq!(seen.as_slice(), &[1, 2]);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0IR0_001!0IR0_002!0IR0_003!");
     }
 
     #[test]

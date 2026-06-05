@@ -123,7 +123,7 @@ Status legend:
 | 6.2.3 | Optional fields allowed; comma/semicolon delimiters not allowed in fields. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | Writer rejects commas/semicolons inside fields; parser rejects interior semicolons. |
 | 6.2.3 | Metadata response through semicolon max 75 chars. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | CRC characters and CRLF are excluded from the 75-character data-part limit. |
 | 6.2.3 | Invalid parameter returns address-only response, with CRC if expected. | Sensor/core | Implemented | `writes_metadata_invalid_parameter_response_with_optional_crc`; `metadata_invalid_parameter_uses_crc_when_command_requires_it` |  |
-| 6.2.3 | Continuous metadata is polled by incrementing parameter until invalid. | Recorder/sensor | Planned | None | Helper planned. |
+| 6.2.3 | Continuous metadata is polled by incrementing parameter until invalid. | Recorder/sensor | Implemented | `polls_continuous_metadata_until_invalid_parameter`; `metadata_invalid_parameter_uses_crc_when_command_requires_it` | Recorder helper is callback-based so borrowed CSV fields do not escape the reusable read buffer. |
 | 6.3 | Version 1.4 sensors must support metadata commands. | Sensor/compliance | Partial | Handler hook exists | Compliance profile planned. |
 | 6.3 | Recorder transparent mode is sufficient metadata support. | Recorder | Partial | `transparent_command` | Multi-line and strict timing incomplete. |
 
