@@ -921,6 +921,75 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct KindAwareSensor {
+        started: Option<MeasurementKind>,
+        identify_calls: u8,
+        start_calls: u8,
+    }
+
+    impl SensorHandler for KindAwareSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "KIND01",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_calls += 1;
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: match kind {
+                    MeasurementKind::Concurrent { .. } => 2,
+                    _ => 1,
+                },
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.start_calls += 1;
+            self.started = Some(kind);
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: match kind {
+                    MeasurementKind::Concurrent { .. } => 2,
+                    _ => 1,
+                },
+            })
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            let value = match request.kind {
+                Some(MeasurementKind::Measurement { .. }) => "+1",
+                Some(MeasurementKind::Concurrent { .. }) => "+2",
+                Some(MeasurementKind::Verification) => "+3",
+                _ => "+0",
+            };
+            out.push(AsciiValue::new(value).unwrap()).ok();
+            Ok(())
+        }
+    }
+
     #[test]
     fn responds_to_basic_commands() {
         let mut responder = Responder::new(MockSensor::new());
@@ -969,6 +1038,50 @@ mod tests {
         let line = response.as_ascii().unwrap();
         let parsed = sdi12_core::parse_data_response::<8>(line.as_bytes(), true).unwrap();
         assert_eq!(parsed.values[0].as_str(), "+3.14");
+    }
+
+    #[test]
+    fn identify_measurement_reports_status_without_replacing_pending_data() {
+        let mut responder = Responder::new(KindAwareSensor::default());
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0IC!").unwrap();
+        assert_eq!(response.as_ascii(), Some("000002\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<4>(response.as_ascii().unwrap().as_bytes(), false)
+                .unwrap();
+        assert_eq!(parsed.values[0].as_str(), "+1");
+
+        let sensor = responder.into_inner();
+        assert_eq!(sensor.start_calls, 1);
+        assert_eq!(sensor.identify_calls, 1);
+        assert_eq!(
+            sensor.started,
+            Some(MeasurementKind::Measurement {
+                index: 0,
+                crc: false
+            })
+        );
+    }
+
+    #[test]
+    fn identify_measurement_without_pending_data_does_not_start_data_transfer() {
+        let mut responder = Responder::new(KindAwareSensor::default());
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0IM!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+
+        let sensor = responder.into_inner();
+        assert_eq!(sensor.start_calls, 0);
+        assert_eq!(sensor.identify_calls, 1);
+        assert_eq!(sensor.started, None);
     }
 
     #[test]

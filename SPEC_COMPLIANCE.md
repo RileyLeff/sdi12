@@ -113,7 +113,7 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 6.1 | Identify measurement commands insert `I` after address and return same status as measurement without starting it. | Core/recorder/sensor | Partial | Parser/status tests | Need handler contract tests. |
+| 6.1 | Identify measurement commands insert `I` after address and return same status as measurement without starting it. | Core/recorder/sensor | Partial | Parser/status tests; `identify_measurement_reports_status_without_replacing_pending_data`; `identify_measurement_without_pending_data_does_not_start_data_transfer` | Sensor responder now covers non-mutating identify behavior; recorder indexed identify coverage can still be expanded. |
 | 6.1 | Continuous measurements do not have identify measurement commands. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; `malformed_reserved_commands_do_not_fall_back_to_extended` | Metadata parameter commands such as `IR0_001` remain valid. |
 | 6.1 | `IHA` and `IHB` return high-volume status. | Core/recorder/sensor | Partial | Parser tests |  |
 | 6.2 | Identify measurement parameter commands use `_nnn` before `!`. | Core/recorder/sensor | Implemented | Metadata command vectors |  |
