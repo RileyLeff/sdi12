@@ -1,3 +1,11 @@
+//! Recorder/logger workflows for talking to SDI-12 sensors over a
+//! hardware-agnostic bus.
+//!
+//! The recorder APIs build commands with `sdi12-core`, drive a `sdi12-bus`
+//! transport, parse responses, validate addresses and CRCs, and provide
+//! convenience flows for measurement collection, metadata polling, high-volume
+//! ASCII, high-volume binary, and transparent extended commands.
+
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 

@@ -1,3 +1,11 @@
+//! Core SDI-12 protocol types, parsers, encoders, CRC helpers, and wire limits.
+//!
+//! This crate is allocation-free and `no_std` by default. It intentionally has
+//! no dependency on bus traits, HALs, async runtimes, or platform adapters. Use
+//! it when you need to parse or construct SDI-12 commands and responses, enforce
+//! protocol length limits, validate CRCs, or work with high-volume binary
+//! packets independently of any particular transport.
+
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 

@@ -1,3 +1,10 @@
+//! Sensor/responder framework for building SDI-12 devices.
+//!
+//! The responder parses SDI-12 commands, checks addressing, calls a
+//! user-provided [`SensorHandler`], and writes protocol responses for
+//! acknowledgement, identification, measurement status, ASCII data, metadata,
+//! high-volume binary packets, and extended text.
+
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 

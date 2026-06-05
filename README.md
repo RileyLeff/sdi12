@@ -1,0 +1,44 @@
+# SDI-12 Rust Workspace
+
+Hardware-agnostic Rust implementation of SDI-12 protocol building blocks for
+both recorders/loggers and sensor/responder devices.
+
+The workspace is `no_std` by default and keeps protocol logic separate from the
+physical bus. The downstream CLI and GUI are intentionally out of scope here.
+
+## Crates
+
+- `sdi12-core`: command/response grammar, CRCs, metadata, ASCII values,
+  high-volume binary packets, and wire-format limits.
+- `sdi12-bus`: bus capability traits, frame modes, timing constants, and fake
+  transports for deterministic tests.
+- `sdi12-recorder`: recorder/logger workflows over a `sdi12-bus` transport.
+- `sdi12-sensor`: responder framework for building SDI-12 sensor devices.
+- `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and
+  sensor APIs behind opt-in features.
+
+## Feature Shape
+
+Defaults are intentionally empty. Common facade features:
+
+- `std`: host conveniences and lower-crate `std` support.
+- `recorder`: re-export recorder/logger APIs.
+- `sensor`: re-export sensor/responder APIs.
+- `async`: forward async bus trait support.
+- `serde`, `defmt`: forward optional ecosystem integrations.
+
+Chip-specific adapters will land as opt-in crates/features rather than default
+dependencies.
+
+## Validation
+
+Current baseline:
+
+```sh
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo check --workspace --no-default-features
+```
+
+See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
+`implementation_plan.md` for the remaining implementation plan.

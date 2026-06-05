@@ -1,3 +1,12 @@
+//! Hardware-agnostic SDI-12 bus traits, frame modes, timing constants, and fake
+//! transports.
+//!
+//! SDI-12 is UART-adjacent but not simply "serial": normal traffic uses 1200
+//! baud 7E1, high-volume binary uses 8N1, and compliant recorders/sensors need
+//! break generation or detection plus explicit line drive/release behavior. This
+//! crate models those capabilities as traits so adapters can expose the pieces a
+//! platform actually supports.
+
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 #![allow(async_fn_in_trait)]
