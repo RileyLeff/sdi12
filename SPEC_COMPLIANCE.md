@@ -83,14 +83,14 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 4.4.13 | Extended commands are address-prefixed, `!`-terminated, address-prefixed response, CR/LF-terminated. | Core/sensor/recorder | Partial | `Command::Extended`, sensor hook, explicit parser tests | Multi-line extended responses still planned. |
+| 4.4.13 | Extended commands are address-prefixed, `!`-terminated, address-prefixed response, CR/LF-terminated. | Core/sensor/recorder | Partial | `Command::Extended`, sensor hooks, explicit parser tests | User-facing docs and exact transparent-mode timing still planned. |
 | 4.4.13 | Extended commands should be prefixed with uppercase `X`, but not required. | Core/docs | Partial | `explicit_extended_command_parser_accepts_manufacturer_commands` | Need user-facing docs. |
-| 4.4.13.1 | Multi-line extended response starts first line with STX after address. | Core/sensor/recorder | Planned | None | Needs type and parser. |
-| 4.4.13.1 | Multi-line final line followed by ETX after CR/LF. | Core/sensor/recorder | Planned | None | Needs type and parser. |
-| 4.4.13.1 | Each text line max 75 chars excluding address/STX/CR/LF/ETX. | Core | Planned | None |  |
-| 4.4.13.1 | No CRC appended to multi-line text. | Core | Planned | None |  |
-| 4.4.13.1 | Inter-line time must be <=150 ms. | Bus/recorder/sensor | Planned | None | Fake-time tests needed. |
-| 4.4.14 | Transparent mode buffers external command, wakes sensor, sends command, relays response. | Recorder | Partial | `transparent_command` | Multi-line support incomplete. |
+| 4.4.13.1 | Multi-line extended response starts first line with STX after address. | Core/sensor/recorder | Implemented | `extended_multiline_text_vector_parses`; `parses_and_writes_extended_text_response`; `extended_command_returns_multi_line_text`; `transparent_extended_text_reads_until_etx` |  |
+| 4.4.13.1 | Multi-line final line followed by ETX after CR/LF. | Core/sensor/recorder | Implemented | `extended_multiline_text_vector_parses`; `parses_and_writes_extended_text_response`; `transparent_extended_text_reads_until_etx` | Writer emits ETX without inventing a trailing CR/LF. |
+| 4.4.13.1 | Each text line max 75 chars excluding address/STX/CR/LF/ETX. | Core | Implemented | `rejects_malformed_extended_text_responses` |  |
+| 4.4.13.1 | No CRC appended to multi-line text. | Core/sensor | Implemented | `write_extended_text_response`; `extended_command_returns_multi_line_text` | Writer has no CRC path for extended text. |
+| 4.4.13.1 | Inter-line time must be <=150 ms. | Bus/recorder/sensor | Partial | `EXTENDED_TEXT_INTERLINE_MAX`; `transparent_extended_text_reads_until_etx` | Recorder read timeout modeled; full fake-time sensor/adapter timing planned. |
+| 4.4.14 | Transparent mode buffers external command, wakes sensor, sends command, relays response. | Recorder | Partial | `transparent_command`; `transparent_extended_text` | Multi-line collection exists; strict timing/state-machine coverage incomplete. |
 
 ## High-Volume Commands
 

@@ -45,6 +45,7 @@ pub const INTER_CHARACTER_MAX: Duration = Duration::from_micros(1_660);
 pub const IDLE_BEFORE_BREAK_REQUIRED: Duration = Duration::from_millis(87);
 pub const LOW_POWER_IDLE: Duration = Duration::from_millis(100);
 pub const RETRY_RESPONSE_WAIT_MIN: Duration = Duration::from_micros(16_670);
+pub const EXTENDED_TEXT_INTERLINE_MAX: Duration = Duration::from_millis(150);
 pub const RECORDER_FLOWCHART_BREAK: Duration = Duration::from_micros(12_500);
 pub const RECORDER_FLOWCHART_RETRY_WINDOW: Duration = Duration::from_micros(112_500);
 

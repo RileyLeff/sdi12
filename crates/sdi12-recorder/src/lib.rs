@@ -6,13 +6,13 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingBus, Duration, FrameMode, INTER_CHARACTER_MAX, RESPONSE_START_MAX,
-    RETRY_RESPONSE_WAIT_MIN,
+    BlockingBus, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode, INTER_CHARACTER_MAX,
+    RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryPacket, Command, DataResponse, Error as ProtocolError,
-    Identification, MeasurementKind, MeasurementStatus, MetadataResponse, Result as ProtocolResult,
-    ValuesFieldLimit,
+    ExtendedTextResponse, Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
+    Result as ProtocolResult, ValuesFieldLimit,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -412,6 +412,22 @@ where
         self.transact_line(command, buf, |_| true)
     }
 
+    pub fn transparent_extended_text<'a, const LINES: usize, const BUF: usize>(
+        &mut self,
+        command: &[u8],
+        buf: &'a mut Vec<u8, BUF>,
+    ) -> Result<ExtendedTextResponse<'a, LINES>, B::Error> {
+        if !command.ends_with(b"!") {
+            return Err(Error::Protocol(ProtocolError::MissingTerminator));
+        }
+        self.transact_extended_text(command, buf, |response| {
+            sdi12_core::parse_extended_text_response::<LINES>(response).is_ok()
+        })?;
+        Ok(sdi12_core::parse_extended_text_response::<LINES>(
+            buf.as_slice(),
+        )?)
+    }
+
     fn transact_command<const BUF: usize, F>(
         &mut self,
         command: Command<'_>,
@@ -454,6 +470,34 @@ where
         Err(Error::NoResponse)
     }
 
+    fn transact_extended_text<const BUF: usize, F>(
+        &mut self,
+        command: &[u8],
+        buf: &mut Vec<u8, BUF>,
+        mut accept: F,
+    ) -> Result<(), B::Error>
+    where
+        F: FnMut(&[u8]) -> bool,
+    {
+        for outer in 0..self.retries.outer_attempts {
+            self.bus.send_break().map_err(Error::Bus)?;
+            for inner in 0..self.retries.inner_attempts {
+                if outer != 0 || inner != 0 {
+                    self.bus
+                        .delay(RETRY_RESPONSE_WAIT_MIN)
+                        .map_err(Error::Bus)?;
+                }
+                self.send_command_bytes(command)?;
+                match self.read_extended_text_response(buf) {
+                    Ok(()) if accept(buf.as_slice()) => return Ok(()),
+                    Ok(()) | Err(Error::NoResponse) | Err(Error::Protocol(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Err(Error::NoResponse)
+    }
+
     fn send_command_bytes(&mut self, command: &[u8]) -> Result<(), B::Error> {
         self.bus.mark_before_command().map_err(Error::Bus)?;
         self.bus
@@ -464,7 +508,15 @@ where
 
     fn read_line<const BUF: usize>(&mut self, buf: &mut Vec<u8, BUF>) -> Result<(), B::Error> {
         buf.clear();
-        let mut timeout = RESPONSE_START_MAX;
+        self.read_line_append(buf, RESPONSE_START_MAX)
+    }
+
+    fn read_line_append<const BUF: usize>(
+        &mut self,
+        buf: &mut Vec<u8, BUF>,
+        first_timeout: Duration,
+    ) -> Result<(), B::Error> {
+        let mut timeout = first_timeout;
         loop {
             let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
                 return Err(Error::NoResponse);
@@ -478,6 +530,33 @@ where
                 return Ok(());
             }
             timeout = INTER_CHARACTER_MAX;
+        }
+    }
+
+    fn read_extended_text_response<const BUF: usize>(
+        &mut self,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<(), B::Error> {
+        buf.clear();
+        self.read_line_append(buf, RESPONSE_START_MAX)?;
+        if buf.len() < 4 || buf.get(1) != Some(&sdi12_core::STX) {
+            return Err(Error::Protocol(ProtocolError::MissingStx));
+        }
+
+        loop {
+            let Some(byte) = self
+                .bus
+                .read_byte(EXTENDED_TEXT_INTERLINE_MAX)
+                .map_err(Error::Bus)?
+            else {
+                return Err(Error::Protocol(ProtocolError::MissingEtx));
+            };
+            buf.push(byte)
+                .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
+            if byte == sdi12_core::ETX {
+                return Ok(());
+            }
+            self.read_line_append(buf, INTER_CHARACTER_MAX)?;
         }
     }
 
@@ -629,5 +708,29 @@ mod tests {
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"1DB0!");
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+
+    #[test]
+    fn transparent_extended_text_reads_until_etx() {
+        let mut bus = FakeBus::new();
+        bus.push_bytes(
+            b"0\x02This is the first line of text.\r\nThis is the second line of text.\r\nthird\r\n\x03",
+        );
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 128> = Vec::new();
+        let response = recorder
+            .transparent_extended_text::<4, 128>(b"0XHELP!", &mut buf)
+            .unwrap();
+        assert_eq!(response.address, Address::zero());
+        assert_eq!(response.lines.len(), 3);
+        assert_eq!(response.lines[2], "third");
+        drop(response);
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0XHELP!");
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Read(EXTENDED_TEXT_INTERLINE_MAX))
+        );
     }
 }

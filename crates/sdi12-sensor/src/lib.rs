@@ -127,6 +127,14 @@ pub trait SensorHandler {
     ) -> core::result::Result<bool, Self::Error> {
         Ok(false)
     }
+
+    fn extended_text_lines<'a, const N: usize>(
+        &'a mut self,
+        _body: &str,
+        _out: &mut Vec<&'a str, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(false)
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -290,7 +298,23 @@ where
                 if handled {
                     Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
                 } else {
-                    Ok((ResponseAction::Ignored, WireResponse::None))
+                    let address = self.handler.address();
+                    let mut lines: Vec<&str, 16> = Vec::new();
+                    let handled = self
+                        .handler
+                        .extended_text_lines(body, &mut lines)
+                        .map_err(Error::Handler)?;
+                    if handled {
+                        let mut out = String::new();
+                        sdi12_core::write_extended_text_response(
+                            address,
+                            lines.as_slice(),
+                            &mut out,
+                        )?;
+                        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+                    } else {
+                        Ok((ResponseAction::Ignored, WireResponse::None))
+                    }
                 }
             }
         }
@@ -599,6 +623,20 @@ mod tests {
             }
             Ok(())
         }
+
+        fn extended_text_lines<'a, const N: usize>(
+            &'a mut self,
+            body: &str,
+            out: &mut Vec<&'a str, N>,
+        ) -> core::result::Result<bool, Self::Error> {
+            if body != "XHELP" {
+                return Ok(false);
+            }
+            out.push("This is the first line of text.").ok();
+            out.push("This is the second line of text.").ok();
+            out.push("This is the third and final line of text.").ok();
+            Ok(true)
+        }
     }
 
     #[test]
@@ -673,6 +711,18 @@ mod tests {
         let parsed = sdi12_core::parse_metadata_response::<4>(line.as_bytes(), true).unwrap();
         assert!(parsed.fields.is_empty());
         assert_eq!(parsed.crc, Some(sdi12_core::crc16(b"0")));
+    }
+
+    #[test]
+    fn extended_command_returns_multi_line_text() {
+        let mut responder = Responder::new(MockSensor::new());
+        let (_, response) = responder.handle_command::<192, 64>(b"0XHELP!").unwrap();
+        let parsed =
+            sdi12_core::parse_extended_text_response::<4>(response.as_ascii().unwrap().as_bytes())
+                .unwrap();
+        assert_eq!(parsed.address, Address::zero());
+        assert_eq!(parsed.lines.len(), 3);
+        assert_eq!(parsed.lines[2], "This is the third and final line of text.");
     }
 
     #[test]

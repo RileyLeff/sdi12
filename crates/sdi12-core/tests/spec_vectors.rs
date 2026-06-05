@@ -212,6 +212,18 @@ fn explicit_extended_command_parser_accepts_manufacturer_commands() {
 }
 
 #[test]
+fn extended_multiline_text_vector_parses() {
+    let parsed = sdi12_core::parse_extended_text_response::<4>(
+        b"0\x02This is the first line of text.\r\nThis is the second line of text.\r\nThis is the third and final line of text.\r\n\x03",
+    )
+    .unwrap();
+    assert_eq!(parsed.address, Address::zero());
+    assert_eq!(parsed.lines.len(), 3);
+    assert_eq!(parsed.lines[0], "This is the first line of text.");
+    assert_eq!(parsed.lines[2], "This is the third and final line of text.");
+}
+
+#[test]
 fn identification_vector_parses_into_fixed_fields() {
     let id = sdi12_core::parse_identification_response(b"013NRSYSINC1000001.2101\r\n").unwrap();
     assert_eq!(id.address, Address::zero());

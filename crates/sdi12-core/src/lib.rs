@@ -23,6 +23,8 @@ pub enum Error {
     Empty,
     MissingTerminator,
     MissingCrlf,
+    MissingStx,
+    MissingEtx,
     NonAscii,
     NonPrintable,
     InvalidAddress,
@@ -756,6 +758,10 @@ pub fn validate_metadata_response_len(data_len: usize) -> Result<()> {
     }
 }
 
+pub fn validate_extended_text_line(line: &str) -> Result<()> {
+    validate_extended_text_line_bytes(line.as_bytes())
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Version {
     pub major: u8,
@@ -808,6 +814,12 @@ pub struct MetadataResponse<'a, const N: usize = 16> {
     pub address: Address,
     pub fields: Vec<&'a str, N>,
     pub crc: Option<u16>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ExtendedTextResponse<'a, const N: usize = 8> {
+    pub address: Address,
+    pub lines: Vec<&'a str, N>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1136,6 +1148,46 @@ pub fn parse_metadata_response<'a, const N: usize>(
     })
 }
 
+pub fn parse_extended_text_response<'a, const N: usize>(
+    input: &'a [u8],
+) -> Result<ExtendedTextResponse<'a, N>> {
+    if input.len() < 6 {
+        return Err(Error::InvalidLength);
+    }
+    if input[input.len() - 1] != ETX {
+        return Err(Error::MissingEtx);
+    }
+
+    let address = Address::new(input[0])?;
+    if input[1] != STX {
+        return Err(Error::MissingStx);
+    }
+
+    let text_end = input.len() - 1;
+    let mut line_start = 2usize;
+    let mut lines = Vec::new();
+    while line_start < text_end {
+        let Some(crlf_offset) = find_crlf(&input[line_start..text_end]) else {
+            return Err(Error::MissingCrlf);
+        };
+        let line_end = line_start + crlf_offset;
+        let line = &input[line_start..line_end];
+        validate_extended_text_line_bytes(line)?;
+        let text = str::from_utf8(line).map_err(|_| Error::NonAscii)?;
+        lines.push(text).map_err(|_| Error::TooManyFields)?;
+        line_start = line_end + 2;
+    }
+
+    if line_start != text_end {
+        return Err(Error::MissingCrlf);
+    }
+    if lines.len() < 2 {
+        return Err(Error::InvalidLength);
+    }
+
+    Ok(ExtendedTextResponse { address, lines })
+}
+
 pub fn parse_binary_packet(input: &[u8]) -> Result<BinaryPacket<'_>> {
     if input.len() < 6 {
         return Err(Error::InvalidLength);
@@ -1283,6 +1335,27 @@ pub fn write_metadata_invalid_parameter_response<const N: usize>(
         push_crc(out, crc)?;
     }
     push_crlf(out)
+}
+
+pub fn write_extended_text_response<const N: usize>(
+    address: Address,
+    lines: &[&str],
+    out: &mut String<N>,
+) -> Result<()> {
+    if lines.len() < 2 {
+        return Err(Error::InvalidLength);
+    }
+    for line in lines {
+        validate_extended_text_line(line)?;
+    }
+
+    push_byte(out, address.as_byte())?;
+    push_byte(out, STX)?;
+    for line in lines {
+        push_str(out, line)?;
+        push_crlf(out)?;
+    }
+    push_byte(out, ETX)
 }
 
 pub fn write_binary_packet<const N: usize>(
@@ -1446,6 +1519,19 @@ fn ensure_metadata_field(bytes: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn validate_extended_text_line_bytes(bytes: &[u8]) -> Result<()> {
+    if bytes.len() > MAX_EXTENDED_TEXT_LINE_CHARS {
+        return Err(Error::InvalidLength);
+    }
+    ensure_printable(bytes)
+}
+
+fn find_crlf(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .windows(2)
+        .position(|window| window[0] == CR && window[1] == LF)
 }
 
 fn parse_fixed_u16(input: &str, digits: usize) -> Result<u16> {
@@ -1912,6 +1998,52 @@ mod tests {
         let parsed = parse_metadata_response::<4>(with_crc.as_bytes(), true).unwrap();
         assert!(parsed.fields.is_empty());
         assert_eq!(parsed.crc, Some(crc16(b"0")));
+    }
+
+    #[test]
+    fn parses_and_writes_extended_text_response() {
+        let input =
+            b"0\x02This is the first line of text.\r\nThis is the second line of text.\r\nthird\r\n\x03";
+        let parsed = parse_extended_text_response::<4>(input).unwrap();
+        assert_eq!(parsed.address, Address::zero());
+        assert_eq!(parsed.lines[0], "This is the first line of text.");
+        assert_eq!(parsed.lines[1], "This is the second line of text.");
+        assert_eq!(parsed.lines[2], "third");
+
+        let mut written: String<128> = String::new();
+        write_extended_text_response(Address::zero(), parsed.lines.as_slice(), &mut written)
+            .unwrap();
+        assert_eq!(written.as_bytes(), input);
+    }
+
+    #[test]
+    fn rejects_malformed_extended_text_responses() {
+        assert_eq!(
+            parse_extended_text_response::<4>(b"0first\r\nsecond\r\n\x03"),
+            Err(Error::MissingStx)
+        );
+        assert_eq!(
+            parse_extended_text_response::<4>(b"0\x02first\r\nsecond\r\n"),
+            Err(Error::MissingEtx)
+        );
+        assert_eq!(
+            parse_extended_text_response::<4>(b"0\x02only one line\r\n\x03"),
+            Err(Error::InvalidLength)
+        );
+
+        let mut long_line: String<80> = String::new();
+        for _ in 0..76 {
+            long_line.push('x').unwrap();
+        }
+        let mut out: String<96> = String::new();
+        assert_eq!(
+            write_extended_text_response(
+                Address::zero(),
+                &[long_line.as_str(), "second"],
+                &mut out,
+            ),
+            Err(Error::InvalidLength)
+        );
     }
 
     #[test]
