@@ -295,21 +295,32 @@ where
         limit: ValuesFieldLimit,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<DataResponse<VALUES>, B::Error> {
-        self.transact_command(
-            Command::SendData {
+        self.read_data_fragment_inner(address, index, crc_expected, limit, buf, true)
+    }
+
+    fn read_data_fragment_inner<const VALUES: usize, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u16,
+        crc_expected: bool,
+        limit: ValuesFieldLimit,
+        buf: &mut Vec<u8, BUF>,
+        initial_break: bool,
+    ) -> Result<DataResponse<VALUES>, B::Error> {
+        let command = Command::SendData {
+            address,
+            index,
+            binary: false,
+        };
+        let mut encoded = String::<32>::new();
+        command.write_to(&mut encoded)?;
+        self.transact_line_with_initial_break(encoded.as_bytes(), buf, initial_break, |line| {
+            matches_address(
                 address,
-                index,
-                binary: false,
-            },
-            buf,
-            |line| {
-                matches_address(
-                    address,
-                    sdi12_core::parse_data_response_limited::<VALUES>(line, crc_expected, limit)
-                        .map(|response| response.address),
-                )
-            },
-        )?;
+                sdi12_core::parse_data_response_limited::<VALUES>(line, crc_expected, limit)
+                    .map(|response| response.address),
+            )
+        })?;
         let response =
             sdi12_core::parse_data_response_limited::<VALUES>(buf.as_slice(), crc_expected, limit)?;
         self.expect_address(address, response.address)?;
@@ -359,13 +370,16 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
         let status = self.start_measurement(address, kind, buf)?;
-        if !kind.is_concurrent() && status.seconds > 0 {
-            let _ = self.wait_for_service_request(address, status.seconds, buf)?;
+        let service_request_received = if !kind.is_concurrent() && status.seconds > 0 {
+            self.wait_for_service_request(address, status.seconds, buf)?
         } else if kind.is_concurrent() && status.seconds > 0 {
             self.bus
                 .delay(Duration::from_millis(u64::from(status.seconds) * 1_000))
                 .map_err(Error::Bus)?;
-        }
+            false
+        } else {
+            false
+        };
 
         let mut values = Vec::new();
         let mut fragments = 0u16;
@@ -380,12 +394,13 @@ where
         let limit = kind.values_field_limit();
 
         for index in 0..=max_index {
-            let fragment = self.read_data_fragment::<FRAGMENT_VALUES, BUF>(
+            let fragment = self.read_data_fragment_inner::<FRAGMENT_VALUES, BUF>(
                 address,
                 index,
                 kind.expects_data_crc(),
                 limit,
                 buf,
+                !(service_request_received && index == 0),
             )?;
             fragments += 1;
             if fragment.values.is_empty() && status.count != 0 {
@@ -502,13 +517,28 @@ where
         &mut self,
         command: &[u8],
         buf: &mut Vec<u8, BUF>,
+        accept: F,
+    ) -> Result<(), B::Error>
+    where
+        F: FnMut(&[u8]) -> bool,
+    {
+        self.transact_line_with_initial_break(command, buf, true, accept)
+    }
+
+    fn transact_line_with_initial_break<const BUF: usize, F>(
+        &mut self,
+        command: &[u8],
+        buf: &mut Vec<u8, BUF>,
+        initial_break: bool,
         mut accept: F,
     ) -> Result<(), B::Error>
     where
         F: FnMut(&[u8]) -> bool,
     {
         for outer in 0..self.retries.outer_attempts {
-            self.bus.send_break().map_err(Error::Bus)?;
+            if initial_break || outer != 0 {
+                self.bus.send_break().map_err(Error::Bus)?;
+            }
             for inner in 0..self.retries.inner_attempts {
                 if outer != 0 || inner != 0 {
                     self.bus
@@ -750,6 +780,37 @@ mod tests {
         assert_eq!(data.values.len(), 9);
         assert_eq!(data.fragments, 2);
         assert_eq!(data.values[8].as_str(), "+9.99");
+    }
+
+    #[test]
+    fn d0_after_service_request_omits_initial_break() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_bytes(b"0\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 64> = Vec::new();
+        let data = recorder
+            .collect_ascii::<4, 4, 64>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        assert_eq!(data.values[0].as_str(), "+1.23");
+
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 1);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
     }
 
     #[test]

@@ -52,7 +52,7 @@ Status legend:
 | 4.4.4 | Change address `aAb!` returns new or original address. | Core/sensor/recorder | Partial | Core and sensor tests | One-second non-response window not implemented. |
 | 4.4.5 | Start measurement `aM!` returns `atttn`. | Core/sensor/recorder | Partial | Core vectors, recorder/sensor tests | Full lockout/service-request flow incomplete. |
 | 4.4.5 | `ttt == 000` means data immediately available. | Recorder/sensor | Partial | Sensor tests | Recorder immediate path needs more explicit tests. |
-| 4.4.5 | If `ttt != 000`, recorder waits service request or full `ttt`; no other sensor communication. | Recorder | Partial | Initial `collect_ascii` | Exact lockout and break/no-break timing planned. |
+| 4.4.5 | If `ttt != 000`, recorder waits service request or full `ttt`; no other sensor communication. | Recorder | Partial | Initial `collect_ascii`; `d0_after_service_request_omits_initial_break` | Full lockout scheduling still planned. |
 | 4.4.5 | Sensor retains measured data until another data-returning command. | Sensor | Partial | Responder pending state | Repeated `D` semantics need stronger tests. |
 | 4.4.5.1 | Break before service request aborts `M`; later `D` returns no data. | Sensor/recorder | Partial | Sensor abort test | Recorder abort API planned. |
 | 4.4.6 | Service request is `a<CR><LF>` after `M`, `MC`, or `V` when data are ready. | Sensor/recorder | Partial | `service_request` helper | Scheduling/timing incomplete. |
@@ -142,7 +142,7 @@ Status legend:
 | 7.0 | Max marking between characters is 1.66 ms. | Bus/recorder/sensor | Partial | Constants/read loop | Fake-time write/read enforcement planned. |
 | 7.0 | Sensors return to low-power standby after invalid address or 100 ms marking. | Sensor/bus | Partial | `BusEvent::Idle(Duration)`; `DetectIdle` | Sensor state-machine planned. |
 | 7.0 | New sensor address or >87 ms marking requires break. | Recorder | Planned | Constants only | Retry/scheduler planned. |
-| 7.1 | D0 after service request within 87 ms does not require break; after >87 ms requires break. | Recorder | Planned | None | Fake-time tests planned. |
+| 7.1 | D0 after service request within 87 ms does not require break; after >87 ms requires break. | Recorder | Partial | `d0_after_service_request_omits_initial_break` | >87 ms fake-time branch planned. |
 | 7.2 | Recorder must support retries. | Recorder | Partial | Basic retry test | Exact nested retry flow incomplete. |
 | 7.2 | Retry wait is at least 16.67 ms and no more than 87 ms after command. | Recorder | Partial | Constants/basic delay | Exact fake-time tests planned. |
 | 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Planned | None | Appendix B flow implementation planned. |
