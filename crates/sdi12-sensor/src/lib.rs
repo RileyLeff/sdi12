@@ -209,6 +209,8 @@ struct PendingTransfer {
     kind: MeasurementKind,
     crc: bool,
     aborted: bool,
+    service_request_required: bool,
+    service_request_sent: bool,
 }
 
 pub struct Responder<H> {
@@ -245,10 +247,27 @@ where
         }
     }
 
-    pub fn service_request<const ASCII: usize>(&mut self) -> Result<String<ASCII>, H::Error> {
+    pub fn service_request<const ASCII: usize>(
+        &mut self,
+    ) -> Result<Option<String<ASCII>>, H::Error> {
+        let should_send = match &mut self.pending {
+            Some(pending)
+                if pending.service_request_required
+                    && !pending.service_request_sent
+                    && !pending.aborted =>
+            {
+                pending.service_request_sent = true;
+                true
+            }
+            _ => false,
+        };
+        if !should_send {
+            return Ok(None);
+        }
+
         let mut out = String::new();
         sdi12_core::write_ack_response(self.handler.address(), &mut out)?;
-        Ok(out)
+        Ok(Some(out))
     }
 
     pub fn handle_command<const ASCII: usize, const BINARY: usize>(
@@ -486,10 +505,13 @@ where
                 .map_err(Error::Handler)?
         };
         if start {
+            let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
             self.pending = Some(PendingTransfer {
                 kind,
                 crc: kind.expects_data_crc(),
                 aborted: false,
+                service_request_required,
+                service_request_sent: false,
             });
         }
         let mut out = String::new();
@@ -551,6 +573,8 @@ where
             },
             crc: false,
             aborted: true,
+            service_request_required: false,
+            service_request_sent: false,
         });
         let mut values: Vec<AsciiValue, 40> = Vec::new();
         if !pending.aborted {
@@ -641,12 +665,21 @@ mod tests {
 
     struct MockSensor {
         address: Address,
+        measurement_seconds: u16,
     }
 
     impl MockSensor {
         fn new() -> Self {
             Self {
                 address: Address::zero(),
+                measurement_seconds: 0,
+            }
+        }
+
+        fn delayed() -> Self {
+            Self {
+                address: Address::zero(),
+                measurement_seconds: 1,
             }
         }
     }
@@ -693,7 +726,10 @@ mod tests {
                     seconds: 10,
                     count: 99,
                 },
-                _ => MeasurementPlan::immediate(1),
+                _ => MeasurementPlan {
+                    seconds: self.measurement_seconds,
+                    count: 1,
+                },
             })
         }
 
@@ -853,6 +889,44 @@ mod tests {
         let line = response.as_ascii().unwrap();
         let parsed = sdi12_core::parse_data_response::<8>(line.as_bytes(), true).unwrap();
         assert_eq!(parsed.values[0].as_str(), "+3.14");
+    }
+
+    #[test]
+    fn service_request_is_one_shot_only_when_required() {
+        let mut delayed = Responder::new(MockSensor::delayed());
+        let (action, response) = delayed.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: true
+            }
+        );
+        assert_eq!(response.as_ascii(), Some("00011\r\n"));
+        assert_eq!(
+            delayed.service_request::<8>().unwrap().as_deref(),
+            Some("0\r\n")
+        );
+        assert!(delayed.service_request::<8>().unwrap().is_none());
+
+        let mut immediate = Responder::new(MockSensor::new());
+        let (action, _) = immediate.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: false
+            }
+        );
+        assert!(immediate.service_request::<8>().unwrap().is_none());
+
+        let mut concurrent = Responder::new(MockSensor::new());
+        let (action, _) = concurrent.handle_command::<64, 64>(b"0C!").unwrap();
+        assert_eq!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: false
+            }
+        );
+        assert!(concurrent.service_request::<8>().unwrap().is_none());
     }
 
     #[test]
