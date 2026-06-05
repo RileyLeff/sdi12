@@ -132,11 +132,21 @@ name = "sdi12"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "sdi12-adapter-embedded-io",
  "sdi12-adapter-packed-uart",
  "sdi12-bus",
  "sdi12-core",
  "sdi12-recorder",
  "sdi12-sensor",
+]
+
+[[package]]
+name = "sdi12-adapter-embedded-io"
+version = "0.1.0"
+dependencies = [
+ "embedded-io",
+ "heapless",
+ "sdi12-bus",
 ]
 
 [[package]]

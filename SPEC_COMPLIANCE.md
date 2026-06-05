@@ -157,7 +157,7 @@ Status legend:
 | Plan | Facade crate re-exports core crates and gates recorder/sensor APIs behind features. | Facade | Implemented | `sdi12` crate; workspace feature checks | Adapter re-exports will be added as adapter crates land. |
 | Plan | Generic bitbang adapter. | Adapter | Planned | None | Should support recorder and possibly sensor when edge timing exists. |
 | Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `FrameMode::PackedAscii7E1Over8N1`; packed adapter tests | Hardware UART break/line-release validation still adapter/platform dependent. |
-| Plan | Embedded-io adapter. | Adapter | Planned | None | Recorder-only unless wrapped with line controls. |
+| Plan | Embedded-io adapter. | Adapter | Partial | `sdi12-adapter-embedded-io`; `reads_and_writes_bytes_over_embedded_io` | Byte-stream only; recorder/sensor use still requires composition with break/line-control capabilities. |
 | Plan | Serialport adapter. | Adapter | Planned | None | Future desktop/Linux recorder and CLI foundation. |
 | Plan | Linux GPIO adapter. | Adapter | Planned | None | Recorder first, responder hardware/OS validation dependent. |
 | Plan | Raspberry Pi `rppal` adapter. | Adapter | Planned | None | Recorder first-class; responder timing caveats. |

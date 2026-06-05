@@ -30,7 +30,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
       - name: Check facade feature bundle
-        run: cargo check -p sdi12 --features std,recorder,sensor,packed-uart,async,serde,defmt
+        run: cargo check -p sdi12 --features std,recorder,sensor,embedded-io,packed-uart,async,serde,defmt
 
       - name: Run facade examples
         run: |
