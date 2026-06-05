@@ -11,6 +11,14 @@ The implementation should be hardware agnostic at the core, `no_std` friendly by
 
 CLI and GUI products are future downstream applications and are intentionally out of scope for this plan except where they influence crate boundaries.
 
+## Goal Slash Command Language
+
+Suggested goal wording:
+
+```text
+Complete implementation_plan.md in this repository. Implement all SDI-12 core protocol logic, bus abstractions, recorder and sensor state machines, tests, documentation, feature gates, and opt-in adapters that can be built or verified without physical hardware. Do not implement the CLI or GUI. If a subtask genuinely requires real hardware validation, treat that as a valid stopping point for that specific adapter or hardware-facing subtask: document the required hardware, exact validation steps, current confidence level, and remaining risk, then continue completing all independent core/library work. Commit work in coherent chunks and keep no-default-feature checks, all-feature tests, and clippy passing.
+```
+
 ## Design Principles
 
 - Keep protocol logic separate from physical bus implementation.
@@ -21,6 +29,20 @@ CLI and GUI products are future downstream applications and are intentionally ou
 - Ship reference adapters so users do not have to reinvent common transports such as RP PIO or packed UART.
 - Use the type system to distinguish recorder-capable, responder-capable, break-detecting, frame-switching, and line-release-capable transports.
 - Treat the SDI-12 PDF examples as golden protocol vectors.
+
+## Hardware Validation Boundary
+
+Core protocol, parsing, encoding, CRC, recorder scheduling, sensor state machines, feature gating, documentation, fake-time tests, fuzz tests, and generic simulation tests should be completed without waiting for physical hardware.
+
+Hardware-facing adapter work should go as far as implementation, compile checks, fake/simulated tests, and documented examples allow. If real hardware is needed to determine correctness, that is a valid stopping point for that adapter or subtask only. The stopping note must include:
+
+- Required board, sensor, bus adapter, wiring, and toolchain.
+- Exact command or procedure needed to validate.
+- What has already been verified by compile tests, fake tests, or reasoning.
+- Known risks that only hardware can settle.
+- A short TODO that can be resumed once hardware is available.
+
+Needing hardware validation should not block unrelated protocol/core work.
 
 ## Current State
 
@@ -465,6 +487,7 @@ Test layers:
 - Compile tests for no-default-feature and all-feature builds.
 - Cross-compilation smoke tests for representative embedded targets.
 - Hardware-in-loop tests when devices are available.
+- Hardware-required subtasks may stop at documented validation boundaries while independent logic continues.
 
 Suggested dev dependencies:
 
@@ -553,4 +576,3 @@ Before first public release:
 7. Add packed UART adapter.
 8. Add Embassy RP PIO adapter.
 9. Add first hardware smoke example.
-
