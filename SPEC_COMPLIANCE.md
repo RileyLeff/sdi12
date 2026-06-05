@@ -44,7 +44,7 @@ Status legend:
 | --- | --- | --- | --- | --- | --- |
 | 4.4 | First command/response character is address; command ends with `!`; response ends with CR/LF. | Core | Implemented | `spec_vectors.rs`; `command_builders_encode_all_command_families`; `rejects_invalid_commands_before_writing` | Extended multi-line response is separate. |
 | 4.4 | Malformed reserved basic commands are rejected rather than treated as extensions. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; `rejects_query_target_with_command_body`; core parser unit tests | Explicit extended parser remains available for manufacturer commands. |
-| 4.4 | Basic commands must not affect sensor calibration. | Sensor/docs | Planned | None | Handler docs should make this contract explicit. |
+| 4.4 | Basic commands must not affect sensor calibration. | Sensor/docs | Partial | `docs/sensor_handler_contract.md` | Framework routes basic commands; device-specific calibration behavior remains handler responsibility. |
 | 4.4 | D response values field max is 35 for non-concurrent/non-high-volume, 75 otherwise. | Core/recorder/sensor | Implemented | `ValuesFieldLimit`; `data_response_values_field_limits_follow_spec_context`; recorder/sensor limited parse/write paths | Adapter timing still tracked separately. |
 | 4.4.1 | Acknowledge active `a!` returns `a<CR><LF>`. | Core/recorder/sensor | Implemented | Core, recorder, sensor tests |  |
 | 4.4.2 | Identification `aI!` returns version, vendor, model, sensor version, optional extra. | Core/sensor/recorder | Implemented | Core and sensor tests; `command_builders_encode_all_command_families` | Need stricter field docs. |
@@ -74,7 +74,7 @@ Status legend:
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 4.4.12 | CRC commands `MC`, `MCn`, `CC`, `CCn`, and `RCn` append CRC to data responses. | Core/recorder/sensor | Partial | Core CRC vectors; `starts_measurement_and_returns_data_with_crc`; `crc_concurrent_and_continuous_commands_append_crc`; `reads_continuous_crc_response` | Additional indexed-family tests still useful. |
-| 4.4.12 | CRC command produces same measurements as non-CRC variant. | Sensor/docs | Planned | None | Handler contract/tests needed. |
+| 4.4.12 | CRC command produces same measurements as non-CRC variant. | Sensor/docs | Partial | `docs/sensor_handler_contract.md`; `crc_measurement_returns_same_values_as_non_crc_variant`; `crc_concurrent_and_continuous_commands_append_crc` | Framework carries CRC mode; handler owns semantic equivalence of measured values. |
 | 4.4.12.1 | CRC-16 algorithm initialized to zero with polynomial `0xA001`. | Core | Implemented | CRC spec examples |  |
 | 4.4.12.2 | CRC encoded as three ASCII characters after data before CR/LF. | Core | Implemented | CRC spec examples |  |
 | 4.4.12 | Version 1.3+ sensors must support CRCs. | Sensor/compliance | Partial | Sensor can respond with CRC | Compliance profile planned. |
@@ -118,7 +118,7 @@ Status legend:
 | 6.1 | `IHA` and `IHB` return high-volume status. | Core/recorder/sensor | Partial | Parser tests |  |
 | 6.2 | Identify measurement parameter commands use `_nnn` before `!`. | Core/recorder/sensor | Implemented | Metadata command vectors |  |
 | 6.2 | Metadata response is CSV, first two fields required. | Core/sensor | Implemented | `parses_metadata_response_with_crc`; `enforces_metadata_response_length_and_field_rules`; `metadata_command_returns_csv_response` | Core enforces syntactic fields; semantic field meaning is handler/docs responsibility. |
-| 6.2.1 | Field one should use concise ID/SHEF code when appropriate. | Sensor/docs | Planned | None | Documentation/handler contract. |
+| 6.2.1 | Field one should use concise ID/SHEF code when appropriate. | Sensor/docs | Partial | `docs/sensor_handler_contract.md` | Semantic appropriateness is handler/device documentation responsibility. |
 | 6.2.2 | Field two contains units; present even when unitless. | Core/sensor | Partial | Parser requires >=2 fields | No semantic enforcement beyond presence. |
 | 6.2.3 | Optional fields allowed; comma/semicolon delimiters not allowed in fields. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | Writer rejects commas/semicolons inside fields; parser rejects interior semicolons. |
 | 6.2.3 | Metadata response through semicolon max 75 chars. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | CRC characters and CRLF are excluded from the 75-character data-part limit. |

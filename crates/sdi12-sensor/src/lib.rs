@@ -892,6 +892,25 @@ mod tests {
     }
 
     #[test]
+    fn crc_measurement_returns_same_values_as_non_crc_variant() {
+        let mut plain = Responder::new(MockSensor::new());
+        plain.handle_command::<64, 64>(b"0M!").unwrap();
+        let (_, response) = plain.handle_command::<64, 64>(b"0D0!").unwrap();
+        let plain_data =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), false)
+                .unwrap();
+
+        let mut crc = Responder::new(MockSensor::new());
+        crc.handle_command::<64, 64>(b"0MC!").unwrap();
+        let (_, response) = crc.handle_command::<64, 64>(b"0D0!").unwrap();
+        let crc_data =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+
+        assert_eq!(plain_data.values, crc_data.values);
+    }
+
+    #[test]
     fn service_request_is_one_shot_only_when_required() {
         let mut delayed = Responder::new(MockSensor::delayed());
         let (action, response) = delayed.handle_command::<64, 64>(b"0M!").unwrap();

@@ -50,7 +50,8 @@ cargo check --workspace --no-default-features
 See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
 `implementation_plan.md` for the remaining implementation plan. See
 `docs/hardware.md` for electrical-interface assumptions and hardware validation
-checklists.
+checklists, and `docs/sensor_handler_contract.md` for obligations owned by
+sensor application code.
 
 ## Examples
 

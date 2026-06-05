@@ -1,0 +1,81 @@
+# Sensor Handler Contract
+
+`sdi12-sensor` separates protocol mechanics from the application code that owns
+measurements, calibration, nonvolatile settings, and metadata. The responder can
+parse commands, check addresses, encode responses, apply basic abort rules, and
+track pending transfers, but a complete sensor still depends on the
+`SensorHandler` implementation honoring these contracts.
+
+## Basic Commands
+
+Basic protocol commands must not alter calibration or measurement state unless
+the command explicitly requires a state change.
+
+- `a!` and `?!` acknowledge presence only.
+- `aI!` reports identification only.
+- `aAb!` changes the software address through `set_address`.
+- Metadata queries report metadata only.
+
+Do not hide calibration, factory reset, or other stateful behavior behind basic
+commands. Put vendor-specific behavior behind explicit extended commands and
+document it for the device.
+
+## Measurement Identity
+
+CRC and non-CRC variants of the same measurement command must produce the same
+measurement values. The CRC suffix only changes wire integrity checking.
+
+For example, `aM!` and `aMC!` should start equivalent measurements, and later
+`aD0!` should return the same values except that the CRC variant is encoded with
+CRC. The `DataRequest::crc` flag tells a handler which response encoding is
+expected; it is not permission to substitute different data.
+
+Likewise, identify-measurement commands should report the same timing and count
+as the matching measurement command without starting or replacing the pending
+measurement.
+
+## Retained Data
+
+The framework keeps the pending transfer kind and abort state, but the handler
+owns the actual measurement buffer. To match SDI-12 behavior:
+
+- Retain measured data until a new data-returning command replaces it.
+- Return repeated `D` requests from the retained data, not from a fresh
+  measurement unless the command started one.
+- Return an empty valid data response after an aborted non-concurrent
+  measurement.
+- For fragmented data, never split one ASCII value across two `D` responses.
+
+High-volume ASCII and binary handlers should use the `index` in `DataRequest`
+or `read_binary_data` to return stable fragments or packets for the retained
+measurement.
+
+## Metadata Fields
+
+Metadata responses are CSV-like fields terminated by `;`.
+
+- Field one should be a short parameter identifier. Use a concise ID or SHEF
+  code when the measured quantity has one.
+- Field two is the unit string and should be present even for unitless values.
+- Additional fields may describe precision, method, sensor-specific context, or
+  application hints.
+- Fields must not contain `,` or `;`.
+
+The core writer and parser enforce delimiter and length rules. They cannot
+decide whether a parameter identifier is semantically appropriate for a device.
+
+## Service Requests And Concurrent Work
+
+For non-concurrent measurements with `ttt > 0`, the responder marks that a
+service request is required and `service_request()` emits the one-shot
+`a<CR><LF>` response. The handler remains responsible for making data available
+before advertising readiness.
+
+Concurrent and high-volume measurements must not issue service requests. The
+recorder side polls them after their reported processing interval.
+
+## Extended Commands
+
+Extended commands are vendor-defined. Keep them explicit, documented, and
+separate from basic SDI-12 behavior. Multi-line extended text should obey the
+line length and terminator rules enforced by `sdi12-core`.
