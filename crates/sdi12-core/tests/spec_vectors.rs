@@ -182,6 +182,8 @@ fn malformed_basic_command_vectors_are_rejected() {
         b"0RC!".as_slice(),
         b"0IR0!".as_slice(),
         b"0IHA_1000!".as_slice(),
+        b"?I!".as_slice(),
+        b"?XHELP!".as_slice(),
     ];
 
     for command in malformed {

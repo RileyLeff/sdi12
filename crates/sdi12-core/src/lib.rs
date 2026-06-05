@@ -244,6 +244,83 @@ pub enum Command<'a> {
 }
 
 impl<'a> Command<'a> {
+    pub const fn acknowledge(address: Address) -> Self {
+        Self::Acknowledge {
+            target: Target::Address(address),
+        }
+    }
+
+    pub const fn address_query() -> Self {
+        Self::AddressQuery
+    }
+
+    pub const fn send_identification(address: Address) -> Self {
+        Self::SendIdentification {
+            target: Target::Address(address),
+        }
+    }
+
+    pub const fn change_address(address: Address, new_address: Address) -> Self {
+        Self::ChangeAddress {
+            address,
+            new_address,
+        }
+    }
+
+    pub const fn start_measurement(address: Address, kind: MeasurementKind) -> Self {
+        Self::StartMeasurement {
+            address,
+            kind,
+            identify: false,
+            parameter: None,
+        }
+    }
+
+    pub const fn identify_measurement(address: Address, kind: MeasurementKind) -> Self {
+        Self::StartMeasurement {
+            address,
+            kind,
+            identify: true,
+            parameter: None,
+        }
+    }
+
+    pub const fn metadata_parameter(
+        address: Address,
+        kind: MeasurementKind,
+        parameter: u16,
+    ) -> Self {
+        Self::StartMeasurement {
+            address,
+            kind,
+            identify: true,
+            parameter: Some(parameter),
+        }
+    }
+
+    pub const fn send_data(address: Address, index: u16) -> Self {
+        Self::SendData {
+            address,
+            index,
+            binary: false,
+        }
+    }
+
+    pub const fn send_binary_data(address: Address, index: u16) -> Self {
+        Self::SendData {
+            address,
+            index,
+            binary: true,
+        }
+    }
+
+    pub const fn extended(address: Address, body: &'a str) -> Self {
+        Self::Extended {
+            target: Target::Address(address),
+            body,
+        }
+    }
+
     pub fn parse(input: &'a [u8]) -> Result<Self> {
         parse_command(input)
     }
@@ -268,7 +345,64 @@ impl<'a> Command<'a> {
         }
     }
 
+    pub fn validate(self) -> Result<()> {
+        match self {
+            Self::AddressQuery => Ok(()),
+            Self::Acknowledge { target } => {
+                if target.address().is_some() {
+                    Ok(())
+                } else {
+                    Err(Error::InvalidCommand)
+                }
+            }
+            Self::SendIdentification { target } | Self::Extended { target, .. } => {
+                if target.address().is_some() {
+                    Ok(())
+                } else {
+                    Err(Error::InvalidCommand)
+                }
+            }
+            Self::ChangeAddress { .. } => Ok(()),
+            Self::StartMeasurement {
+                kind,
+                identify,
+                parameter,
+                ..
+            } => {
+                validate_measurement_kind(kind)?;
+                if parameter.is_some() && !identify {
+                    return Err(Error::InvalidCommand);
+                }
+                if let Some(parameter) = parameter {
+                    if parameter > MAX_METADATA_PARAMETER {
+                        return Err(Error::InvalidNumber);
+                    }
+                } else if identify && matches!(kind, MeasurementKind::Continuous { .. }) {
+                    return Err(Error::InvalidCommand);
+                }
+                Ok(())
+            }
+            Self::SendData { index, .. } => {
+                if index > MAX_HIGH_VOLUME_ASCII_VALUES {
+                    Err(Error::InvalidNumber)
+                } else {
+                    Ok(())
+                }
+            }
+        }?;
+
+        if let Self::Extended { body, .. } = self {
+            ensure_printable(body.as_bytes())?;
+            if body.is_empty() || body.as_bytes().contains(&b'!') {
+                return Err(Error::InvalidCommand);
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn write_to<const N: usize>(self, out: &mut String<N>) -> Result<()> {
+        self.validate()?;
         match self {
             Self::AddressQuery => {
                 push_byte(out, b'?')?;
@@ -400,13 +534,13 @@ fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>>
         };
     }
 
-    if body == "I" {
-        return Ok(Command::SendIdentification { target });
-    }
-
     let Some(address) = target.address() else {
         return Err(Error::InvalidCommand);
     };
+
+    if body == "I" {
+        return Ok(Command::SendIdentification { target });
+    }
 
     let bytes = body.as_bytes();
     if body.starts_with('A') {
@@ -479,6 +613,9 @@ fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>>
 }
 
 fn parse_extended_command_parts(parts: CommandParts<'_>) -> Result<Command<'_>> {
+    if parts.target.address().is_none() {
+        return Err(Error::InvalidCommand);
+    }
     if parts.body.is_empty() {
         return Err(Error::InvalidCommand);
     }
@@ -493,6 +630,23 @@ fn is_reserved_command_body(body: &str) -> bool {
         body.as_bytes().first(),
         Some(b'A' | b'C' | b'D' | b'H' | b'I' | b'M' | b'R' | b'V')
     )
+}
+
+fn validate_measurement_kind(kind: MeasurementKind) -> Result<()> {
+    match kind {
+        MeasurementKind::Measurement { index, .. }
+        | MeasurementKind::Concurrent { index, .. }
+        | MeasurementKind::Continuous { index, .. } => {
+            if index <= 9 {
+                Ok(())
+            } else {
+                Err(Error::InvalidDigit)
+            }
+        }
+        MeasurementKind::Verification
+        | MeasurementKind::HighVolumeAscii
+        | MeasurementKind::HighVolumeBinary => Ok(()),
+    }
 }
 
 fn parse_measurement_kind(body: &str, allow_parameter_only: bool) -> Result<MeasurementKind> {
@@ -1791,6 +1945,113 @@ mod tests {
         .write_to(&mut out)
         .unwrap();
         assert_eq!(out.as_str(), "8IC5!");
+    }
+
+    #[test]
+    fn command_builders_encode_all_command_families() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let commands = [
+            (Command::acknowledge(zero), "0!"),
+            (Command::address_query(), "?!"),
+            (Command::send_identification(zero), "0I!"),
+            (Command::change_address(zero, one), "0A1!"),
+            (
+                Command::start_measurement(
+                    zero,
+                    MeasurementKind::Measurement {
+                        index: 0,
+                        crc: false,
+                    },
+                ),
+                "0M!",
+            ),
+            (
+                Command::identify_measurement(
+                    zero,
+                    MeasurementKind::Concurrent {
+                        index: 5,
+                        crc: true,
+                    },
+                ),
+                "0ICC5!",
+            ),
+            (
+                Command::metadata_parameter(
+                    zero,
+                    MeasurementKind::Continuous {
+                        index: 0,
+                        crc: true,
+                    },
+                    99,
+                ),
+                "0IRC0_099!",
+            ),
+            (
+                Command::start_measurement(zero, MeasurementKind::HighVolumeAscii),
+                "0HA!",
+            ),
+            (
+                Command::identify_measurement(zero, MeasurementKind::HighVolumeBinary),
+                "0IHB!",
+            ),
+            (Command::send_data(zero, 9), "0D9!"),
+            (Command::send_binary_data(zero, 999), "0DB999!"),
+            (Command::extended(zero, "XHELP"), "0XHELP!"),
+        ];
+
+        for (command, expected) in commands {
+            let mut out: String<16> = String::new();
+            command.write_to(&mut out).unwrap();
+            assert_eq!(out.as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_commands_before_writing() {
+        let zero = Address::zero();
+        let invalid = [
+            Command::SendIdentification {
+                target: Target::Query,
+            },
+            Command::Acknowledge {
+                target: Target::Query,
+            },
+            Command::StartMeasurement {
+                address: zero,
+                kind: MeasurementKind::Continuous {
+                    index: 0,
+                    crc: false,
+                },
+                identify: true,
+                parameter: None,
+            },
+            Command::StartMeasurement {
+                address: zero,
+                kind: MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                identify: false,
+                parameter: Some(1),
+            },
+            Command::send_data(zero, 1000),
+            Command::extended(zero, ""),
+            Command::extended(zero, "X!BAD"),
+        ];
+
+        for command in invalid {
+            let mut out: String<16> = String::new();
+            assert!(command.write_to(&mut out).is_err());
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_query_target_with_command_body() {
+        for command in [b"?I!".as_slice(), b"?M!".as_slice(), b"?XHELP!".as_slice()] {
+            assert_eq!(parse_command(command).unwrap_err(), Error::InvalidCommand);
+        }
     }
 
     #[test]

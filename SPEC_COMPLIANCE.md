@@ -42,12 +42,12 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 4.4 | First command/response character is address; command ends with `!`; response ends with CR/LF. | Core | Implemented | `spec_vectors.rs` | Extended multi-line response is separate. |
-| 4.4 | Malformed reserved basic commands are rejected rather than treated as extensions. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; core parser unit tests | Explicit extended parser remains available for manufacturer commands. |
+| 4.4 | First command/response character is address; command ends with `!`; response ends with CR/LF. | Core | Implemented | `spec_vectors.rs`; `command_builders_encode_all_command_families`; `rejects_invalid_commands_before_writing` | Extended multi-line response is separate. |
+| 4.4 | Malformed reserved basic commands are rejected rather than treated as extensions. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; `rejects_query_target_with_command_body`; core parser unit tests | Explicit extended parser remains available for manufacturer commands. |
 | 4.4 | Basic commands must not affect sensor calibration. | Sensor/docs | Planned | None | Handler docs should make this contract explicit. |
 | 4.4 | D response values field max is 35 for non-concurrent/non-high-volume, 75 otherwise. | Core/recorder/sensor | Implemented | `ValuesFieldLimit`; `data_response_values_field_limits_follow_spec_context`; recorder/sensor limited parse/write paths | Adapter timing still tracked separately. |
 | 4.4.1 | Acknowledge active `a!` returns `a<CR><LF>`. | Core/recorder/sensor | Implemented | Core, recorder, sensor tests |  |
-| 4.4.2 | Identification `aI!` returns version, vendor, model, sensor version, optional extra. | Core/sensor/recorder | Implemented | Core and sensor tests | Need stricter field docs and builder tests. |
+| 4.4.2 | Identification `aI!` returns version, vendor, model, sensor version, optional extra. | Core/sensor/recorder | Implemented | Core and sensor tests; `command_builders_encode_all_command_families` | Need stricter field docs. |
 | 4.4.3 | Address query `?!` returns sensor address; multiple sensors contend. | Core/sensor/recorder | Partial | Parser and sensor tests | Bus contention handling planned. |
 | 4.4.4 | Change address `aAb!` returns new or original address. | Core/sensor/recorder | Partial | Core and sensor tests | One-second non-response window not implemented. |
 | 4.4.5 | Start measurement `aM!` returns `atttn`. | Core/sensor/recorder | Partial | Core vectors, recorder/sensor tests | Full lockout/service-request flow incomplete. |
@@ -64,7 +64,7 @@ Status legend:
 | 4.4.8 | Values require sign, 1-7 digits, optional decimal, max 9 chars. | Core | Implemented | `AsciiValue` tests |  |
 | 4.4.8 | Sensor must not split an individual data value across D responses. | Sensor/core | Partial | `fragment_ascii_values`; `fragments_ascii_values_without_splitting_values` | Responder does not yet auto-fragment handler data. |
 | 4.4.8 | Empty valid D response means measurement aborted. | Core/sensor/recorder | Partial | Sensor abort test | Recorder interpretation needs tests. |
-| 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser and recorder methods | Unsupported response and metadata polling need tests. |
+| 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser, recorder methods, metadata polling test | Unsupported response behavior still needs tests. |
 | 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
 | 4.4.10 | Additional `C1 ... C9` supported; unsupported returns `a00000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
 | 4.4.11 | Verification `aV!` returns M-style status and D-style diagnostic data. | Core/sensor/recorder | Partial | Parser/status code | End-to-end tests planned. |
@@ -100,7 +100,7 @@ Status legend:
 | 5.1 | High-volume ASCII data uses `D0 ... D999`, no leading zeros. | Core/recorder/sensor | Partial | Parser supports `D999` | Fragmentation helper planned. |
 | 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc`; `ValuesFieldLimit::Large` | End-to-end high-volume ASCII fragmentation still planned. |
 | 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end tests partial. |
-| 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser and recorder binary test | Needs stricter command builder tests. |
+| 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser, recorder binary test, `command_builders_encode_all_command_families` | Runtime frame switching remains partial. |
 | 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
 | 5.2 | Binary packet: address, 16-bit little-endian size, data type, <=1000 byte payload, 16-bit little-endian CRC. | Core | Implemented | Binary packet vectors |  |
 | 5.2 | Empty invalid DB packet has address, zero size, zero data type, CRC. | Core | Implemented | Binary packet vectors |  |
@@ -114,7 +114,7 @@ Status legend:
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 6.1 | Identify measurement commands insert `I` after address and return same status as measurement without starting it. | Core/recorder/sensor | Partial | Parser/status tests | Need handler contract tests. |
-| 6.1 | Continuous measurements do not have identify measurement commands. | Core | Partial | Parser rejects `IRn` without parameter after strict parsing | Needs explicit tests. |
+| 6.1 | Continuous measurements do not have identify measurement commands. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; `malformed_reserved_commands_do_not_fall_back_to_extended` | Metadata parameter commands such as `IR0_001` remain valid. |
 | 6.1 | `IHA` and `IHB` return high-volume status. | Core/recorder/sensor | Partial | Parser tests |  |
 | 6.2 | Identify measurement parameter commands use `_nnn` before `!`. | Core/recorder/sensor | Implemented | Metadata command vectors |  |
 | 6.2 | Metadata response is CSV, first two fields required. | Core/sensor | Implemented | `parses_metadata_response_with_crc`; `enforces_metadata_response_length_and_field_rules`; `metadata_command_returns_csv_response` | Core enforces syntactic fields; semantic field meaning is handler/docs responsibility. |
