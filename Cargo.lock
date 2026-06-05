@@ -131,6 +131,7 @@ dependencies = [
 name = "sdi12"
 version = "0.1.0"
 dependencies = [
+ "heapless",
  "sdi12-adapter-packed-uart",
  "sdi12-bus",
  "sdi12-core",

@@ -30,3 +30,16 @@ sdi12-bus.workspace = true
 sdi12-recorder = { workspace = true, optional = true }
 sdi12-sensor = { workspace = true, optional = true }
 sdi12-adapter-packed-uart = { workspace = true, optional = true }
+
+[dev-dependencies]
+heapless.workspace = true
+
+[[example]]
+name = "fake_recorder"
+path = "examples/fake_recorder.rs"
+required-features = ["std", "recorder"]
+
+[[example]]
+name = "fake_sensor"
+path = "examples/fake_sensor.rs"
+required-features = ["std", "sensor"]

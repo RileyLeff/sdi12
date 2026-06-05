@@ -44,3 +44,10 @@ cargo check --workspace --no-default-features
 
 See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
 `implementation_plan.md` for the remaining implementation plan.
+
+## Examples
+
+```sh
+cargo run -p sdi12 --example fake_recorder --features std,recorder
+cargo run -p sdi12 --example fake_sensor --features std,sensor
+```
