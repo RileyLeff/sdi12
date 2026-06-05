@@ -72,6 +72,12 @@ service request is required and `service_request()` emits the one-shot
 remains responsible for making data available before advertising readiness.
 Until then, `service_request()` returns `None` and can be called again later.
 
+Use `service_request_after_elapsed(elapsed)` when the runtime tracks elapsed
+time since the measurement command. It reports pending, ready, expired, or not
+required and prevents a late service request at or after the advertised `ttt`
+deadline. The untimed `service_request()` helper is for runtimes that already
+enforce the deadline externally.
+
 Concurrent and high-volume measurements must not issue service requests. The
 recorder side polls them after their reported processing interval.
 

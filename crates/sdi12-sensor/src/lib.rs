@@ -204,13 +204,22 @@ pub enum ResponseAction {
     MeasurementStarted { service_request_required: bool },
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum ServiceRequestOutcome<const ASCII: usize> {
+    NotRequired,
+    Pending,
+    Expired,
+    Ready(String<ASCII>),
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct PendingTransfer {
     kind: MeasurementKind,
     crc: bool,
     aborted: bool,
+    processing_time: Duration,
     service_request_required: bool,
-    service_request_sent: bool,
+    service_request_closed: bool,
 }
 
 pub struct Responder<H> {
@@ -250,30 +259,63 @@ where
     pub fn service_request<const ASCII: usize>(
         &mut self,
     ) -> Result<Option<String<ASCII>>, H::Error> {
+        match self.service_request_outcome::<ASCII>(None)? {
+            ServiceRequestOutcome::Ready(response) => Ok(Some(response)),
+            ServiceRequestOutcome::NotRequired
+            | ServiceRequestOutcome::Pending
+            | ServiceRequestOutcome::Expired => Ok(None),
+        }
+    }
+
+    pub fn service_request_after_elapsed<const ASCII: usize>(
+        &mut self,
+        elapsed_since_measurement_start: Duration,
+    ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
+        self.service_request_outcome(Some(elapsed_since_measurement_start))
+    }
+
+    fn service_request_outcome<const ASCII: usize>(
+        &mut self,
+        elapsed_since_measurement_start: Option<Duration>,
+    ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
         let Some(kind) = self.pending.and_then(|pending| {
-            if pending.service_request_required && !pending.service_request_sent && !pending.aborted
+            if pending.service_request_required
+                && !pending.service_request_closed
+                && !pending.aborted
             {
                 Some(pending.kind)
             } else {
                 None
             }
         }) else {
-            return Ok(None);
+            return Ok(ServiceRequestOutcome::NotRequired);
         };
+
+        if let Some(elapsed) = elapsed_since_measurement_start {
+            if self
+                .pending
+                .is_some_and(|pending| elapsed >= pending.processing_time)
+            {
+                if let Some(pending) = &mut self.pending {
+                    pending.service_request_closed = true;
+                }
+                return Ok(ServiceRequestOutcome::Expired);
+            }
+        }
 
         if !self
             .handler
             .measurement_ready(kind)
             .map_err(Error::Handler)?
         {
-            return Ok(None);
+            return Ok(ServiceRequestOutcome::Pending);
         }
         let mut out = String::new();
         sdi12_core::write_ack_response(self.handler.address(), &mut out)?;
         if let Some(pending) = &mut self.pending {
-            pending.service_request_sent = true;
+            pending.service_request_closed = true;
         }
-        Ok(Some(out))
+        Ok(ServiceRequestOutcome::Ready(out))
     }
 
     pub fn handle_command<const ASCII: usize, const BINARY: usize>(
@@ -533,8 +575,9 @@ where
                 kind,
                 crc: kind.expects_data_crc(),
                 aborted: false,
+                processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
                 service_request_required,
-                service_request_sent: false,
+                service_request_closed: false,
             });
         }
         let mut out = String::new();
@@ -596,8 +639,9 @@ where
             },
             crc: false,
             aborted: true,
+            processing_time: Duration::zero(),
             service_request_required: false,
-            service_request_sent: false,
+            service_request_closed: false,
         });
         let mut values: Vec<AsciiValue, 40> = Vec::new();
         if !pending.aborted {
@@ -1183,6 +1227,53 @@ mod tests {
 
         let sensor = responder.into_inner();
         assert_eq!(sensor.ready_calls, 2);
+    }
+
+    #[test]
+    fn timed_service_request_reports_pending_then_ready_before_ttt() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 2,
+        });
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+
+        assert_eq!(
+            responder
+                .service_request_after_elapsed::<8>(Duration::from_millis(250))
+                .unwrap(),
+            ServiceRequestOutcome::Pending
+        );
+
+        let outcome = responder
+            .service_request_after_elapsed::<8>(Duration::from_millis(999))
+            .unwrap();
+        match outcome {
+            ServiceRequestOutcome::Ready(response) => assert_eq!(response.as_str(), "0\r\n"),
+            other => panic!("unexpected service request outcome: {other:?}"),
+        }
+        assert_eq!(
+            responder
+                .service_request_after_elapsed::<8>(Duration::from_millis(999))
+                .unwrap(),
+            ServiceRequestOutcome::NotRequired
+        );
+
+        let sensor = responder.into_inner();
+        assert_eq!(sensor.ready_calls, 2);
+    }
+
+    #[test]
+    fn timed_service_request_expires_at_ttt_boundary() {
+        let mut responder = Responder::new(MockSensor::delayed());
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+
+        assert_eq!(
+            responder
+                .service_request_after_elapsed::<8>(Duration::from_millis(1_000))
+                .unwrap(),
+            ServiceRequestOutcome::Expired
+        );
+        assert!(responder.service_request::<8>().unwrap().is_none());
     }
 
     #[test]
