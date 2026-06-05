@@ -75,6 +75,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-hal"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "361a90feb7004eca4019fb28352a9465666b24f840f5c3cddf0ff13920590b89"
+
+[[package]]
 name = "embedded-io"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -202,6 +208,7 @@ name = "sdi12"
 version = "0.1.0"
 dependencies = [
  "heapless",
+ "sdi12-adapter-bitbang",
  "sdi12-adapter-embedded-io",
  "sdi12-adapter-packed-uart",
  "sdi12-adapter-serialport",
@@ -209,6 +216,15 @@ dependencies = [
  "sdi12-core",
  "sdi12-recorder",
  "sdi12-sensor",
+]
+
+[[package]]
+name = "sdi12-adapter-bitbang"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "sdi12-bus",
+ "sdi12-core",
 ]
 
 [[package]]

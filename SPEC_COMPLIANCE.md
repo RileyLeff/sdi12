@@ -155,7 +155,7 @@ Status legend:
 | Plan | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Plan | Facade crate re-exports core crates and gates recorder/sensor APIs behind features. | Facade | Implemented | `sdi12` crate; workspace feature checks | Adapter re-exports are opt-in facade features. |
-| Plan | Generic bitbang adapter. | Adapter | Planned | None | Should support recorder and possibly sensor when edge timing exists. |
+| Plan | Generic bitbang adapter. | Adapter | Partial | `sdi12-adapter-bitbang`; `break_drives_spacing_then_releases_to_marking`; `writes_ascii_as_7e1_negative_logic_waveform`; `binary_mode_writes_raw_8n1_bits` | Transmit-side only; reads, edge timing, and sensor mode require target-specific timing support. |
 | Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `FrameMode::PackedAscii7E1Over8N1`; packed adapter tests | Hardware UART break/line-release validation still adapter/platform dependent. |
 | Plan | Embedded-io adapter. | Adapter | Partial | `sdi12-adapter-embedded-io`; `reads_and_writes_bytes_over_embedded_io` | Byte-stream only; recorder/sensor use still requires composition with break/line-control capabilities. |
 | Plan | Serialport adapter. | Adapter | Partial | `sdi12-adapter-serialport`; `configures_ascii_and_binary_frame_modes`; `reads_with_timeout_and_writes_bytes`; `break_control_maps_to_serial_break` | Host serial break/line-release semantics and electrical compliance require adapter hardware validation. |

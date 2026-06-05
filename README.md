@@ -14,6 +14,8 @@ physical bus. The downstream CLI and GUI are intentionally out of scope here.
   transports for deterministic tests.
 - `sdi12-recorder`: recorder/logger workflows over a `sdi12-bus` transport.
 - `sdi12-sensor`: responder framework for building SDI-12 sensor devices.
+- `sdi12-adapter-bitbang`: generic `embedded-hal` GPIO/delay transmit adapter
+  for recorder breaks and bit-banged writes.
 - `sdi12-adapter-embedded-io`: byte-stream adapter over `embedded-io` traits
   for transports that do not expose SDI-12 line control.
 - `sdi12-adapter-packed-uart`: adapter wrapper for carrying SDI-12 7E1 ASCII
@@ -32,7 +34,8 @@ Defaults are intentionally empty. Common facade features:
 - `sensor`: re-export sensor/responder APIs.
 - `async`: forward async bus trait support.
 - `serde`, `defmt`: forward optional ecosystem integrations.
-- `embedded-io`, `packed-uart`, `serialport`: opt-in adapter re-exports.
+- `bitbang`, `embedded-io`, `packed-uart`, `serialport`: opt-in adapter
+  re-exports.
 
 Chip-specific adapters will land as opt-in crates/features rather than default
 dependencies.
