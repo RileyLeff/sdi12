@@ -3,7 +3,9 @@
 //!
 //! Some UART peripherals are easier to operate as 8N1 than true 7E1. This
 //! wrapper stores the SDI-12 even parity bit in bit 7 for normal ASCII traffic
-//! and switches to raw 8N1 pass-through for high-volume binary traffic.
+//! and switches to raw 8N1 pass-through for high-volume binary traffic. The
+//! wrapped transport is placed in [`FrameMode::PackedAscii7E1Over8N1`] for ASCII
+//! traffic and [`FrameMode::Binary8N1`] for high-volume binary traffic.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -65,9 +67,13 @@ where
 {
     fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
         self.mode = mode;
-        self.inner
-            .set_frame_mode(FrameMode::Binary8N1)
-            .map_err(Error::Bus)
+        let inner_mode = match mode {
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                FrameMode::PackedAscii7E1Over8N1
+            }
+            FrameMode::Binary8N1 => FrameMode::Binary8N1,
+        };
+        self.inner.set_frame_mode(inner_mode).map_err(Error::Bus)
     }
 }
 
@@ -77,7 +83,9 @@ where
 {
     fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
         let raw = match self.mode {
-            FrameMode::Ascii7E1 => sdi12_core::pack_7e1_as_8n1(byte)?,
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                sdi12_core::pack_7e1_as_8n1(byte)?
+            }
             FrameMode::Binary8N1 => byte,
         };
         self.inner.write_byte(raw).map_err(Error::Bus)
@@ -93,7 +101,9 @@ where
             return Ok(None);
         };
         let byte = match self.mode {
-            FrameMode::Ascii7E1 => sdi12_core::unpack_7e1_from_8n1(raw)?,
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                sdi12_core::unpack_7e1_from_8n1(raw)?
+            }
             FrameMode::Binary8N1 => raw,
         };
         Ok(Some(byte))
@@ -184,7 +194,10 @@ mod tests {
         let mut bus = PackedUartBus::new(inner);
         bus.write_all(FrameMode::Ascii7E1, b"10").unwrap();
         let inner = bus.into_inner();
-        assert_eq!(inner.current_frame_mode(), Some(FrameMode::Binary8N1));
+        assert_eq!(
+            inner.current_frame_mode(),
+            Some(FrameMode::PackedAscii7E1Over8N1)
+        );
         assert_eq!(
             inner.written_bytes().as_slice(),
             &[
@@ -205,5 +218,22 @@ mod tests {
         bus.inner_mut().push_bytes(&[0xff]);
         bus.set_frame_mode(FrameMode::Binary8N1).unwrap();
         assert_eq!(bus.read_byte(Duration::from_millis(1)).unwrap(), Some(0xff));
+    }
+
+    #[test]
+    fn accepts_packed_ascii_frame_mode_directly() {
+        let inner = FakeBus::new();
+        let mut bus = PackedUartBus::new(inner);
+        bus.write_all(FrameMode::PackedAscii7E1Over8N1, b"A")
+            .unwrap();
+        let inner = bus.into_inner();
+        assert_eq!(
+            inner.current_frame_mode(),
+            Some(FrameMode::PackedAscii7E1Over8N1)
+        );
+        assert_eq!(
+            inner.written_bytes().as_slice(),
+            &[sdi12_core::pack_7e1_as_8n1(b'A').unwrap()]
+        );
     }
 }

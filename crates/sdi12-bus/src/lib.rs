@@ -77,6 +77,7 @@ pub enum LineState {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum FrameMode {
     Ascii7E1,
+    PackedAscii7E1Over8N1,
     Binary8N1,
 }
 
@@ -437,6 +438,13 @@ mod tests {
         bus.write_all(FrameMode::Binary8N1, &[1, 2]).unwrap();
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
         assert_eq!(bus.written_bytes(), vec![1, 2]);
+
+        bus.write_all(FrameMode::PackedAscii7E1Over8N1, &[3])
+            .unwrap();
+        assert_eq!(
+            bus.current_frame_mode(),
+            Some(FrameMode::PackedAscii7E1Over8N1)
+        );
     }
 
     #[test]

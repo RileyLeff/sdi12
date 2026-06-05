@@ -31,7 +31,7 @@ Status legend:
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 4.1 | SDI-12 baud rate is 1200. | Bus/adapter | Partial | `sdi12-bus::BAUD_RATE` | Adapters must apply it. |
-| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core | Partial | `FrameMode::Ascii7E1`; `SetFrameMode`; parity tests | Adapter enforcement still needed. |
+| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core | Partial | `FrameMode::Ascii7E1`; `FrameMode::PackedAscii7E1Over8N1`; `SetFrameMode`; parity tests | Adapter enforcement still needed. |
 | 4.2 | Commands and normal responses use printable ASCII, with CR/LF response terminator. | Core | Implemented | Core parser tests, spec vectors | Exceptions tracked separately. |
 | 4.2 | CRC second/third characters may be non-printable. | Core | Implemented | CRC encode/decode tests | Current parser permits CRC bytes through `decode_crc_ascii`. |
 | 4.2 | High-volume binary packet payload may contain arbitrary bytes. | Core | Implemented | Binary packet spec vectors | Adapter frame switching still partial. |
@@ -156,7 +156,7 @@ Status legend:
 | --- | --- | --- | --- | --- | --- |
 | Plan | Facade crate re-exports core crates and gates recorder/sensor APIs behind features. | Facade | Implemented | `sdi12` crate; workspace feature checks | Adapter re-exports will be added as adapter crates land. |
 | Plan | Generic bitbang adapter. | Adapter | Planned | None | Should support recorder and possibly sensor when edge timing exists. |
-| Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `packs_ascii_writes_into_raw_8n1_bytes`; `unpacks_ascii_reads_and_passes_binary_through` | Hardware UART break/line-release validation still adapter/platform dependent. |
+| Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `FrameMode::PackedAscii7E1Over8N1`; packed adapter tests | Hardware UART break/line-release validation still adapter/platform dependent. |
 | Plan | Embedded-io adapter. | Adapter | Planned | None | Recorder-only unless wrapped with line controls. |
 | Plan | Serialport adapter. | Adapter | Planned | None | Future desktop/Linux recorder and CLI foundation. |
 | Plan | Linux GPIO adapter. | Adapter | Planned | None | Recorder first, responder hardware/OS validation dependent. |
