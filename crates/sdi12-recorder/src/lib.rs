@@ -11,8 +11,7 @@ use sdi12_bus::{
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryPacket, Command, DataResponse, Error as ProtocolError,
-    Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
-    Result as ProtocolResult,
+    Identification, MeasurementKind, MeasurementStatus, MetadataResponse, Result as ProtocolResult,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -35,14 +34,8 @@ pub enum Error<E> {
     Bus(E),
     Protocol(ProtocolError),
     NoResponse,
-    UnexpectedAddress {
-        expected: Address,
-        actual: Address,
-    },
-    IncompleteData {
-        expected: u16,
-        actual: u16,
-    },
+    UnexpectedAddress { expected: Address, actual: Address },
+    IncompleteData { expected: u16, actual: u16 },
     TooManyValues,
 }
 
@@ -140,7 +133,12 @@ where
                 target: sdi12_core::Target::Address(address),
             },
             buf,
-            |line| matches_address(address, sdi12_core::parse_identification_response(line).map(|id| id.address)),
+            |line| {
+                matches_address(
+                    address,
+                    sdi12_core::parse_identification_response(line).map(|id| id.address),
+                )
+            },
         )?;
         let identification = sdi12_core::parse_identification_response(buf.as_slice())?;
         self.expect_address(address, identification.address)?;
@@ -314,8 +312,12 @@ where
         };
 
         for index in 0..=max_index {
-            let fragment =
-                self.read_data_fragment::<FRAGMENT_VALUES, BUF>(address, index, kind.expects_data_crc(), buf)?;
+            let fragment = self.read_data_fragment::<FRAGMENT_VALUES, BUF>(
+                address,
+                index,
+                kind.expects_data_crc(),
+                buf,
+            )?;
             fragments += 1;
             if fragment.values.is_empty() && status.count != 0 {
                 break;
@@ -364,7 +366,9 @@ where
             self.bus.send_break().map_err(Error::Bus)?;
             for inner in 0..self.retries.inner_attempts {
                 if outer != 0 || inner != 0 {
-                    self.bus.delay(RETRY_RESPONSE_WAIT_MIN).map_err(Error::Bus)?;
+                    self.bus
+                        .delay(RETRY_RESPONSE_WAIT_MIN)
+                        .map_err(Error::Bus)?;
                 }
                 self.send_command_bytes(command.as_bytes())?;
                 self.bus
@@ -422,7 +426,9 @@ where
             self.bus.send_break().map_err(Error::Bus)?;
             for inner in 0..self.retries.inner_attempts {
                 if outer != 0 || inner != 0 {
-                    self.bus.delay(RETRY_RESPONSE_WAIT_MIN).map_err(Error::Bus)?;
+                    self.bus
+                        .delay(RETRY_RESPONSE_WAIT_MIN)
+                        .map_err(Error::Bus)?;
                 }
                 self.send_command_bytes(command)?;
                 match self.read_line(buf) {
@@ -452,14 +458,20 @@ where
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
-            if buf.len() >= 2 && buf[buf.len() - 2] == sdi12_core::CR && buf[buf.len() - 1] == sdi12_core::LF {
+            if buf.len() >= 2
+                && buf[buf.len() - 2] == sdi12_core::CR
+                && buf[buf.len() - 1] == sdi12_core::LF
+            {
                 return Ok(());
             }
             timeout = INTER_CHARACTER_MAX;
         }
     }
 
-    fn read_binary_response<const BUF: usize>(&mut self, buf: &mut Vec<u8, BUF>) -> Result<(), B::Error> {
+    fn read_binary_response<const BUF: usize>(
+        &mut self,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<(), B::Error> {
         buf.clear();
         for index in 0..4 {
             let timeout = if index == 0 {
@@ -477,7 +489,11 @@ where
         let packet_size = u16::from_le_bytes([buf[1], buf[2]]) as usize;
         let remaining = packet_size + 2;
         for _ in 0..remaining {
-            let Some(byte) = self.bus.read_byte(INTER_CHARACTER_MAX).map_err(Error::Bus)? else {
+            let Some(byte) = self
+                .bus
+                .read_byte(INTER_CHARACTER_MAX)
+                .map_err(Error::Bus)?
+            else {
                 return Err(Error::NoResponse);
             };
             buf.push(byte)
@@ -506,7 +522,10 @@ where
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
-            if buf.len() >= 2 && buf[buf.len() - 2] == sdi12_core::CR && buf[buf.len() - 1] == sdi12_core::LF {
+            if buf.len() >= 2
+                && buf[buf.len() - 2] == sdi12_core::CR
+                && buf[buf.len() - 1] == sdi12_core::LF
+            {
                 let actual = sdi12_core::parse_ack_response(buf.as_slice())?;
                 self.expect_address(address, actual)?;
                 return Ok(true);
@@ -541,7 +560,10 @@ mod tests {
         let mut recorder = Recorder::new(bus);
         recorder.acknowledge::<8>(address).unwrap();
         let bus = recorder.into_inner();
-        assert!(bus.writes().contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing)));
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing))
+        );
         assert_eq!(bus.written_bytes(), b"0!");
     }
 
@@ -586,9 +608,7 @@ mod tests {
     fn reads_high_volume_binary_packet() {
         let address = Address::new(b'1').unwrap();
         let mut bus = FakeBus::new();
-        bus.push_bytes(&[
-            0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac,
-        ]);
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
         let mut recorder = Recorder::new(bus);
         let mut buf: Vec<u8, 32> = Vec::new();
         let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();

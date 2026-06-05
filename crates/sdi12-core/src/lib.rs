@@ -184,10 +184,17 @@ impl MeasurementCountWidth {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Command<'a> {
-    Acknowledge { target: Target },
+    Acknowledge {
+        target: Target,
+    },
     AddressQuery,
-    SendIdentification { target: Target },
-    ChangeAddress { address: Address, new_address: Address },
+    SendIdentification {
+        target: Target,
+    },
+    ChangeAddress {
+        address: Address,
+        new_address: Address,
+    },
     StartMeasurement {
         address: Address,
         kind: MeasurementKind,
@@ -199,7 +206,10 @@ pub enum Command<'a> {
         index: u16,
         binary: bool,
     },
-    Extended { target: Target, body: &'a str },
+    Extended {
+        target: Target,
+        body: &'a str,
+    },
 }
 
 impl<'a> Command<'a> {
@@ -393,11 +403,31 @@ fn parse_command_body<'a>(target: Target, body: &'a str) -> Result<Command<'a>> 
 
 fn parse_measurement_kind(body: &str, allow_parameter_only: bool) -> Result<MeasurementKind> {
     match body {
-        "M" => return Ok(MeasurementKind::Measurement { index: 0, crc: false }),
-        "MC" => return Ok(MeasurementKind::Measurement { index: 0, crc: true }),
+        "M" => {
+            return Ok(MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            });
+        }
+        "MC" => {
+            return Ok(MeasurementKind::Measurement {
+                index: 0,
+                crc: true,
+            });
+        }
         "V" => return Ok(MeasurementKind::Verification),
-        "C" => return Ok(MeasurementKind::Concurrent { index: 0, crc: false }),
-        "CC" => return Ok(MeasurementKind::Concurrent { index: 0, crc: true }),
+        "C" => {
+            return Ok(MeasurementKind::Concurrent {
+                index: 0,
+                crc: false,
+            });
+        }
+        "CC" => {
+            return Ok(MeasurementKind::Concurrent {
+                index: 0,
+                crc: true,
+            });
+        }
         "HA" => return Ok(MeasurementKind::HighVolumeAscii),
         "HB" => return Ok(MeasurementKind::HighVolumeBinary),
         _ => {}
@@ -865,8 +895,8 @@ pub fn parse_metadata_response<'a, const N: usize>(
         return Err(Error::MissingSemicolon);
     }
 
-    let fields_str = str::from_utf8(&fields_part[1..fields_part.len() - 1])
-        .map_err(|_| Error::NonAscii)?;
+    let fields_str =
+        str::from_utf8(&fields_part[1..fields_part.len() - 1]).map_err(|_| Error::NonAscii)?;
     let mut fields = Vec::new();
     for field in fields_str.split(',') {
         fields.push(field).map_err(|_| Error::TooManyFields)?;
@@ -1185,11 +1215,7 @@ fn push_digit<const N: usize>(out: &mut String<N>, digit: u8) -> Result<()> {
     push_byte(out, b'0' + digit)
 }
 
-fn push_fixed_digits<const N: usize>(
-    out: &mut String<N>,
-    value: u16,
-    digits: usize,
-) -> Result<()> {
+fn push_fixed_digits<const N: usize>(out: &mut String<N>, value: u16, digits: usize) -> Result<()> {
     if digits == 0 || digits > 5 {
         return Err(Error::InvalidLength);
     }
@@ -1401,8 +1427,7 @@ mod tests {
         assert_eq!(status.count, 3);
 
         let status =
-            parse_measurement_status_response(b"004512\r\n", MeasurementCountWidth::Two)
-                .unwrap();
+            parse_measurement_status_response(b"004512\r\n", MeasurementCountWidth::Two).unwrap();
         assert_eq!(status.seconds, 45);
         assert_eq!(status.count, 12);
 
@@ -1427,10 +1452,9 @@ mod tests {
 
     #[test]
     fn parses_binary_packet_examples() {
-        let packet = parse_binary_packet(&[
-            0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac,
-        ])
-        .unwrap();
+        let packet =
+            parse_binary_packet(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac])
+                .unwrap();
         assert_eq!(packet.address, Address::new(b'1').unwrap());
         assert_eq!(packet.data_type, BinaryDataType::I16);
         let values = packet.decode_values::<4>().unwrap();
@@ -1438,8 +1462,7 @@ mod tests {
         assert_eq!(values[1], BinaryValue::I16(1));
 
         let packet = parse_binary_packet(&[
-            0x31, 0x08, 0x00, 0x09, 0xc3, 0xf5, 0x48, 0x40, 0x00, 0x00, 0x80, 0x3f, 0x3b,
-            0x6e,
+            0x31, 0x08, 0x00, 0x09, 0xc3, 0xf5, 0x48, 0x40, 0x00, 0x00, 0x80, 0x3f, 0x3b, 0x6e,
         ])
         .unwrap();
         assert_eq!(packet.data_type, BinaryDataType::F32);
@@ -1459,4 +1482,3 @@ mod tests {
         assert!(unpack_7e1_from_8n1(packed ^ 0x80).is_err());
     }
 }
-

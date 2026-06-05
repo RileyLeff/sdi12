@@ -88,7 +88,10 @@ pub trait SensorHandler {
         kind: MeasurementKind,
     ) -> core::result::Result<MeasurementPlan, Self::Error>;
 
-    fn measurement_ready(&mut self, _kind: MeasurementKind) -> core::result::Result<bool, Self::Error> {
+    fn measurement_ready(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> core::result::Result<bool, Self::Error> {
         Ok(true)
     }
 
@@ -161,9 +164,7 @@ impl<const ASCII: usize, const BINARY: usize> WireResponse<ASCII, BINARY> {
 pub enum ResponseAction {
     Ignored,
     Responded,
-    MeasurementStarted {
-        service_request_required: bool,
-    },
+    MeasurementStarted { service_request_required: bool },
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -245,7 +246,10 @@ where
                 Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
             }
             Command::ChangeAddress { new_address, .. } => {
-                let address = self.handler.set_address(new_address).map_err(Error::Handler)?;
+                let address = self
+                    .handler
+                    .set_address(new_address)
+                    .map_err(Error::Handler)?;
                 self.pending = None;
                 let mut out = String::new();
                 sdi12_core::write_ack_response(address, &mut out)?;
@@ -332,9 +336,13 @@ where
         start: bool,
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         let plan = if start {
-            self.handler.start_measurement(kind).map_err(Error::Handler)?
+            self.handler
+                .start_measurement(kind)
+                .map_err(Error::Handler)?
         } else {
-            self.handler.identify_measurement(kind).map_err(Error::Handler)?
+            self.handler
+                .identify_measurement(kind)
+                .map_err(Error::Handler)?
         };
         if start {
             self.pending = Some(PendingTransfer {
@@ -427,10 +435,14 @@ where
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         let mut payload: Vec<u8, BINARY> = Vec::new();
         let info = match self.pending {
-            Some(pending) if !pending.aborted && matches!(pending.kind, MeasurementKind::HighVolumeBinary) => self
-                .handler
-                .read_binary_data(index, &mut payload)
-                .map_err(Error::Handler)?,
+            Some(pending)
+                if !pending.aborted
+                    && matches!(pending.kind, MeasurementKind::HighVolumeBinary) =>
+            {
+                self.handler
+                    .read_binary_data(index, &mut payload)
+                    .map_err(Error::Handler)?
+            }
             _ => BinaryDataInfo {
                 data_type: BinaryDataType::InvalidRequest,
             },
@@ -494,7 +506,10 @@ mod tests {
             self.address
         }
 
-        fn set_address(&mut self, new_address: Address) -> core::result::Result<Address, Self::Error> {
+        fn set_address(
+            &mut self,
+            new_address: Address,
+        ) -> core::result::Result<Address, Self::Error> {
             self.address = new_address;
             Ok(new_address)
         }
@@ -586,9 +601,19 @@ mod tests {
 
         let (_, response) = responder.handle_command::<64, 64>(b"0A1!").unwrap();
         assert_eq!(response.as_ascii(), Some("1\r\n"));
-        assert!(responder.handle_command::<64, 64>(b"0!").unwrap().1.is_none());
+        assert!(
+            responder
+                .handle_command::<64, 64>(b"0!")
+                .unwrap()
+                .1
+                .is_none()
+        );
         assert_eq!(
-            responder.handle_command::<64, 64>(b"1!").unwrap().1.as_ascii(),
+            responder
+                .handle_command::<64, 64>(b"1!")
+                .unwrap()
+                .1
+                .as_ascii(),
             Some("1\r\n")
         );
     }
