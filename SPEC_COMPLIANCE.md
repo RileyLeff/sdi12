@@ -104,7 +104,7 @@ Status legend:
 | 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
 | 5.2 | Binary packet: address, 16-bit little-endian size, data type, <=1000 byte payload, 16-bit little-endian CRC. | Core | Implemented | Binary packet vectors |  |
 | 5.2 | Empty invalid DB packet has address, zero size, zero data type, CRC. | Core | Implemented | Binary packet vectors |  |
-| 5.2.1 | Binary data types 0-10 supported. | Core | Partial | Decode all type enum variants exist | Encode/decode tests for all types planned. |
+| 5.2.1 | Binary data types 0-10 supported. | Core | Implemented | `writes_and_decodes_all_binary_value_types`; binary packet vectors | Core exposes raw packet APIs and typed `BinaryValue` helpers. |
 | 5.3 | High-volume commands are concurrent commands. | Core/recorder/sensor | Partial | `is_concurrent` | Scheduler incomplete. |
 | 5.4 | Version 1.4 recorders must support high-volume commands. | Recorder/compliance | Partial | Initial APIs | Full scheduler/fragmentation incomplete. |
 | 5.4 | Sensors not supporting high-volume should return `a000000`. | Sensor | Planned | None | Default profile needed. |

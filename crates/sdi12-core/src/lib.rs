@@ -863,6 +863,58 @@ pub enum BinaryValue {
     F64(f64),
 }
 
+impl BinaryValue {
+    pub const fn data_type(&self) -> BinaryDataType {
+        match self {
+            Self::I8(_) => BinaryDataType::I8,
+            Self::U8(_) => BinaryDataType::U8,
+            Self::I16(_) => BinaryDataType::I16,
+            Self::U16(_) => BinaryDataType::U16,
+            Self::I32(_) => BinaryDataType::I32,
+            Self::U32(_) => BinaryDataType::U32,
+            Self::I64(_) => BinaryDataType::I64,
+            Self::U64(_) => BinaryDataType::U64,
+            Self::F32(_) => BinaryDataType::F32,
+            Self::F64(_) => BinaryDataType::F64,
+        }
+    }
+
+    pub const fn encoded_len(&self) -> usize {
+        self.data_type().value_size()
+    }
+
+    pub fn write_payload<const N: usize>(&self, out: &mut Vec<u8, N>) -> Result<()> {
+        match self {
+            Self::I8(value) => out.push(*value as u8).map_err(|_| Error::TooLong),
+            Self::U8(value) => out.push(*value).map_err(|_| Error::TooLong),
+            Self::I16(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::U16(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::I32(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::U32(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::I64(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::U64(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::F32(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+            Self::F64(value) => out
+                .extend_from_slice(&value.to_le_bytes())
+                .map_err(|_| Error::TooLong),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BinaryPacket<'a> {
     pub address: Address,
@@ -1211,6 +1263,44 @@ pub fn write_binary_packet<const N: usize>(
         .map_err(|_| Error::TooLong)?;
     out.push(data_type.code()).map_err(|_| Error::TooLong)?;
     out.extend_from_slice(payload).map_err(|_| Error::TooLong)?;
+    let crc = crc16(out.as_slice()).to_le_bytes();
+    out.extend_from_slice(&crc).map_err(|_| Error::TooLong)?;
+    Ok(())
+}
+
+pub fn write_binary_values_packet<const N: usize>(
+    address: Address,
+    values: &[BinaryValue],
+    out: &mut Vec<u8, N>,
+) -> Result<()> {
+    if values.is_empty() {
+        return write_binary_packet(address, BinaryDataType::InvalidRequest, &[], out);
+    }
+
+    let data_type = values[0].data_type();
+    let value_size = data_type.value_size();
+    let payload_len = values
+        .len()
+        .checked_mul(value_size)
+        .ok_or(Error::PayloadTooLarge)?;
+    if payload_len > MAX_HIGH_VOLUME_BINARY_PAYLOAD {
+        return Err(Error::PayloadTooLarge);
+    }
+    for value in values {
+        if value.data_type() != data_type {
+            return Err(Error::InvalidValue);
+        }
+    }
+
+    out.push(address.as_byte()).map_err(|_| Error::TooLong)?;
+    out.extend_from_slice(&(payload_len as u16).to_le_bytes())
+        .map_err(|_| Error::TooLong)?;
+    out.push(data_type.code()).map_err(|_| Error::TooLong)?;
+
+    for value in values {
+        value.write_payload(out)?;
+    }
+
     let crc = crc16(out.as_slice()).to_le_bytes();
     out.extend_from_slice(&crc).map_err(|_| Error::TooLong)?;
     Ok(())
@@ -1750,6 +1840,78 @@ mod tests {
         let empty = parse_binary_packet(&[0x31, 0x00, 0x00, 0x00, 0x0e, 0xfc]).unwrap();
         assert_eq!(empty.data_type, BinaryDataType::InvalidRequest);
         assert!(empty.payload.is_empty());
+    }
+
+    #[test]
+    fn writes_and_decodes_all_binary_value_types() {
+        fn assert_round_trip(values: &[BinaryValue], data_type: BinaryDataType) {
+            let mut bytes: Vec<u8, 128> = Vec::new();
+            write_binary_values_packet(Address::zero(), values, &mut bytes).unwrap();
+            let packet = parse_binary_packet(bytes.as_slice()).unwrap();
+            assert_eq!(packet.address, Address::zero());
+            assert_eq!(packet.data_type, data_type);
+            assert_eq!(
+                usize::from(packet.packet_size),
+                values.len() * data_type.value_size()
+            );
+            let decoded = packet.decode_values::<4>().unwrap();
+            assert_eq!(decoded.as_slice(), values);
+        }
+
+        assert_round_trip(&[BinaryValue::I8(-2), BinaryValue::I8(3)], BinaryDataType::I8);
+        assert_round_trip(&[BinaryValue::U8(2), BinaryValue::U8(255)], BinaryDataType::U8);
+        assert_round_trip(
+            &[BinaryValue::I16(-300), BinaryValue::I16(300)],
+            BinaryDataType::I16,
+        );
+        assert_round_trip(
+            &[BinaryValue::U16(300), BinaryValue::U16(65_535)],
+            BinaryDataType::U16,
+        );
+        assert_round_trip(
+            &[BinaryValue::I32(-70_000), BinaryValue::I32(70_000)],
+            BinaryDataType::I32,
+        );
+        assert_round_trip(
+            &[BinaryValue::U32(70_000), BinaryValue::U32(u32::MAX)],
+            BinaryDataType::U32,
+        );
+        assert_round_trip(
+            &[BinaryValue::I64(-5_000_000_000), BinaryValue::I64(5_000_000_000)],
+            BinaryDataType::I64,
+        );
+        assert_round_trip(
+            &[BinaryValue::U64(5_000_000_000), BinaryValue::U64(u64::MAX)],
+            BinaryDataType::U64,
+        );
+        assert_round_trip(
+            &[BinaryValue::F32(-1.25), BinaryValue::F32(3.5)],
+            BinaryDataType::F32,
+        );
+        assert_round_trip(
+            &[BinaryValue::F64(-1.25), BinaryValue::F64(3.5)],
+            BinaryDataType::F64,
+        );
+    }
+
+    #[test]
+    fn writes_empty_and_rejects_mixed_binary_values() {
+        let mut bytes: Vec<u8, 16> = Vec::new();
+        write_binary_values_packet(Address::zero(), &[], &mut bytes).unwrap();
+        let packet = parse_binary_packet(bytes.as_slice()).unwrap();
+        assert_eq!(packet.packet_size, 0);
+        assert_eq!(packet.data_type, BinaryDataType::InvalidRequest);
+
+        let mut mixed: Vec<u8, 32> = Vec::new();
+        assert_eq!(
+            write_binary_values_packet(
+                Address::zero(),
+                &[BinaryValue::I16(1), BinaryValue::U16(1)],
+                &mut mixed,
+            ),
+            Err(Error::InvalidValue)
+        );
+        assert!(mixed.is_empty());
     }
 
     #[test]
