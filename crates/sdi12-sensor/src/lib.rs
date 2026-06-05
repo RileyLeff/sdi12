@@ -561,6 +561,10 @@ mod tests {
             kind: MeasurementKind,
         ) -> core::result::Result<MeasurementPlan, Self::Error> {
             Ok(match kind {
+                MeasurementKind::HighVolumeAscii => MeasurementPlan {
+                    seconds: 0,
+                    count: 2,
+                },
                 MeasurementKind::HighVolumeBinary => MeasurementPlan {
                     seconds: 5,
                     count: 4,
@@ -734,6 +738,23 @@ mod tests {
         let values = packet.decode_values::<4>().unwrap();
         assert_eq!(values[0], BinaryValue::I16(-1));
         assert_eq!(values[1], BinaryValue::I16(1));
+    }
+
+    #[test]
+    fn high_volume_ascii_returns_three_digit_status_and_crc_data() {
+        let mut responder = Responder::new(MockSensor::new());
+        let (_, response) = responder.handle_command::<64, 64>(b"0HA!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000002\r\n"));
+
+        let (_, response) = responder.handle_command::<96, 64>(b"0D0!").unwrap();
+        let parsed = sdi12_core::parse_data_response_limited::<4>(
+            response.as_ascii().unwrap().as_bytes(),
+            true,
+            sdi12_core::ValuesFieldLimit::Large,
+        )
+        .unwrap();
+        assert_eq!(parsed.values.len(), 2);
+        assert_eq!(parsed.values[0].as_str(), "+3.14");
     }
 
     #[test]

@@ -790,6 +790,48 @@ mod tests {
     }
 
     #[test]
+    fn collects_high_volume_ascii_with_crc_fragments() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000002\r\n");
+
+        let first = [AsciiValue::new("+1.23").unwrap()];
+        let second = [AsciiValue::new("+4.56").unwrap()];
+        let mut line: heapless::String<96> = heapless::String::new();
+        sdi12_core::write_data_response_limited(
+            address,
+            &first,
+            true,
+            ValuesFieldLimit::Large,
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+        line.clear();
+        sdi12_core::write_data_response_limited(
+            address,
+            &second,
+            true,
+            ValuesFieldLimit::Large,
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 96> = Vec::new();
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(address, MeasurementKind::HighVolumeAscii, &mut buf)
+            .unwrap();
+        assert_eq!(data.values.len(), 2);
+        assert_eq!(data.fragments, 2);
+        assert_eq!(data.values[1].as_str(), "+4.56");
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0HA!0D0!0D1!");
+    }
+
+    #[test]
     fn transparent_extended_text_reads_until_etx() {
         let mut bus = FakeBus::new();
         bus.push_bytes(

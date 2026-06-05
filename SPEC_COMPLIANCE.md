@@ -96,9 +96,9 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 5.1 | High-volume ASCII `aHA!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end high-volume ASCII tests planned. |
-| 5.1 | High-volume ASCII data uses `D0 ... D999`, no leading zeros. | Core/recorder/sensor | Partial | Parser supports `D999` | Fragmentation helper planned. |
-| 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc`; `ValuesFieldLimit::Large` | End-to-end high-volume ASCII fragmentation still planned. |
+| 5.1 | High-volume ASCII `aHA!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors; `high_volume_ascii_returns_three_digit_status_and_crc_data`; `collects_high_volume_ascii_with_crc_fragments` | Scheduler timing still partial. |
+| 5.1 | High-volume ASCII data uses `D0 ... D999`, no leading zeros. | Core/recorder/sensor | Partial | Parser supports `D999`; `collects_high_volume_ascii_with_crc_fragments` | Full 999-fragment stress test planned. |
+| 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc`; `ValuesFieldLimit::Large`; `collects_high_volume_ascii_with_crc_fragments`; `high_volume_ascii_returns_three_digit_status_and_crc_data` |  |
 | 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end tests partial. |
 | 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser, recorder binary test, `command_builders_encode_all_command_families` | Runtime frame switching remains partial. |
 | 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
