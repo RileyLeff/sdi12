@@ -54,6 +54,7 @@ Implemented crates:
 - `sdi12-sensor`: initial responder framework, address handling, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior.
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.
 - `sdi12-adapter-packed-uart`: opt-in adapter wrapper that packs 7E1 ASCII traffic into raw 8N1 bytes and passes binary traffic through.
+- `sdi12-adapter-serialport`: opt-in `std` host serial adapter for 1200-baud 7E1/8N1 frame switching, byte I/O, and serial break control.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and sensor APIs behind opt-in features.
 
 Current validation:
@@ -420,6 +421,9 @@ Use case:
 
 Capabilities:
 
+- Opt-in `sdi12-adapter-serialport` crate and facade feature.
+- 1200-baud 7E1 ASCII and 8N1 binary/packed frame configuration.
+- Byte reads with per-read timeout and serial break control for recorder breaks.
 - Host-side testing with USB SDI-12 adapters.
 - Raspberry Pi or Linux SBC recorder support when SDI-12 is accessed through a USB or UART-attached adapter that handles the electrical layer.
 

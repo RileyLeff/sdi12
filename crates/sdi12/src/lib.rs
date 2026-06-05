@@ -10,7 +10,8 @@
 //! Enable `recorder` to re-export logger/controller workflows, and `sensor` to
 //! re-export responder-device workflows. Optional ecosystem features such as
 //! `std`, `serde`, `defmt`, `async`, and adapter features such as `packed-uart`
-//! are forwarded to the lower-level crates without becoming defaults.
+//! and `serialport` are forwarded to the lower-level crates without becoming
+//! defaults.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -29,6 +30,9 @@ pub use sdi12_adapter_packed_uart as packed_uart;
 
 #[cfg(feature = "embedded-io")]
 pub use sdi12_adapter_embedded_io as embedded_io;
+
+#[cfg(feature = "serialport")]
+pub use sdi12_adapter_serialport as serialport;
 
 #[cfg(feature = "recorder")]
 pub use recorder::Recorder;

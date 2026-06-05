@@ -30,8 +30,8 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 4.1 | SDI-12 baud rate is 1200. | Bus/adapter | Partial | `sdi12-bus::BAUD_RATE` | Adapters must apply it. |
-| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core | Partial | `FrameMode::Ascii7E1`; `FrameMode::PackedAscii7E1Over8N1`; `SetFrameMode`; parity tests | Adapter enforcement still needed. |
+| 4.1 | SDI-12 baud rate is 1200. | Bus/adapter | Partial | `sdi12-bus::BAUD_RATE`; `configures_ascii_and_binary_frame_modes` | Hardware validation still adapter-specific. |
+| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core/adapter | Partial | `FrameMode::Ascii7E1`; `FrameMode::PackedAscii7E1Over8N1`; `SetFrameMode`; parity tests; `configures_ascii_and_binary_frame_modes` | Hardware validation still adapter-specific. |
 | 4.2 | Commands and normal responses use printable ASCII, with CR/LF response terminator. | Core | Implemented | Core parser tests, spec vectors | Exceptions tracked separately. |
 | 4.2 | CRC second/third characters may be non-printable. | Core | Implemented | CRC encode/decode tests | Current parser permits CRC bytes through `decode_crc_ascii`. |
 | 4.2 | High-volume binary packet payload may contain arbitrary bytes. | Core | Implemented | Binary packet spec vectors | Adapter frame switching still partial. |
@@ -101,7 +101,7 @@ Status legend:
 | 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc`; `ValuesFieldLimit::Large`; `collects_high_volume_ascii_with_crc_fragments`; `high_volume_ascii_returns_three_digit_status_and_crc_data` |  |
 | 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors; `collects_high_volume_binary_values`; `binary_high_volume_packet_round_trip` | Scheduler timing still partial. |
 | 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser, recorder binary tests, `command_builders_encode_all_command_families`, `collects_high_volume_binary_values` | Runtime frame switching remains partial. |
-| 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
+| 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1`; `configures_ascii_and_binary_frame_modes` | Hardware validation still adapter-specific. |
 | 5.2 | Binary packet: address, 16-bit little-endian size, data type, <=1000 byte payload, 16-bit little-endian CRC. | Core | Implemented | Binary packet vectors |  |
 | 5.2 | Empty invalid DB packet has address, zero size, zero data type, CRC. | Core | Implemented | Binary packet vectors |  |
 | 5.2.1 | Binary data types 0-10 supported. | Core | Implemented | `writes_and_decodes_all_binary_value_types`; binary packet vectors | Core exposes raw packet APIs and typed `BinaryValue` helpers. |
@@ -154,11 +154,11 @@ Status legend:
 
 | Plan | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Plan | Facade crate re-exports core crates and gates recorder/sensor APIs behind features. | Facade | Implemented | `sdi12` crate; workspace feature checks | Adapter re-exports will be added as adapter crates land. |
+| Plan | Facade crate re-exports core crates and gates recorder/sensor APIs behind features. | Facade | Implemented | `sdi12` crate; workspace feature checks | Adapter re-exports are opt-in facade features. |
 | Plan | Generic bitbang adapter. | Adapter | Planned | None | Should support recorder and possibly sensor when edge timing exists. |
 | Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `FrameMode::PackedAscii7E1Over8N1`; packed adapter tests | Hardware UART break/line-release validation still adapter/platform dependent. |
 | Plan | Embedded-io adapter. | Adapter | Partial | `sdi12-adapter-embedded-io`; `reads_and_writes_bytes_over_embedded_io` | Byte-stream only; recorder/sensor use still requires composition with break/line-control capabilities. |
-| Plan | Serialport adapter. | Adapter | Planned | None | Future desktop/Linux recorder and CLI foundation. |
+| Plan | Serialport adapter. | Adapter | Partial | `sdi12-adapter-serialport`; `configures_ascii_and_binary_frame_modes`; `reads_with_timeout_and_writes_bytes`; `break_control_maps_to_serial_break` | Host serial break/line-release semantics and electrical compliance require adapter hardware validation. |
 | Plan | Linux GPIO adapter. | Adapter | Planned | None | Recorder first, responder hardware/OS validation dependent. |
 | Plan | Raspberry Pi `rppal` adapter. | Adapter | Planned | None | Recorder first-class; responder timing caveats. |
 | Plan | Embassy RP PIO adapter. | Adapter | Planned | None | Strong recorder/sensor candidate for Pico/RP. |

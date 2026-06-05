@@ -18,6 +18,8 @@ physical bus. The downstream CLI and GUI are intentionally out of scope here.
   for transports that do not expose SDI-12 line control.
 - `sdi12-adapter-packed-uart`: adapter wrapper for carrying SDI-12 7E1 ASCII
   over raw 8N1 UART byte transports.
+- `sdi12-adapter-serialport`: `std` host serial adapter for Linux, desktop, and
+  SBC recorder use through serial/USB SDI-12 interfaces.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and
   sensor APIs behind opt-in features.
 
@@ -30,6 +32,7 @@ Defaults are intentionally empty. Common facade features:
 - `sensor`: re-export sensor/responder APIs.
 - `async`: forward async bus trait support.
 - `serde`, `defmt`: forward optional ecosystem integrations.
+- `embedded-io`, `packed-uart`, `serialport`: opt-in adapter re-exports.
 
 Chip-specific adapters will land as opt-in crates/features rather than default
 dependencies.

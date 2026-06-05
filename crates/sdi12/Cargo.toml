@@ -17,6 +17,7 @@ std = [
     "sdi12-sensor?/std",
     "sdi12-adapter-embedded-io?/std",
     "sdi12-adapter-packed-uart?/std",
+    "sdi12-adapter-serialport?/std",
 ]
 defmt = ["sdi12-core/defmt"]
 serde = ["sdi12-core/serde"]
@@ -25,6 +26,7 @@ recorder = ["dep:sdi12-recorder"]
 sensor = ["dep:sdi12-sensor"]
 embedded-io = ["dep:sdi12-adapter-embedded-io"]
 packed-uart = ["dep:sdi12-adapter-packed-uart"]
+serialport = ["std", "dep:sdi12-adapter-serialport"]
 
 [dependencies]
 sdi12-core.workspace = true
@@ -33,6 +35,7 @@ sdi12-recorder = { workspace = true, optional = true }
 sdi12-sensor = { workspace = true, optional = true }
 sdi12-adapter-embedded-io = { workspace = true, optional = true }
 sdi12-adapter-packed-uart = { workspace = true, optional = true }
+sdi12-adapter-serialport = { workspace = true, optional = true }
 
 [dev-dependencies]
 heapless.workspace = true
