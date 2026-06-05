@@ -46,9 +46,15 @@ owns the actual measurement buffer. To match SDI-12 behavior:
   measurement.
 - For fragmented data, never split one ASCII value across two `D` responses.
 
-High-volume ASCII and binary handlers should use the `index` in `DataRequest`
-or `read_binary_data` to return stable fragments or packets for the retained
-measurement.
+Handlers can either return one already-fragmented response from
+`read_ascii_data`, or opt into responder-managed ASCII fragmentation by
+implementing `read_all_ascii_data` and returning the retained full value set.
+The responder uses the core fragmentation helper to pick the requested `D`
+fragment without splitting a value.
+
+High-volume ASCII and binary handlers may still use the `index` in
+`DataRequest` or `read_binary_data` to return stable fragments or packets for
+large retained measurements.
 
 ## Metadata Fields
 

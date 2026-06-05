@@ -944,6 +944,45 @@ pub fn fragment_ascii_values<'a, const N: usize>(
     Ok(())
 }
 
+pub fn ascii_values_fragment(
+    values: &[AsciiValue],
+    limit: ValuesFieldLimit,
+    fragment_index: u16,
+) -> Result<&[AsciiValue]> {
+    if values.is_empty() {
+        return Ok(values);
+    }
+
+    let max_chars = limit.max_chars();
+    let mut start = 0usize;
+    let mut current_len = 0usize;
+    let mut current_fragment = 0u16;
+
+    for (index, value) in values.iter().enumerate() {
+        let value_len = value.as_str().len();
+        if value_len > max_chars {
+            return Err(Error::InvalidValue);
+        }
+
+        if current_len != 0 && current_len + value_len > max_chars {
+            if current_fragment == fragment_index {
+                return Ok(&values[start..index]);
+            }
+            current_fragment = current_fragment.saturating_add(1);
+            start = index;
+            current_len = 0;
+        }
+
+        current_len += value_len;
+    }
+
+    if current_fragment == fragment_index {
+        Ok(&values[start..])
+    } else {
+        Ok(&values[values.len()..])
+    }
+}
+
 pub fn metadata_response_data_len(fields: &[&str]) -> Result<usize> {
     if fields.len() < 2 {
         return Err(Error::InvalidValue);
@@ -2194,6 +2233,13 @@ mod tests {
         assert_eq!(fragments.len(), 2);
         assert_eq!(ascii_values_len(fragments[0]), 32);
         assert_eq!(ascii_values_len(fragments[1]), 8);
+
+        let first = ascii_values_fragment(&values, ValuesFieldLimit::Standard, 0).unwrap();
+        let second = ascii_values_fragment(&values, ValuesFieldLimit::Standard, 1).unwrap();
+        let empty = ascii_values_fragment(&values, ValuesFieldLimit::Standard, 2).unwrap();
+        assert_eq!(first, fragments[0]);
+        assert_eq!(second, fragments[1]);
+        assert!(empty.is_empty());
     }
 
     #[test]

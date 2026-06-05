@@ -130,6 +130,14 @@ pub trait SensorHandler {
         out: &mut Vec<AsciiValue, N>,
     ) -> core::result::Result<(), Self::Error>;
 
+    fn read_all_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        _out: &mut Vec<AsciiValue, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(false)
+    }
+
     fn read_binary_data<const N: usize>(
         &mut self,
         _index: u16,
@@ -645,17 +653,31 @@ where
         });
         let mut values: Vec<AsciiValue, 40> = Vec::new();
         if !pending.aborted {
-            self.handler
-                .read_ascii_data(
-                    DataRequest {
-                        kind: Some(pending.kind),
-                        index,
-                        crc: pending.crc,
-                        aborted: false,
-                    },
-                    &mut values,
-                )
-                .map_err(Error::Handler)?;
+            let request = DataRequest {
+                kind: Some(pending.kind),
+                index,
+                crc: pending.crc,
+                aborted: false,
+            };
+            let mut all_values: Vec<AsciiValue, 40> = Vec::new();
+            if self
+                .handler
+                .read_all_ascii_data(request, &mut all_values)
+                .map_err(Error::Handler)?
+            {
+                let fragment = sdi12_core::ascii_values_fragment(
+                    all_values.as_slice(),
+                    pending.kind.values_field_limit(),
+                    index,
+                )?;
+                values
+                    .extend_from_slice(fragment)
+                    .map_err(|_| Error::Protocol(ProtocolError::TooManyValues))?;
+            } else {
+                self.handler
+                    .read_ascii_data(request, &mut values)
+                    .map_err(Error::Handler)?;
+            }
         }
         let mut out = String::new();
         sdi12_core::write_data_response_limited(
@@ -1034,6 +1056,62 @@ mod tests {
         }
     }
 
+    struct WholeAsciiSensor;
+
+    impl SensorHandler for WholeAsciiSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "WHOLE1",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: 5,
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn read_all_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<bool, Self::Error> {
+            for value in ["+1000000", "+2000000", "+3000000", "+4000000", "+5000000"] {
+                out.push(AsciiValue::new(value).unwrap()).ok();
+            }
+            Ok(true)
+        }
+    }
+
     #[test]
     fn responds_to_basic_commands() {
         let mut responder = Responder::new(MockSensor::new());
@@ -1144,6 +1222,30 @@ mod tests {
         let sensor = responder.into_inner();
         assert_eq!(sensor.start_calls, 1);
         assert_eq!(sensor.started, Some(MeasurementKind::Verification));
+    }
+
+    #[test]
+    fn responder_fragments_retained_ascii_values_without_splitting_values() {
+        let mut responder = Responder::new(WholeAsciiSensor);
+        let (_, response) = responder.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00005\r\n"));
+
+        let (_, response) = responder.handle_command::<96, 64>(b"0D0!").unwrap();
+        let first =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), false)
+                .unwrap();
+        assert_eq!(first.values.len(), 4);
+        assert_eq!(first.raw_values_len, 32);
+
+        let (_, response) = responder.handle_command::<32, 64>(b"0D1!").unwrap();
+        let second =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), false)
+                .unwrap();
+        assert_eq!(second.values.len(), 1);
+        assert_eq!(second.values[0].as_str(), "+5000000");
+
+        let (_, response) = responder.handle_command::<8, 64>(b"0D2!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
     }
 
     #[test]
