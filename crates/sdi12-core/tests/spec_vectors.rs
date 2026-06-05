@@ -180,9 +180,8 @@ fn identification_vector_parses_into_fixed_fields() {
 
 #[test]
 fn measurement_status_width_vectors_parse() {
-    let m =
-        sdi12_core::parse_measurement_status_response(b"00053\r\n", MeasurementCountWidth::One)
-            .unwrap();
+    let m = sdi12_core::parse_measurement_status_response(b"00053\r\n", MeasurementCountWidth::One)
+        .unwrap();
     assert_eq!((m.seconds, m.count), (5, 3));
 
     let c =
@@ -234,7 +233,10 @@ fn high_volume_binary_packet_vectors_validate_and_decode() {
     assert_eq!(packet.address, Address::new(b'1').unwrap());
     assert_eq!(packet.data_type, BinaryDataType::I16);
     let decoded = packet.decode_values::<4>().unwrap();
-    assert_eq!(decoded.as_slice(), &[BinaryValue::I16(-1), BinaryValue::I16(1)]);
+    assert_eq!(
+        decoded.as_slice(),
+        &[BinaryValue::I16(-1), BinaryValue::I16(1)]
+    );
 
     let packet = sdi12_core::parse_binary_packet(&[
         0x31, 0x08, 0x00, 0x09, 0xc3, 0xf5, 0x48, 0x40, 0x00, 0x00, 0x80, 0x3f, 0x3b, 0x6e,
@@ -242,7 +244,8 @@ fn high_volume_binary_packet_vectors_validate_and_decode() {
     .unwrap();
     assert_eq!(packet.data_type, BinaryDataType::F32);
     let decoded = packet.decode_values::<4>().unwrap();
-    assert!(matches!(decoded[0], BinaryValue::F32(value) if (value - 3.14).abs() < 0.0001));
+    let expected = f32::from_bits(0x4048_f5c3);
+    assert!(matches!(decoded[0], BinaryValue::F32(value) if (value - expected).abs() < 0.0001));
     assert!(matches!(decoded[1], BinaryValue::F32(value) if (value - 1.0).abs() < 0.0001));
 
     let empty = sdi12_core::parse_binary_packet(&[0x31, 0x00, 0x00, 0x00, 0x0e, 0xfc]).unwrap();

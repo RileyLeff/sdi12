@@ -308,19 +308,16 @@ where
             return Ok(());
         }
 
-        match command {
-            Command::SendData { binary, .. } => {
-                let wants_binary = matches!(pending.kind, MeasurementKind::HighVolumeBinary);
-                if binary == wants_binary
-                    && self
-                        .handler
-                        .measurement_ready(pending.kind)
-                        .map_err(Error::Handler)?
-                {
-                    return Ok(());
-                }
+        if let Command::SendData { binary, .. } = command {
+            let wants_binary = matches!(pending.kind, MeasurementKind::HighVolumeBinary);
+            if binary == wants_binary
+                && self
+                    .handler
+                    .measurement_ready(pending.kind)
+                    .map_err(Error::Handler)?
+            {
+                return Ok(());
             }
-            _ => {}
         }
 
         self.pending = Some(PendingTransfer {

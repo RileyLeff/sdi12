@@ -1027,13 +1027,9 @@ pub fn write_metadata_response<const N: usize>(
         return Err(Error::InvalidValue);
     }
     push_byte(out, address.as_byte())?;
-    for (index, field) in fields.iter().enumerate() {
+    for field in fields {
         ensure_metadata_field(field.as_bytes())?;
-        if index == 0 {
-            push_byte(out, b',')?;
-        } else {
-            push_byte(out, b',')?;
-        }
+        push_byte(out, b',')?;
         push_str(out, field)?;
     }
     push_byte(out, b';')?;
@@ -1467,7 +1463,8 @@ mod tests {
         .unwrap();
         assert_eq!(packet.data_type, BinaryDataType::F32);
         let values = packet.decode_values::<4>().unwrap();
-        assert!(matches!(values[0], BinaryValue::F32(v) if (v - 3.14).abs() < 0.0001));
+        let expected = f32::from_bits(0x4048_f5c3);
+        assert!(matches!(values[0], BinaryValue::F32(v) if (v - expected).abs() < 0.0001));
         assert!(matches!(values[1], BinaryValue::F32(v) if (v - 1.0).abs() < 0.0001));
 
         let empty = parse_binary_packet(&[0x31, 0x00, 0x00, 0x00, 0x0e, 0xfc]).unwrap();
