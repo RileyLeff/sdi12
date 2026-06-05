@@ -63,30 +63,76 @@ pub enum FrameMode {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum BusEvent {
-    Break,
+    Break(Duration),
     Byte(u8),
-    Idle,
+    Idle(Duration),
+    ParityError,
+    FramingError,
+    BusContention,
+    Timeout,
 }
 
 pub trait ErrorType {
     type Error;
 }
 
-pub trait BlockingBus: ErrorType {
-    fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+pub trait DriveLine: ErrorType {
     fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error>;
-    fn release_line(&mut self) -> Result<(), Self::Error>;
-    fn delay(&mut self, duration: Duration) -> Result<(), Self::Error>;
-    fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error>;
-    fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
-    fn flush(&mut self) -> Result<(), Self::Error>;
+}
 
+pub trait ReleaseLine: ErrorType {
+    fn release_line(&mut self) -> Result<(), Self::Error>;
+}
+
+pub trait SendBreak: DriveLine + ReleaseLine + Delay {
     fn send_break(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Spacing)?;
         self.delay(RECORDER_FLOWCHART_BREAK)?;
         self.release_line()
     }
+}
 
+impl<T> SendBreak for T where T: DriveLine + ReleaseLine + Delay {}
+
+pub trait DetectBreak: ErrorType {
+    fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
+}
+
+pub trait DetectIdle: ErrorType {
+    fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
+}
+
+pub trait SetFrameMode: ErrorType {
+    fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+}
+
+pub trait ReadByte: ErrorType {
+    fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
+}
+
+pub trait WriteByte: ErrorType {
+    fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error>;
+}
+
+pub trait Flush: ErrorType {
+    fn flush(&mut self) -> Result<(), Self::Error>;
+}
+
+pub trait Delay: ErrorType {
+    fn delay(&mut self, duration: Duration) -> Result<(), Self::Error>;
+}
+
+pub trait MonotonicClock: ErrorType {
+    fn now(&mut self) -> Result<Duration, Self::Error>;
+}
+
+pub trait WaitForEvent: ErrorType {
+    fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error>;
+}
+
+pub trait BlockingBus:
+    SetFrameMode + DriveLine + ReleaseLine + SendBreak + Delay + WriteByte + ReadByte + Flush
+{
     fn mark_before_command(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking)?;
         self.delay(MARK_BEFORE_COMMAND)
@@ -106,9 +152,14 @@ pub trait BlockingBus: ErrorType {
     }
 }
 
-pub trait BlockingResponderBus: BlockingBus {
-    fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error>;
+impl<T> BlockingBus for T where
+    T: SetFrameMode + DriveLine + ReleaseLine + SendBreak + Delay + WriteByte + ReadByte + Flush
+{
 }
+
+pub trait BlockingResponderBus: BlockingBus + WaitForEvent + DetectBreak + DetectIdle {}
+
+impl<T> BlockingResponderBus for T where T: BlockingBus + WaitForEvent + DetectBreak + DetectIdle {}
 
 pub trait PollingBus: ErrorType {
     fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
@@ -242,28 +293,36 @@ pub mod fake {
         type Error = ::core::convert::Infallible;
     }
 
-    impl BlockingBus for FakeBus {
+    impl SetFrameMode for FakeBus {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
             self.frame_mode = Some(mode);
             self.writes.push(WriteOp::SetFrameMode(mode));
             Ok(())
         }
+    }
 
+    impl DriveLine for FakeBus {
         fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
             self.writes.push(WriteOp::Drive(state));
             Ok(())
         }
+    }
 
+    impl ReleaseLine for FakeBus {
         fn release_line(&mut self) -> Result<(), Self::Error> {
             self.writes.push(WriteOp::Release);
             Ok(())
         }
+    }
 
+    impl Delay for FakeBus {
         fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
             self.writes.push(WriteOp::Delay(duration));
             Ok(())
         }
+    }
 
+    impl WriteByte for FakeBus {
         fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
             self.writes.push(WriteOp::Byte(
                 self.frame_mode.unwrap_or(FrameMode::Ascii7E1),
@@ -271,7 +330,9 @@ pub mod fake {
             ));
             Ok(())
         }
+    }
 
+    impl ReadByte for FakeBus {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
             self.writes.push(WriteOp::Read(timeout));
             match self.reads.pop_front() {
@@ -279,16 +340,42 @@ pub mod fake {
                 Some(ReadOp::Timeout) | None => Ok(None),
             }
         }
+    }
 
+    impl Flush for FakeBus {
         fn flush(&mut self) -> Result<(), Self::Error> {
             self.writes.push(WriteOp::Flush);
             Ok(())
         }
     }
 
-    impl BlockingResponderBus for FakeBus {
+    impl MonotonicClock for FakeBus {
+        fn now(&mut self) -> Result<Duration, Self::Error> {
+            Ok(Duration::from_micros(0))
+        }
+    }
+
+    impl WaitForEvent for FakeBus {
         fn wait_for_event(&mut self, _timeout: Duration) -> Result<BusEvent, Self::Error> {
-            Ok(self.events.pop_front().unwrap_or(BusEvent::Idle))
+            Ok(self.events.pop_front().unwrap_or(BusEvent::Timeout))
+        }
+    }
+
+    impl DetectBreak for FakeBus {
+        fn wait_for_break(&mut self, _timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            Ok(match self.events.pop_front() {
+                Some(BusEvent::Break(duration)) => Some(duration),
+                _ => None,
+            })
+        }
+    }
+
+    impl DetectIdle for FakeBus {
+        fn wait_for_idle(&mut self, _timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            Ok(match self.events.pop_front() {
+                Some(BusEvent::Idle(duration)) => Some(duration),
+                _ => None,
+            })
         }
     }
 }
@@ -318,5 +405,26 @@ mod tests {
         bus.write_all(FrameMode::Binary8N1, &[1, 2]).unwrap();
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
         assert_eq!(bus.written_bytes(), vec![1, 2]);
+    }
+
+    #[test]
+    fn fake_bus_reports_timed_break_and_idle_events() {
+        let mut bus = FakeBus::new();
+        bus.push_event(BusEvent::Break(BREAK_MIN));
+        assert_eq!(
+            bus.wait_for_break(SENSOR_WAKE_MAX).unwrap(),
+            Some(BREAK_MIN)
+        );
+
+        bus.push_event(BusEvent::Idle(LOW_POWER_IDLE));
+        assert_eq!(
+            bus.wait_for_idle(SENSOR_WAKE_MAX).unwrap(),
+            Some(LOW_POWER_IDLE)
+        );
+
+        assert_eq!(
+            bus.wait_for_event(SENSOR_WAKE_MAX).unwrap(),
+            BusEvent::Timeout
+        );
     }
 }

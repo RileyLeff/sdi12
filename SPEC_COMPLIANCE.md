@@ -16,7 +16,7 @@ Status legend:
 | --- | --- | --- | --- | --- | --- |
 | 3.0 | SDI-12 bus has serial data, ground, and 12 V conductors. | Adapter/docs | Planned | None | Needs adapter docs and wiring examples. |
 | 3.0 | Bus supports at least 10 sensors with 200 ft cable each. | Adapter/docs | Hardware validation | None | Software can document limits; electrical validation is hardware dependent. |
-| 3.1 | Data line is bidirectional and tri-state. | Bus/adapter | Partial | `sdi12-bus::drive_line`, `release_line` | Capability typing needs to be split and enforced. |
+| 3.1 | Data line is bidirectional and tri-state. | Bus/adapter | Partial | `DriveLine`; `ReleaseLine`; `SendBreak`; fake bus tests | Adapter implementations still needed. |
 | 3.1 | Data line uses negative logic: marking is logical 1 and low voltage, spacing is logical 0 and high voltage. | Bus/adapter/docs | Partial | `LineState::{Marking, Spacing}` | Adapters must document inversion/electrical interface. |
 | 3.1.1 | Data line slew rate must not exceed 1.5 V/us. | Adapter/hardware | Hardware validation | None | Electrical circuit concern; adapter docs should call it out. |
 | 3.1.2 | Transmitter-on DC source resistance is >1000 and <2000 ohms. | Adapter/hardware | Hardware validation | None | Electrical circuit concern. |
@@ -31,7 +31,7 @@ Status legend:
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
 | 4.1 | SDI-12 baud rate is 1200. | Bus/adapter | Partial | `sdi12-bus::BAUD_RATE` | Adapters must apply it. |
-| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core | Partial | `FrameMode::Ascii7E1`; parity tests | Need adapter enforcement and error reporting. |
+| 4.1 | Normal byte frame is 1 start, 7 data, even parity, 1 stop. | Bus/core | Partial | `FrameMode::Ascii7E1`; `SetFrameMode`; parity tests | Adapter enforcement still needed. |
 | 4.2 | Commands and normal responses use printable ASCII, with CR/LF response terminator. | Core | Implemented | Core parser tests, spec vectors | Exceptions tracked separately. |
 | 4.2 | CRC second/third characters may be non-printable. | Core | Implemented | CRC encode/decode tests | Current parser permits CRC bytes through `decode_crc_ascii`. |
 | 4.2 | High-volume binary packet payload may contain arbitrary bytes. | Core | Implemented | Binary packet spec vectors | Adapter frame switching still partial. |
@@ -131,22 +131,22 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants | Fake-time model planned. |
+| 7.0 | Timing tolerance is +/-0.40 ms except inter-character max 1.66 ms. | Bus/tests | Partial | Constants; `MonotonicClock` trait | Fake-time model planned. |
 | 7.0 | Recorder break is spacing for at least 12 ms. | Bus/recorder | Partial | `send_break` fake bus test | Adapter enforcement planned. |
-| 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Planned | Constants only | Break event duration support needed. |
+| 7.0 | Sensor ignores spacing <6.5 ms and recognizes >12 ms as break. | Sensor/adapter | Partial | Constants; `BusEvent::Break(Duration)`; `DetectBreak` | Sensor state-machine enforcement planned. |
 | 7.0 | After break, sensor detects 8.33 ms marking before address. | Sensor/bus | Planned | Constants only | State-machine test planned. |
 | 7.0 | Sensor wakes and detects command start within 100 ms after break. | Sensor/adapter | Planned | Constants only | Fake-time/hardware validation. |
 | 7.0 | Recorder releases data line within 7.5 ms after command. | Recorder/adapter | Partial | `release_line` call | Timing proof planned. |
 | 7.0 | Sensor marks 8.33 ms before response; first response byte starts within 15 ms after command stop bit. | Sensor/adapter | Planned | Constants only | State-machine test planned. |
 | 7.0 | Sensor releases data line within 7.5 ms after response. | Sensor/adapter | Planned | Trait exists | Timing proof planned. |
 | 7.0 | Max marking between characters is 1.66 ms. | Bus/recorder/sensor | Partial | Constants/read loop | Fake-time write/read enforcement planned. |
-| 7.0 | Sensors return to low-power standby after invalid address or 100 ms marking. | Sensor | Planned | None | State-machine planned. |
+| 7.0 | Sensors return to low-power standby after invalid address or 100 ms marking. | Sensor/bus | Partial | `BusEvent::Idle(Duration)`; `DetectIdle` | Sensor state-machine planned. |
 | 7.0 | New sensor address or >87 ms marking requires break. | Recorder | Planned | Constants only | Retry/scheduler planned. |
 | 7.1 | D0 after service request within 87 ms does not require break; after >87 ms requires break. | Recorder | Planned | None | Fake-time tests planned. |
 | 7.2 | Recorder must support retries. | Recorder | Partial | Basic retry test | Exact nested retry flow incomplete. |
 | 7.2 | Retry wait is at least 16.67 ms and no more than 87 ms after command. | Recorder | Partial | Constants/basic delay | Exact fake-time tests planned. |
 | 7.2 | At least one retry must be >100 ms after break falling edge. | Recorder | Planned | None | Appendix B flow implementation planned. |
-| 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus | Partial | No-response and invalid parse paths | Bus error taxonomy planned. |
+| 7.2 | Retry on no response, 8.33 ms marking after response start, invalid response, parity, framing, CRC, contention. | Recorder/bus | Partial | No-response and invalid parse paths; `BusEvent::{ParityError, FramingError, BusContention, Timeout}` | Recorder retry integration for bus events planned. |
 | Appendix B | Recorder flow chart nested inner/outer retries. | Recorder | Partial | Basic retry loop | Needs exact state machine. |
 | Appendix B | Sensor flow chart standby, command parsing, processing, service request, abort paths. | Sensor | Partial | Initial responder | Needs event-driven state machine. |
 
