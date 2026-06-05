@@ -45,6 +45,7 @@ pub enum Error<E> {
     NoResponse,
     UnexpectedAddress { expected: Address, actual: Address },
     IncompleteData { expected: u16, actual: u16 },
+    MeasurementAborted,
     TooManyValues,
 }
 
@@ -425,7 +426,7 @@ where
             )?;
             fragments += 1;
             if fragment.values.is_empty() && status.count != 0 {
-                break;
+                return Err(Error::MeasurementAborted);
             }
             for value in fragment.values {
                 values.push(value).map_err(|_| Error::TooManyValues)?;
@@ -942,6 +943,29 @@ mod tests {
         assert_eq!(data.values.len(), 9);
         assert_eq!(data.fragments, 2);
         assert_eq!(data.values[8].as_str(), "+9.99");
+    }
+
+    #[test]
+    fn empty_data_response_after_nonzero_count_reports_measurement_aborted() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .collect_ascii::<4, 4, 32>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap_err();
+
+        assert_eq!(error, Error::MeasurementAborted);
     }
 
     #[test]
