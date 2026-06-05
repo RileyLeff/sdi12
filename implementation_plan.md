@@ -1,0 +1,556 @@
+# SDI-12 Rust Implementation Plan
+
+## Goal
+
+Build a complete, tested, idiomatic Rust implementation of SDI-12 version 1.4 that supports both sides of the protocol:
+
+- A recorder/logger/controller that talks to SDI-12 sensors.
+- A sensor/responder framework for building SDI-12 devices.
+
+The implementation should be hardware agnostic at the core, `no_std` friendly by default, and able to interoperate with modern embedded Rust ecosystems, especially Embassy, without making Embassy mandatory.
+
+CLI and GUI products are future downstream applications and are intentionally out of scope for this plan except where they influence crate boundaries.
+
+## Design Principles
+
+- Keep protocol logic separate from physical bus implementation.
+- Keep `sdi12-core` allocation-free and `no_std` by default.
+- Make async support opt-in, not required.
+- Support blocking, polling/nonblocking, and async execution models over the same protocol state machines.
+- Avoid chip-specific dependencies in core crates.
+- Ship reference adapters so users do not have to reinvent common transports such as RP PIO or packed UART.
+- Use the type system to distinguish recorder-capable, responder-capable, break-detecting, frame-switching, and line-release-capable transports.
+- Treat the SDI-12 PDF examples as golden protocol vectors.
+
+## Current State
+
+Implemented crates:
+
+- `sdi12-core`: command/response parsing, CRC, ASCII values, metadata, high-volume binary packet parsing, and parity helpers.
+- `sdi12-bus`: hardware-agnostic bus traits, timing constants, fake bus.
+- `sdi12-recorder`: initial recorder workflows, retries, measurement collection, continuous reads, metadata, high-volume binary reads.
+- `sdi12-sensor`: initial responder framework, address handling, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior.
+
+Current validation:
+
+- Unit tests across all crates.
+- Dedicated spec-vector integration tests.
+- `cargo test --workspace --all-features`
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+- `cargo check --workspace --no-default-features`
+
+Known limitation:
+
+- The implementation is currently a solid skeleton, not full spec parity. The biggest remaining gap is exact bus timing/state-machine behavior and real hardware adapters.
+
+## Proposed Workspace Shape
+
+Core crates:
+
+```text
+crates/
+  sdi12-core/
+  sdi12-bus/
+  sdi12-recorder/
+  sdi12-sensor/
+  sdi12/
+```
+
+Adapter crates:
+
+```text
+crates/
+  sdi12-adapter-bitbang/
+  sdi12-adapter-packed-uart/
+  sdi12-adapter-embedded-io/
+  sdi12-adapter-serialport/
+  sdi12-adapter-embassy-rp/
+  sdi12-adapter-embassy-stm32/
+  sdi12-adapter-esp/
+```
+
+Examples:
+
+```text
+examples/
+  linux-serial-recorder/
+  bitbang-recorder/
+  bitbang-sensor/
+  embassy-rp-pio-recorder/
+  embassy-rp-pio-sensor/
+  embassy-stm32-uart-recorder/
+  esp-rmt-recorder/
+```
+
+Tests:
+
+```text
+tests/
+  spec-compliance/
+  fake-time/
+  fuzz/
+  hardware-smoke/
+```
+
+The `sdi12` facade crate should re-export core crates and opt-in adapters behind features. Users who want smaller dependency surfaces can depend on the lower-level crates directly.
+
+## Feature Strategy
+
+Core feature flags:
+
+- `std`: host-side conveniences and standard error integration.
+- `alloc`: owned strings/vectors where useful.
+- `serde`: optional serialization for metadata, CLI, GUI, and config.
+- `defmt`: embedded logging/format support.
+- `async`: async bus traits and recorder/sensor async APIs.
+
+Facade feature flags:
+
+- `recorder`
+- `sensor`
+- `bitbang`
+- `packed-uart`
+- `embedded-io`
+- `serialport`
+- `embassy-rp-pio`
+- `embassy-stm32-uart`
+- `esp-uart`
+- `esp-rmt`
+
+Rule of thumb:
+
+- Generic adapters can live near the main workspace.
+- Chip-specific adapters should be opt-in crates and re-exported by the facade crate.
+- Avoid enabling chip HALs through default features.
+
+## Phase 1: Spec Compliance Matrix
+
+Create a living compliance matrix, probably `SPEC_COMPLIANCE.md`, with one row per requirement.
+
+Track:
+
+- Section number.
+- Requirement summary.
+- Applies to recorder, sensor, bus, or adapter.
+- Current implementation status.
+- Test coverage.
+- Notes and edge cases.
+
+Important coverage groups:
+
+- Electrical and line-state requirements.
+- Normal command set.
+- CRC commands.
+- Continuous measurements.
+- Concurrent measurements.
+- High-volume ASCII.
+- High-volume binary.
+- Metadata commands.
+- Extended commands.
+- Multi-line extended text.
+- Transparent mode.
+- Timing.
+- Retries.
+- Sensor flow control.
+- Recorder flow control.
+
+Acceptance criteria:
+
+- Every normative behavior in the spec appears in the matrix.
+- Every implemented row references at least one test or documented hardware limitation.
+
+## Phase 2: Core Protocol Parity
+
+Strengthen `sdi12-core` until it is the exact source of truth for protocol grammar and wire data.
+
+Tasks:
+
+- Split command parsing into strict basic command parsing and explicit extended command parsing.
+- Ensure malformed basic commands do not silently become extended commands.
+- Add command builders for every basic, high-volume, metadata, and extended command family.
+- Enforce all response length limits:
+  - 35 characters for ordinary `M` data values.
+  - 75 characters for concurrent, continuous, and high-volume ASCII data values.
+  - 75 characters for metadata responses through semicolon.
+  - 75 characters per extended multi-line text line.
+  - 1000 bytes max high-volume binary payload.
+- Add fragmentation helpers for `D0..D9` and `D0..D999`.
+- Add complete high-volume binary typed encoding and decoding for all data types.
+- Add explicit invalid/no-data response helpers.
+- Add multi-line extended response types with `STX`, `ETX`, line limits, and CRC exclusion.
+- Add metadata polling helpers for continuous measurements.
+- Improve error taxonomy:
+  - Invalid command.
+  - Unsupported command.
+  - Invalid address.
+  - Invalid CRC.
+  - CRC mismatch.
+  - Parity error.
+  - Framing error.
+  - Bus contention.
+  - Timeout.
+  - Length violation.
+
+Acceptance criteria:
+
+- Every command and response table in the spec has golden tests.
+- Core remains `no_std` without default features.
+- Core has no dependency on `sdi12-bus`, adapters, Embassy, or `std`.
+
+## Phase 3: Bus Traits And Timing Model
+
+Turn `sdi12-bus` from a useful trait sketch into a precise physical/protocol boundary.
+
+Tasks:
+
+- Introduce transport capability traits:
+  - `DriveLine`
+  - `ReleaseLine`
+  - `SendBreak`
+  - `DetectBreak`
+  - `DetectIdle`
+  - `SetFrameMode`
+  - `ReadByte`
+  - `WriteByte`
+  - `Flush`
+  - `Delay`
+  - `MonotonicClock`
+- Represent events explicitly:
+  - Byte received.
+  - Break detected with duration.
+  - Idle detected with duration.
+  - Parity error.
+  - Framing error.
+  - Bus contention.
+  - Timeout.
+- Represent frame modes explicitly:
+  - `Ascii7E1`
+  - `PackedAscii7E1Over8N1`
+  - `Binary8N1`
+- Provide blocking, polling, and async bus APIs.
+- Decide async public trait style:
+  - Native `async fn` in trait is fine for static Embassy-style dispatch.
+  - If public `Send` bounds matter, use explicit returned futures or a trait-variant pattern.
+- Add fake-time bus for deterministic timing tests.
+- Add tests for all SDI-12 timing constants and transition rules.
+
+Acceptance criteria:
+
+- Recorder APIs cannot compile against transports missing required recorder capabilities.
+- Sensor APIs cannot compile against transports missing break/idle detection.
+- Timing-sensitive behavior is testable without real sleeping.
+
+## Phase 4: Recorder State Machine
+
+Implement recorder/logger flow control to spec.
+
+Tasks:
+
+- Implement exact break rules:
+  - Break before new sensor address.
+  - Break after more than 87 ms marking.
+  - No break required for `D0` within 87 ms after service request.
+- Implement exact retry flow:
+  - Wait at least 16.67 ms after command stop bit before retry.
+  - Retry no later than 87 ms after command.
+  - At least one retry after the sensor has had the full 100 ms wake window.
+  - Outer retry sequence repeats break plus retries.
+  - Retry on no response, 8.33 ms marking after response start, invalid response, parity error, framing error, CRC error, bus contention.
+- Implement `M`, `MC`, and `V` lockout:
+  - Do not communicate with other sensors while waiting.
+  - Wait for service request or full `ttt`.
+  - Support abort by break.
+- Implement concurrent scheduler:
+  - Allow `C`, `CC`, `HA`, and `HB` measurements to overlap.
+  - Poll ready sensors after `ttt`.
+  - Do not expect service request for concurrent/high-volume commands.
+- Implement full `D` collection:
+  - `D0..D9` for normal/concurrent.
+  - `D0..D999` for high-volume ASCII.
+  - Stop after expected count.
+  - Detect incomplete data.
+  - Validate CRC per fragment when expected.
+- Implement high-volume binary:
+  - `DB0..DB999`.
+  - Runtime frame switch to binary mode.
+  - Binary CRC validation.
+  - Empty packet handling.
+- Implement transparent mode:
+  - Accept arbitrary command string.
+  - Wake sensor.
+  - Send command.
+  - Return response, including optional multi-line extended responses.
+
+Acceptance criteria:
+
+- Recorder flow-chart tests pass using fake-time.
+- Recorder can run a full scripted session against a fake multi-sensor bus.
+- Recorder APIs expose enough state for users to build schedulers without forcing one scheduler design.
+
+## Phase 5: Sensor/Responder State Machine
+
+Implement full sensor-side protocol behavior.
+
+Tasks:
+
+- Model low-power standby as a protocol state.
+- Wake only after valid break detection.
+- Require 8.33 ms marking after break before address recognition.
+- Return to standby after invalid address.
+- Return to standby after 100 ms marking.
+- Parse commands with inter-character timeout handling.
+- Before response, drive marking for 8.33 ms, then transmit response, then release line.
+- Implement address query behavior.
+- Implement software address change:
+  - Return new or original address.
+  - Optional one-second non-response window for nonvolatile write.
+- Implement measurement buffer semantics:
+  - Retain data until new `M`, `C`, `V`, or other data-returning command.
+  - Repeated `D` returns same buffered data.
+  - Break during `M` or `V` aborts measurement and yields no-data response.
+- Implement service requests:
+  - Required for `M`, `MC`, or `V` when `ttt >= 1`.
+  - Must not be sent when `ttt == 0`.
+  - Must complete before `ttt` elapses.
+- Implement concurrent abort semantics:
+  - Commands to same address while processing concurrent measurement abort unless valid data retrieval after processing is done.
+- Implement required unsupported responses:
+  - Additional `M1..M9` and `C1..C9` should return zero-count if unsupported.
+  - Version 1.4 sensor without high-volume support should return zero-count high-volume responses.
+- Implement metadata command behavior for sensors claiming 1.4.
+- Implement extended commands and multi-line text responses.
+
+Acceptance criteria:
+
+- Sensor flow-chart tests pass using fake-time.
+- Sensor can be exercised through a fake recorder with scripted break, idle, and byte events.
+- A minimal mock sensor can claim SDI-12 1.4 and satisfy all mandatory command behavior.
+
+## Phase 6: Adapters
+
+Ship useful adapters as opt-in crates and facade features.
+
+### Generic bitbang adapter
+
+Dependencies:
+
+- `embedded-hal` digital input/output traits.
+- A monotonic timer/delay abstraction.
+
+Capabilities:
+
+- Recorder and sensor support if input edge timing is available.
+- Direct control over marking, spacing, and release.
+- Good reference implementation for correctness.
+
+Risks:
+
+- Interrupt latency and timer precision.
+- CPU cost.
+- Bidirectional single-pin electrical interface details vary by MCU.
+
+### Packed UART adapter
+
+Use case:
+
+- Hardware UART configured as 8N1, with SDI-12 even parity packed into bit 7 for normal ASCII traffic.
+
+Capabilities:
+
+- Good for recorder workflows on UARTs without ergonomic 7E1 support.
+- Can switch to raw 8N1 for high-volume binary.
+
+Risks:
+
+- Break generation and line release often need GPIO help.
+- Sensor mode still needs break/idle detection.
+
+### Embedded-io adapter
+
+Use case:
+
+- Byte-stream recorder experiments and desktop-ish transports.
+
+Capabilities:
+
+- Read/write bytes.
+
+Limitations:
+
+- Not sufficient for spec-complete sensor mode unless wrapped with line/break controls.
+- May not expose parity, framing, break, or line release.
+
+### Serialport adapter
+
+Use case:
+
+- Desktop recorder and future CLI.
+
+Capabilities:
+
+- Host-side testing with USB SDI-12 adapters.
+
+Risks:
+
+- Real adapter behavior varies widely.
+
+### Embassy RP PIO adapter
+
+Use case:
+
+- Raspberry Pi Pico / RP2040 / RP235x.
+
+Capabilities:
+
+- Precise 1200 baud timing.
+- Break generation/detection.
+- Half-duplex line control.
+- Strong candidate for both recorder and sensor examples.
+
+Risks:
+
+- PIO program design and pin electrical interface need careful review.
+
+### Embassy STM32 adapter
+
+Use case:
+
+- STM32 HAL UART or GPIO/timer implementations.
+
+Capabilities:
+
+- UART-based recorder.
+- Possibly sensor with EXTI/timer support.
+
+Risks:
+
+- Half-duplex UART and parity configuration differ by family.
+
+### ESP adapter
+
+Use case:
+
+- ESP32-family devices via `esp-hal`.
+
+Capabilities:
+
+- UART-based recorder.
+- RMT or GPIO/timer approach for precise waveform/break handling.
+
+Risks:
+
+- ESP family differences.
+- Async/blocking mode differences.
+
+Acceptance criteria:
+
+- Each adapter declares capabilities in types.
+- Each adapter has at least one example.
+- Generic adapters have host/fake tests where possible.
+- Chip-specific adapters compile for their target examples in CI or documented local commands.
+
+## Phase 7: Testing Strategy
+
+Test layers:
+
+- Core golden vectors.
+- Parser property tests.
+- CRC property tests.
+- Fragmentation tests.
+- Binary packet encode/decode tests.
+- Fake bus recorder flow tests.
+- Fake bus sensor flow tests.
+- Fake time timing tests.
+- Fuzz tests for command and response parsers.
+- Compile tests for no-default-feature and all-feature builds.
+- Cross-compilation smoke tests for representative embedded targets.
+- Hardware-in-loop tests when devices are available.
+
+Suggested dev dependencies:
+
+- `proptest` for value/packet properties.
+- `arbitrary` or `libfuzzer-sys` for parser fuzzing.
+- `trybuild` for feature/capability compile-fail tests.
+
+Acceptance criteria:
+
+- Spec vectors cover every example in the standard.
+- Fuzzing finds no panics.
+- No-default-feature build remains `no_std`.
+- All optional feature combinations that matter are tested or documented.
+
+## Phase 8: Documentation And Examples
+
+Documentation targets:
+
+- Explain SDI-12 physical layer assumptions.
+- Explain why SDI-12 is UART-adjacent but not plain serial.
+- Explain recorder vs sensor capabilities.
+- Explain blocking, polling, and async modes.
+- Explain adapter selection.
+- Explain feature flags.
+- Provide compliance matrix.
+
+Examples:
+
+- Minimal recorder using fake bus.
+- Minimal sensor using responder framework.
+- Recorder with bitbang adapter.
+- Sensor with bitbang adapter.
+- Pico PIO recorder.
+- Pico PIO sensor.
+- Desktop serial recorder.
+
+Acceptance criteria:
+
+- A new embedded Rust user can pick a crate/feature path without reading implementation internals.
+- A downstream product can depend on the facade crate and enable exactly the adapter it needs.
+
+## Phase 9: Release Readiness
+
+Before first public release:
+
+- Complete compliance matrix.
+- Audit public API names and docs.
+- Decide MSRV and document it.
+- Decide facade crate feature names.
+- Add crate-level docs for all public crates.
+- Add changelog.
+- Add licenses.
+- Add CI:
+  - fmt
+  - clippy
+  - no-default-feature check
+  - all-feature test
+  - selected embedded target checks
+- Publish in dependency order:
+  - `sdi12-core`
+  - `sdi12-bus`
+  - `sdi12-recorder`
+  - `sdi12-sensor`
+  - adapters
+  - facade crate
+
+## Open Design Questions
+
+- Should the facade crate be named `sdi12`, while the current implementation crates remain `sdi12-*`?
+- Should async bus traits use native `async fn`, explicit associated future types, or `trait-variant` style generated traits?
+- Should bitbang be one crate with blocking/polling/async modes, or separate crates?
+- How much chip-specific adapter code should live in this repository versus separate repositories?
+- Should high-volume binary typed payloads expose floats directly, raw bytes only, or both?
+- Should responder measurement callbacks be synchronous only at first, with an async responder added later?
+- How should we model bus contention in adapters that cannot directly detect it?
+- What hardware should be used for the first hardware-in-loop test setup?
+
+## Near-Term Milestones
+
+1. Add `SPEC_COMPLIANCE.md`.
+2. Harden strict command parsing and extended command handling.
+3. Add fake-time support to `sdi12-bus`.
+4. Implement exact recorder retry state machine.
+5. Implement exact sensor standby/wake state machine.
+6. Add generic bitbang adapter.
+7. Add packed UART adapter.
+8. Add Embassy RP PIO adapter.
+9. Add first hardware smoke example.
+
