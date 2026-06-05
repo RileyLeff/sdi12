@@ -128,6 +128,13 @@ pub trait SetFrameMode: ErrorType {
 
 pub trait ReadByte: ErrorType {
     fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
+
+    fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        Ok(match self.read_byte(timeout)? {
+            Some(byte) => BusEvent::Byte(byte),
+            None => BusEvent::Timeout,
+        })
+    }
 }
 
 pub trait WriteByte: ErrorType {
@@ -250,6 +257,9 @@ pub mod fake {
     pub enum ReadOp {
         Byte(u8),
         Timeout,
+        ParityError,
+        FramingError,
+        BusContention,
     }
 
     #[derive(Debug, Clone, Eq, PartialEq)]
@@ -387,9 +397,29 @@ pub mod fake {
             self.record_write(WriteOp::Read(timeout));
             match self.reads.pop_front() {
                 Some(ReadOp::Byte(byte)) => Ok(Some(byte)),
-                Some(ReadOp::Timeout) | None => {
+                Some(
+                    ReadOp::Timeout
+                    | ReadOp::ParityError
+                    | ReadOp::FramingError
+                    | ReadOp::BusContention,
+                )
+                | None => {
                     self.advance_time(timeout);
                     Ok(None)
+                }
+            }
+        }
+
+        fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.record_write(WriteOp::Read(timeout));
+            match self.reads.pop_front() {
+                Some(ReadOp::Byte(byte)) => Ok(BusEvent::Byte(byte)),
+                Some(ReadOp::ParityError) => Ok(BusEvent::ParityError),
+                Some(ReadOp::FramingError) => Ok(BusEvent::FramingError),
+                Some(ReadOp::BusContention) => Ok(BusEvent::BusContention),
+                Some(ReadOp::Timeout) | None => {
+                    self.advance_time(timeout);
+                    Ok(BusEvent::Timeout)
                 }
             }
         }
@@ -533,6 +563,32 @@ mod tests {
         assert_eq!(
             bus.current_time(),
             Duration::from_millis(10).saturating_add(RESPONSE_START_MAX)
+        );
+    }
+
+    #[test]
+    fn fake_bus_read_event_reports_wire_failures() {
+        let mut bus = FakeBus::new();
+        bus.push_read(fake::ReadOp::ParityError);
+        bus.push_read(fake::ReadOp::FramingError);
+        bus.push_read(fake::ReadOp::BusContention);
+        bus.push_read(fake::ReadOp::Byte(b'0'));
+
+        assert_eq!(
+            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            BusEvent::ParityError
+        );
+        assert_eq!(
+            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            BusEvent::FramingError
+        );
+        assert_eq!(
+            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            BusEvent::BusContention
+        );
+        assert_eq!(
+            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            BusEvent::Byte(b'0')
         );
     }
 }

@@ -14,8 +14,8 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingBus, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
-    INTER_CHARACTER_MAX, RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
+    BlockingBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode,
+    IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, BinaryPacket, BinaryValue, Command, DataResponse,
@@ -43,6 +43,10 @@ pub enum Error<E> {
     Bus(E),
     Protocol(ProtocolError),
     NoResponse,
+    Timeout,
+    ParityError,
+    FramingError,
+    BusContention,
     UnexpectedAddress { expected: Address, actual: Address },
     IncompleteData { expected: u16, actual: u16 },
     MeasurementAborted,
@@ -486,7 +490,14 @@ where
                         self.expect_address(address, packet.address)?;
                         return Ok(packet);
                     }
-                    Err(Error::NoResponse) | Err(Error::Protocol(_)) => {}
+                    Err(
+                        Error::NoResponse
+                        | Error::Timeout
+                        | Error::ParityError
+                        | Error::FramingError
+                        | Error::BusContention
+                        | Error::Protocol(_),
+                    ) => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -623,7 +634,15 @@ where
                 self.send_command_bytes(command)?;
                 match self.read_line(buf) {
                     Ok(()) if accept(buf.as_slice()) => return Ok(()),
-                    Ok(()) | Err(Error::NoResponse) | Err(Error::Protocol(_)) => {}
+                    Ok(())
+                    | Err(
+                        Error::NoResponse
+                        | Error::Timeout
+                        | Error::ParityError
+                        | Error::FramingError
+                        | Error::BusContention
+                        | Error::Protocol(_),
+                    ) => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -651,7 +670,15 @@ where
                 self.send_command_bytes(command)?;
                 match self.read_extended_text_response(buf) {
                     Ok(()) if accept(buf.as_slice()) => return Ok(()),
-                    Ok(()) | Err(Error::NoResponse) | Err(Error::Protocol(_)) => {}
+                    Ok(())
+                    | Err(
+                        Error::NoResponse
+                        | Error::Timeout
+                        | Error::ParityError
+                        | Error::FramingError
+                        | Error::BusContention
+                        | Error::Protocol(_),
+                    ) => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -679,8 +706,10 @@ where
     ) -> Result<(), B::Error> {
         let mut timeout = first_timeout;
         loop {
-            let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
-                return Err(Error::NoResponse);
+            let byte = match self.read_response_byte(timeout) {
+                Ok(byte) => byte,
+                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(error) => return Err(error),
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
@@ -705,12 +734,10 @@ where
         }
 
         loop {
-            let Some(byte) = self
-                .bus
-                .read_byte(EXTENDED_TEXT_INTERLINE_MAX)
-                .map_err(Error::Bus)?
-            else {
-                return Err(Error::Protocol(ProtocolError::MissingEtx));
+            let byte = match self.read_response_byte(EXTENDED_TEXT_INTERLINE_MAX) {
+                Ok(byte) => byte,
+                Err(Error::Timeout) => return Err(Error::Protocol(ProtocolError::MissingEtx)),
+                Err(error) => return Err(error),
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
@@ -732,8 +759,10 @@ where
             } else {
                 INTER_CHARACTER_MAX
             };
-            let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
-                return Err(Error::NoResponse);
+            let byte = match self.read_response_byte(timeout) {
+                Ok(byte) => byte,
+                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(error) => return Err(error),
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
@@ -742,12 +771,10 @@ where
         let packet_size = u16::from_le_bytes([buf[1], buf[2]]) as usize;
         let remaining = packet_size + 2;
         for _ in 0..remaining {
-            let Some(byte) = self
-                .bus
-                .read_byte(INTER_CHARACTER_MAX)
-                .map_err(Error::Bus)?
-            else {
-                return Err(Error::NoResponse);
+            let byte = match self.read_response_byte(INTER_CHARACTER_MAX) {
+                Ok(byte) => byte,
+                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(error) => return Err(error),
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
@@ -763,15 +790,19 @@ where
     ) -> Result<bool, B::Error> {
         buf.clear();
         let first_timeout = Duration::from_millis(u64::from(seconds) * 1_000);
-        let Some(first) = self.bus.read_byte(first_timeout).map_err(Error::Bus)? else {
-            return Ok(false);
+        let first = match self.read_response_byte(first_timeout) {
+            Ok(byte) => byte,
+            Err(Error::Timeout) => return Ok(false),
+            Err(error) => return Err(error),
         };
         buf.push(first)
             .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
         let mut timeout = INTER_CHARACTER_MAX;
         loop {
-            let Some(byte) = self.bus.read_byte(timeout).map_err(Error::Bus)? else {
-                return Err(Error::NoResponse);
+            let byte = match self.read_response_byte(timeout) {
+                Ok(byte) => byte,
+                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(error) => return Err(error),
             };
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
@@ -784,6 +815,16 @@ where
                 return Ok(true);
             }
             timeout = INTER_CHARACTER_MAX;
+        }
+    }
+
+    fn read_response_byte(&mut self, timeout: Duration) -> Result<u8, B::Error> {
+        match self.bus.read_event(timeout).map_err(Error::Bus)? {
+            BusEvent::Byte(byte) => Ok(byte),
+            BusEvent::Timeout | BusEvent::Idle(_) => Err(Error::Timeout),
+            BusEvent::ParityError => Err(Error::ParityError),
+            BusEvent::FramingError => Err(Error::FramingError),
+            BusEvent::BusContention | BusEvent::Break(_) => Err(Error::BusContention),
         }
     }
 
@@ -803,7 +844,7 @@ fn matches_address(expected: Address, parsed: ProtocolResult<Address>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdi12_bus::fake::{FakeBus, WriteOp};
+    use sdi12_bus::fake::{FakeBus, ReadOp, WriteOp};
     use sdi12_bus::{BYTE_TIME_7E1_US, IDLE_BEFORE_BREAK_REQUIRED, LineState, SENSOR_WAKE_MAX};
 
     #[test]
@@ -829,6 +870,20 @@ mod tests {
         bus.push_bytes(b"0\r\n");
         let mut recorder = Recorder::new(bus);
         recorder.acknowledge(address).unwrap();
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn retries_after_parity_error() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_read(ReadOp::ParityError);
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+
+        recorder.acknowledge(address).unwrap();
+
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0!");
     }
@@ -1098,6 +1153,45 @@ mod tests {
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"1DB0!");
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+
+    #[test]
+    fn retries_binary_packet_after_framing_error() {
+        let address = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_read(ReadOp::FramingError);
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();
+
+        assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
+    #[test]
+    fn service_request_wait_surfaces_bus_contention() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_read(ReadOp::BusContention);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .collect_ascii::<4, 4, 32>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap_err();
+
+        assert_eq!(error, Error::BusContention);
     }
 
     #[test]
