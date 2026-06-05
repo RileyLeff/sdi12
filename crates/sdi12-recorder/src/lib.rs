@@ -12,6 +12,7 @@ use sdi12_bus::{
 use sdi12_core::{
     Address, AsciiValue, BinaryPacket, Command, DataResponse, Error as ProtocolError,
     Identification, MeasurementKind, MeasurementStatus, MetadataResponse, Result as ProtocolResult,
+    ValuesFieldLimit,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -235,6 +236,7 @@ where
         address: Address,
         index: u16,
         crc_expected: bool,
+        limit: ValuesFieldLimit,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<DataResponse<VALUES>, B::Error> {
         self.transact_command(
@@ -247,12 +249,17 @@ where
             |line| {
                 matches_address(
                     address,
-                    sdi12_core::parse_data_response::<VALUES>(line, crc_expected)
-                        .map(|response| response.address),
+                    sdi12_core::parse_data_response_limited::<VALUES>(
+                        line,
+                        crc_expected,
+                        limit,
+                    )
+                    .map(|response| response.address),
                 )
             },
         )?;
-        let response = sdi12_core::parse_data_response::<VALUES>(buf.as_slice(), crc_expected)?;
+        let response =
+            sdi12_core::parse_data_response_limited::<VALUES>(buf.as_slice(), crc_expected, limit)?;
         self.expect_address(address, response.address)?;
         Ok(response)
     }
@@ -275,12 +282,20 @@ where
             |line| {
                 matches_address(
                     address,
-                    sdi12_core::parse_data_response::<VALUES>(line, crc)
-                        .map(|response| response.address),
+                    sdi12_core::parse_data_response_limited::<VALUES>(
+                        line,
+                        crc,
+                        ValuesFieldLimit::Large,
+                    )
+                    .map(|response| response.address),
                 )
             },
         )?;
-        let response = sdi12_core::parse_data_response::<VALUES>(buf.as_slice(), crc)?;
+        let response = sdi12_core::parse_data_response_limited::<VALUES>(
+            buf.as_slice(),
+            crc,
+            ValuesFieldLimit::Large,
+        )?;
         self.expect_address(address, response.address)?;
         Ok(response)
     }
@@ -310,12 +325,14 @@ where
         } else {
             9
         };
+        let limit = kind.values_field_limit();
 
         for index in 0..=max_index {
             let fragment = self.read_data_fragment::<FRAGMENT_VALUES, BUF>(
                 address,
                 index,
                 kind.expects_data_crc(),
+                limit,
                 buf,
             )?;
             fragments += 1;

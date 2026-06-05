@@ -386,7 +386,13 @@ where
             )
             .map_err(Error::Handler)?;
         let mut out = String::new();
-        sdi12_core::write_data_response(self.handler.address(), values.as_slice(), crc, &mut out)?;
+        sdi12_core::write_data_response_limited(
+            self.handler.address(),
+            values.as_slice(),
+            crc,
+            kind.values_field_limit(),
+            &mut out,
+        )?;
         Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
     }
 
@@ -417,10 +423,11 @@ where
                 .map_err(Error::Handler)?;
         }
         let mut out = String::new();
-        sdi12_core::write_data_response(
+        sdi12_core::write_data_response_limited(
             self.handler.address(),
             values.as_slice(),
             pending.crc,
+            pending.kind.values_field_limit(),
             &mut out,
         )?;
         Ok((ResponseAction::Responded, WireResponse::Ascii(out)))

@@ -310,3 +310,26 @@ fn ascii_value_fragmentation_vector_parses_all_values() {
     sdi12_core::parse_ascii_values("+7.77+8.88+9.99", &mut values).unwrap();
     assert_eq!(values.len(), 3);
 }
+
+#[test]
+fn data_response_values_field_limits_follow_spec_context() {
+    let long_values = b"0+1234567+1234567+1234567+1234567+1234567\r\n";
+    assert_eq!(
+        sdi12_core::parse_data_response_limited::<8>(
+            long_values,
+            false,
+            sdi12_core::ValuesFieldLimit::Standard,
+        )
+        .unwrap_err(),
+        sdi12_core::Error::InvalidLength
+    );
+
+    let parsed = sdi12_core::parse_data_response_limited::<8>(
+        long_values,
+        false,
+        sdi12_core::ValuesFieldLimit::Large,
+    )
+    .unwrap();
+    assert_eq!(parsed.raw_values_len, 40);
+    assert_eq!(parsed.values.len(), 5);
+}

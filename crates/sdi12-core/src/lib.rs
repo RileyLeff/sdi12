@@ -156,6 +156,16 @@ impl MeasurementKind {
             Self::Concurrent { .. } | Self::HighVolumeAscii | Self::HighVolumeBinary
         )
     }
+
+    pub const fn values_field_limit(self) -> ValuesFieldLimit {
+        match self {
+            Self::Measurement { .. } | Self::Verification => ValuesFieldLimit::Standard,
+            Self::Concurrent { .. }
+            | Self::Continuous { .. }
+            | Self::HighVolumeAscii
+            | Self::HighVolumeBinary => ValuesFieldLimit::Large,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -163,6 +173,21 @@ pub enum MeasurementCountWidth {
     One,
     Two,
     Three,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ValuesFieldLimit {
+    Standard,
+    Large,
+}
+
+impl ValuesFieldLimit {
+    pub const fn max_chars(self) -> usize {
+        match self {
+            Self::Standard => MAX_STANDARD_VALUES_CHARS,
+            Self::Large => MAX_CONCURRENT_VALUES_CHARS,
+        }
+    }
 }
 
 impl MeasurementCountWidth {
@@ -659,6 +684,53 @@ pub fn parse_ascii_values<const N: usize>(
     Ok(())
 }
 
+pub fn ascii_values_len(values: &[AsciiValue]) -> usize {
+    values.iter().map(|value| value.as_str().len()).sum()
+}
+
+pub fn validate_values_field_len(values_len: usize, limit: ValuesFieldLimit) -> Result<()> {
+    if values_len > limit.max_chars() {
+        Err(Error::InvalidLength)
+    } else {
+        Ok(())
+    }
+}
+
+pub fn fragment_ascii_values<'a, const N: usize>(
+    values: &'a [AsciiValue],
+    limit: ValuesFieldLimit,
+    out: &mut Vec<&'a [AsciiValue], N>,
+) -> Result<()> {
+    out.clear();
+    if values.is_empty() {
+        return Ok(());
+    }
+
+    let max_chars = limit.max_chars();
+    let mut start = 0usize;
+    let mut current_len = 0usize;
+
+    for (index, value) in values.iter().enumerate() {
+        let value_len = value.as_str().len();
+        if value_len > max_chars {
+            return Err(Error::InvalidValue);
+        }
+
+        if current_len != 0 && current_len + value_len > max_chars {
+            out.push(&values[start..index])
+                .map_err(|_| Error::TooManyValues)?;
+            start = index;
+            current_len = 0;
+        }
+
+        current_len += value_len;
+    }
+
+    out.push(&values[start..])
+        .map_err(|_| Error::TooManyValues)?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Version {
     pub major: u8,
@@ -913,6 +985,14 @@ pub fn parse_data_response<const N: usize>(
     input: &[u8],
     crc_expected: bool,
 ) -> Result<DataResponse<N>> {
+    parse_data_response_limited(input, crc_expected, ValuesFieldLimit::Large)
+}
+
+pub fn parse_data_response_limited<const N: usize>(
+    input: &[u8],
+    crc_expected: bool,
+    limit: ValuesFieldLimit,
+) -> Result<DataResponse<N>> {
     let line = strip_crlf(input)?;
     if line.is_empty() {
         return Err(Error::InvalidLength);
@@ -922,6 +1002,7 @@ pub fn parse_data_response<const N: usize>(
     ensure_printable(data_part)?;
     let address = Address::new(data_part[0])?;
     let values_text = str::from_utf8(&data_part[1..]).map_err(|_| Error::NonAscii)?;
+    validate_values_field_len(values_text.len(), limit)?;
     let mut values = Vec::new();
     parse_ascii_values(values_text, &mut values)?;
     Ok(DataResponse {
@@ -1070,6 +1151,17 @@ pub fn write_data_response<const N: usize>(
     crc: bool,
     out: &mut String<N>,
 ) -> Result<()> {
+    write_data_response_limited(address, values, crc, ValuesFieldLimit::Large, out)
+}
+
+pub fn write_data_response_limited<const N: usize>(
+    address: Address,
+    values: &[AsciiValue],
+    crc: bool,
+    limit: ValuesFieldLimit,
+    out: &mut String<N>,
+) -> Result<()> {
+    validate_values_field_len(ascii_values_len(values), limit)?;
     push_byte(out, address.as_byte())?;
     for value in values {
         push_str(out, value.as_str())?;
@@ -1500,6 +1592,64 @@ mod tests {
     }
 
     #[test]
+    fn enforces_values_field_limits() {
+        let values = [
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+        ];
+        assert_eq!(ascii_values_len(&values), 40);
+        assert!(validate_values_field_len(35, ValuesFieldLimit::Standard).is_ok());
+        assert_eq!(
+            validate_values_field_len(36, ValuesFieldLimit::Standard),
+            Err(Error::InvalidLength)
+        );
+        assert!(validate_values_field_len(75, ValuesFieldLimit::Large).is_ok());
+        assert_eq!(
+            validate_values_field_len(76, ValuesFieldLimit::Large),
+            Err(Error::InvalidLength)
+        );
+
+        let mut out: String<96> = String::new();
+        assert_eq!(
+            write_data_response_limited(
+                Address::zero(),
+                &values,
+                false,
+                ValuesFieldLimit::Standard,
+                &mut out
+            ),
+            Err(Error::InvalidLength)
+        );
+        write_data_response_limited(
+            Address::zero(),
+            &values,
+            false,
+            ValuesFieldLimit::Large,
+            &mut out,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn fragments_ascii_values_without_splitting_values() {
+        let values = [
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+            AsciiValue::new("+1234567").unwrap(),
+        ];
+        let mut fragments: Vec<&[AsciiValue], 4> = Vec::new();
+        fragment_ascii_values(&values, ValuesFieldLimit::Standard, &mut fragments).unwrap();
+        assert_eq!(fragments.len(), 2);
+        assert_eq!(ascii_values_len(fragments[0]), 32);
+        assert_eq!(ascii_values_len(fragments[1]), 8);
+    }
+
+    #[test]
     fn crc_matches_spec_examples() {
         let crc = crc16(b"0+3.14");
         assert_eq!(encode_crc_ascii(crc), *b"OqZ");
@@ -1518,6 +1668,20 @@ mod tests {
         assert_eq!(response.values.len(), 2);
         assert_eq!(response.values[0].as_str(), "+3.14");
         assert!(parse_data_response::<8>(b"0+3.14+2.718BAD\r\n", true).is_err());
+    }
+
+    #[test]
+    fn parses_data_response_with_contextual_length_limit() {
+        let long_standard = b"0+1234567+1234567+1234567+1234567+1234567\r\n";
+        assert_eq!(
+            parse_data_response_limited::<8>(long_standard, false, ValuesFieldLimit::Standard)
+                .unwrap_err(),
+            Error::InvalidLength
+        );
+        assert!(
+            parse_data_response_limited::<8>(long_standard, false, ValuesFieldLimit::Large)
+                .is_ok()
+        );
     }
 
     #[test]

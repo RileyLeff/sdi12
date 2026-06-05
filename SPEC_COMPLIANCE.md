@@ -45,7 +45,7 @@ Status legend:
 | 4.4 | First command/response character is address; command ends with `!`; response ends with CR/LF. | Core | Implemented | `spec_vectors.rs` | Extended multi-line response is separate. |
 | 4.4 | Malformed reserved basic commands are rejected rather than treated as extensions. | Core | Implemented | `malformed_basic_command_vectors_are_rejected`; core parser unit tests | Explicit extended parser remains available for manufacturer commands. |
 | 4.4 | Basic commands must not affect sensor calibration. | Sensor/docs | Planned | None | Handler docs should make this contract explicit. |
-| 4.4 | D response values field max is 35 for non-concurrent/non-high-volume, 75 otherwise. | Core/recorder/sensor | Partial | Constants only | Needs enforcement and tests. |
+| 4.4 | D response values field max is 35 for non-concurrent/non-high-volume, 75 otherwise. | Core/recorder/sensor | Implemented | `ValuesFieldLimit`; `data_response_values_field_limits_follow_spec_context`; recorder/sensor limited parse/write paths | Adapter timing still tracked separately. |
 | 4.4.1 | Acknowledge active `a!` returns `a<CR><LF>`. | Core/recorder/sensor | Implemented | Core, recorder, sensor tests |  |
 | 4.4.2 | Identification `aI!` returns version, vendor, model, sensor version, optional extra. | Core/sensor/recorder | Implemented | Core and sensor tests | Need stricter field docs and builder tests. |
 | 4.4.3 | Address query `?!` returns sensor address; multiple sensors contend. | Core/sensor/recorder | Partial | Parser and sensor tests | Bus contention handling planned. |
@@ -62,7 +62,7 @@ Status legend:
 | 4.4.7.1 | Valid command to same sensor during concurrent measurement aborts unless retrieving completed data. | Sensor | Partial | Basic abort rule in responder | Needs flow-chart tests. |
 | 4.4.8 | Send data `aD0! ... aD9!` returns values with optional CRC. | Core/recorder/sensor | Partial | Core vectors, recorder/sensor tests | Fragmentation helper incomplete. |
 | 4.4.8 | Values require sign, 1-7 digits, optional decimal, max 9 chars. | Core | Implemented | `AsciiValue` tests |  |
-| 4.4.8 | Sensor must not split an individual data value across D responses. | Sensor/core | Planned | None | Needs fragmentation helper. |
+| 4.4.8 | Sensor must not split an individual data value across D responses. | Sensor/core | Partial | `fragment_ascii_values`; `fragments_ascii_values_without_splitting_values` | Responder does not yet auto-fragment handler data. |
 | 4.4.8 | Empty valid D response means measurement aborted. | Core/sensor/recorder | Partial | Sensor abort test | Recorder interpretation needs tests. |
 | 4.4.8.1 | Continuous `aR0! ... aR9!` returns D-style data without prior M. | Core/sensor/recorder | Partial | Parser and recorder methods | Unsupported response and metadata polling need tests. |
 | 4.4.9 | Additional `M1 ... M9` supported; unsupported returns `a0000`. | Core/sensor/recorder | Partial | Parser | Default unsupported behavior planned. |
@@ -98,7 +98,7 @@ Status legend:
 | --- | --- | --- | --- | --- | --- |
 | 5.1 | High-volume ASCII `aHA!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end high-volume ASCII tests planned. |
 | 5.1 | High-volume ASCII data uses `D0 ... D999`, no leading zeros. | Core/recorder/sensor | Partial | Parser supports `D999` | Fragmentation helper planned. |
-| 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc` | Length enforcement incomplete. |
+| 5.1 | High-volume ASCII D responses max 75 chars and always include CRC. | Core/recorder/sensor | Partial | `expects_data_crc`; `ValuesFieldLimit::Large` | End-to-end high-volume ASCII fragmentation still planned. |
 | 5.2 | High-volume binary `aHB!` returns `atttnnn`. | Core/recorder/sensor | Partial | Parser/status vectors | End-to-end tests partial. |
 | 5.2 | Binary retrieval uses `DB0 ... DB999`, no leading zeros. | Core/recorder/sensor | Partial | Parser and recorder binary test | Needs stricter command builder tests. |
 | 5.2 | DB response frame is 8 data bits, no parity. | Bus/adapter/recorder | Partial | `FrameMode::Binary8N1` | Adapter enforcement planned. |
