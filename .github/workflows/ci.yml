@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Check no default features
+        run: cargo check --workspace --no-default-features
+
+      - name: Test all features
+        run: cargo test --workspace --all-features
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Check facade feature bundle
+        run: cargo check -p sdi12 --features std,recorder,sensor,packed-uart,async,serde,defmt
+
+      - name: Run facade examples
+        run: |
+          cargo run -p sdi12 --example fake_recorder --features std,recorder
+          cargo run -p sdi12 --example fake_sensor --features std,sensor
