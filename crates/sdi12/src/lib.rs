@@ -8,10 +8,12 @@
 //!   and fake transports.
 //!
 //! Enable `recorder` to re-export logger/controller workflows, and `sensor` to
-//! re-export responder-device workflows. Optional ecosystem features such as
-//! `std`, `serde`, `defmt`, `async`, and adapter features such as `packed-uart`
-//! `bitbang`, and `serialport` are forwarded to the lower-level crates without
-//! becoming defaults.
+//! re-export responder-device workflows. Enable `async` together with
+//! `recorder` for [`AsyncRecorder`], and together with `sensor` for async
+//! responder runtime methods on [`Responder`]. Optional ecosystem features such
+//! as `std`, `serde`, `defmt`, `async`, and adapter features such as
+//! `packed-uart`, `bitbang`, and `serialport` are forwarded to the lower-level
+//! crates without becoming defaults.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -39,6 +41,9 @@ pub use sdi12_adapter_serialport as serialport;
 
 #[cfg(feature = "recorder")]
 pub use recorder::Recorder;
+
+#[cfg(all(feature = "recorder", feature = "async"))]
+pub use recorder::AsyncRecorder;
 
 #[cfg(feature = "sensor")]
 pub use sensor::Responder;

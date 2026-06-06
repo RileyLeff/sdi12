@@ -52,3 +52,13 @@ required-features = ["std", "recorder"]
 name = "fake_sensor"
 path = "examples/fake_sensor.rs"
 required-features = ["std", "sensor"]
+
+[[example]]
+name = "fake_async_recorder"
+path = "examples/fake_async_recorder.rs"
+required-features = ["std", "recorder", "async"]
+
+[[example]]
+name = "fake_async_sensor"
+path = "examples/fake_async_sensor.rs"
+required-features = ["std", "sensor", "async"]
