@@ -79,9 +79,11 @@ Current validation:
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo check --workspace --no-default-features`
 
-Known limitation:
+Known limitations:
 
-- The implementation is currently a solid skeleton, not full spec parity. The biggest remaining gap is exact bus timing/state-machine behavior and real hardware adapters.
+- Core/library behavior that can be verified without physical hardware is implemented and covered by unit, property, fake-time, compile-fail, and integration-style tests.
+- Remaining spec-risk is concentrated in physical bus behavior: electrical limits, exact edge timing on real pins, Linux/OS jitter, line release, bus contention detection, and target-specific adapter validation.
+- CLI and GUI products remain downstream applications and are intentionally out of scope for this implementation pass.
 
 ## Proposed Workspace Shape
 
