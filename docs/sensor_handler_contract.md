@@ -16,6 +16,12 @@ the command explicitly requires a state change.
 - `aAb!` changes the software address through `set_address`.
 - Metadata queries report metadata only.
 
+If changing the software address requires a nonvolatile write during which the
+sensor must not answer commands, return `Some(ADDRESS_CHANGE_QUIET_PERIOD)` or
+another device-appropriate duration from `address_change_quiet_period`. The
+clock-backed responder runtimes enforce that quiet window after the address
+change response has been transmitted.
+
 Do not hide calibration, factory reset, or other stateful behavior behind basic
 commands. Put vendor-specific behavior behind explicit extended commands and
 document it for the device.

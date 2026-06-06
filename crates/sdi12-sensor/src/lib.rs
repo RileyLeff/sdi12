@@ -78,6 +78,8 @@ impl<E> From<ProtocolError> for Error<E> {
 
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
+pub const ADDRESS_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(1_000);
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RuntimeError<BusE, HandlerE> {
     Bus(BusE),
@@ -93,6 +95,7 @@ pub enum ServeOutcome {
     CommandTimeout,
     InvalidCommand(ProtocolError),
     IgnoredCommand,
+    AddressChangeQuiet { until: Duration },
     Responded { action: ResponseAction },
 }
 
@@ -103,6 +106,10 @@ pub trait SensorHandler {
 
     fn set_address(&mut self, _new_address: Address) -> core::result::Result<Address, Self::Error> {
         Ok(self.address())
+    }
+
+    fn address_change_quiet_period(&self, _address: Address) -> Option<Duration> {
+        None
     }
 
     fn identification(&self) -> IdentificationParts<'_>;
@@ -209,6 +216,7 @@ impl<const ASCII: usize, const BINARY: usize> WireResponse<ASCII, BINARY> {
 pub enum ResponseAction {
     Ignored,
     Responded,
+    AddressChanged { quiet_period: Option<Duration> },
     MeasurementStarted { service_request_required: bool },
 }
 
@@ -242,6 +250,7 @@ struct PendingTransfer {
 pub struct Responder<H> {
     handler: H,
     pending: Option<PendingTransfer>,
+    address_change_quiet_until: Option<Duration>,
 }
 
 impl<H> Responder<H> {
@@ -249,6 +258,7 @@ impl<H> Responder<H> {
         Self {
             handler,
             pending: None,
+            address_change_quiet_until: None,
         }
     }
 
@@ -258,6 +268,10 @@ impl<H> Responder<H> {
 
     pub fn handler_mut(&mut self) -> &mut H {
         &mut self.handler
+    }
+
+    pub fn address_change_quiet_until(&self) -> Option<Duration> {
+        self.address_change_quiet_until
     }
 }
 
@@ -374,6 +388,10 @@ where
         }
 
         let break_seen_at = bus.now().map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(break_seen_at) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+
         let elapsed_since_start = self.pending.and_then(|pending| {
             pending
                 .started_at
@@ -431,10 +449,8 @@ where
                 ServeOutcome::Responded { action }
             }
         };
-        if matches!(action, ResponseAction::MeasurementStarted { .. }) {
-            let started_at = bus.now().map_err(RuntimeError::Bus)?;
-            self.mark_pending_started_at(started_at);
-        }
+        let completed_at = bus.now().map_err(RuntimeError::Bus)?;
+        self.mark_runtime_action_completed(action, completed_at);
         Ok(outcome)
     }
 
@@ -503,6 +519,10 @@ where
         let break_seen_at = sdi12_bus::AsyncMonotonicClock::now(bus)
             .await
             .map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(break_seen_at) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+
         let elapsed_since_start = self.pending.and_then(|pending| {
             pending
                 .started_at
@@ -565,12 +585,10 @@ where
                 ServeOutcome::Responded { action }
             }
         };
-        if matches!(action, ResponseAction::MeasurementStarted { .. }) {
-            let started_at = sdi12_bus::AsyncMonotonicClock::now(bus)
-                .await
-                .map_err(RuntimeError::Bus)?;
-            self.mark_pending_started_at(started_at);
-        }
+        let completed_at = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        self.mark_runtime_action_completed(action, completed_at);
         Ok(outcome)
     }
 
@@ -656,10 +674,14 @@ where
                     .handler
                     .set_address(new_address)
                     .map_err(Error::Handler)?;
+                let quiet_period = self.handler.address_change_quiet_period(address);
                 self.pending = None;
                 let mut out = String::new();
                 sdi12_core::write_ack_response(address, &mut out)?;
-                Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+                Ok((
+                    ResponseAction::AddressChanged { quiet_period },
+                    WireResponse::Ascii(out),
+                ))
             }
             Command::StartMeasurement {
                 kind,
@@ -816,6 +838,31 @@ where
     fn mark_pending_started_at(&mut self, started_at: Duration) {
         if let Some(pending) = &mut self.pending {
             pending.started_at = Some(started_at);
+        }
+    }
+
+    fn active_address_change_quiet_until(&mut self, now: Duration) -> Option<Duration> {
+        let until = self.address_change_quiet_until?;
+        if now < until {
+            Some(until)
+        } else {
+            self.address_change_quiet_until = None;
+            None
+        }
+    }
+
+    fn mark_runtime_action_completed(&mut self, action: ResponseAction, completed_at: Duration) {
+        match action {
+            ResponseAction::MeasurementStarted { .. } => self.mark_pending_started_at(completed_at),
+            ResponseAction::AddressChanged {
+                quiet_period: Some(period),
+            } => {
+                self.address_change_quiet_until = Some(completed_at.saturating_add(period));
+            }
+            ResponseAction::AddressChanged { quiet_period: None } => {
+                self.address_change_quiet_until = None;
+            }
+            ResponseAction::Ignored | ResponseAction::Responded => {}
         }
     }
 
@@ -1013,6 +1060,7 @@ mod tests {
     struct MockSensor {
         address: Address,
         measurement_seconds: u16,
+        address_change_quiet_period: Option<Duration>,
     }
 
     impl MockSensor {
@@ -1020,6 +1068,7 @@ mod tests {
             Self {
                 address: Address::zero(),
                 measurement_seconds: 0,
+                address_change_quiet_period: None,
             }
         }
 
@@ -1027,6 +1076,15 @@ mod tests {
             Self {
                 address: Address::zero(),
                 measurement_seconds: 1,
+                address_change_quiet_period: None,
+            }
+        }
+
+        fn quiet_after_address_change() -> Self {
+            Self {
+                address: Address::zero(),
+                measurement_seconds: 0,
+                address_change_quiet_period: Some(ADDRESS_CHANGE_QUIET_PERIOD),
             }
         }
     }
@@ -1044,6 +1102,10 @@ mod tests {
         ) -> core::result::Result<Address, Self::Error> {
             self.address = new_address;
             Ok(new_address)
+        }
+
+        fn address_change_quiet_period(&self, _address: Address) -> Option<Duration> {
+            self.address_change_quiet_period
         }
 
         fn identification(&self) -> IdentificationParts<'_> {
@@ -2019,6 +2081,60 @@ mod tests {
             assert!(bus.writes().contains(&WriteOp::Release));
         }
 
+        #[test]
+        fn serve_one_honors_address_change_quiet_period() {
+            let mut responder = Responder::new(MockSensor::quiet_after_address_change());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0A1!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::AddressChanged {
+                        quiet_period: Some(ADDRESS_CHANGE_QUIET_PERIOD)
+                    }
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"1\r\n");
+            let quiet_until = responder.address_change_quiet_until().unwrap();
+
+            let mut quiet_bus = FakeBus::new();
+            quiet_bus.advance_time(quiet_until.saturating_sub(Duration::from_micros(1)));
+            quiet_bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            quiet_bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            quiet_bus.push_bytes(b"1!");
+
+            let quiet_outcome = responder.serve_one::<_, 8, 64, 64>(&mut quiet_bus).unwrap();
+
+            assert_eq!(
+                quiet_outcome,
+                ServeOutcome::AddressChangeQuiet { until: quiet_until }
+            );
+            assert!(quiet_bus.written_bytes().is_empty());
+            assert!(quiet_bus.writes().is_empty());
+
+            let mut after_bus = FakeBus::new();
+            after_bus.advance_time(quiet_until);
+            after_bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            after_bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            after_bus.push_bytes(b"1!");
+
+            let after_outcome = responder.serve_one::<_, 8, 64, 64>(&mut after_bus).unwrap();
+
+            assert_eq!(
+                after_outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(after_bus.written_bytes(), b"1\r\n");
+            assert_eq!(responder.address_change_quiet_until(), None);
+        }
+
         #[cfg(feature = "async")]
         #[test]
         fn serve_one_async_writes_response_after_valid_break_and_mark() {
@@ -2043,6 +2159,45 @@ mod tests {
             );
             assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
             assert!(bus.writes().contains(&WriteOp::Release));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_async_honors_address_change_quiet_period() {
+            let mut responder = Responder::new(MockSensor::quiet_after_address_change());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0A1!");
+
+            let outcome = block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::AddressChanged {
+                        quiet_period: Some(ADDRESS_CHANGE_QUIET_PERIOD)
+                    }
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"1\r\n");
+            let quiet_until = responder.address_change_quiet_until().unwrap();
+
+            let mut quiet_bus = FakeBus::new();
+            quiet_bus.advance_time(quiet_until.saturating_sub(Duration::from_micros(1)));
+            quiet_bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            quiet_bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            quiet_bus.push_bytes(b"1!");
+
+            let quiet_outcome =
+                block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut quiet_bus)).unwrap();
+
+            assert_eq!(
+                quiet_outcome,
+                ServeOutcome::AddressChangeQuiet { until: quiet_until }
+            );
+            assert!(quiet_bus.written_bytes().is_empty());
+            assert!(quiet_bus.writes().is_empty());
         }
 
         #[test]

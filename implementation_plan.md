@@ -52,7 +52,7 @@ Implemented crates:
 - `sdi12-core`: command/response parsing, CRC, ASCII values, metadata, high-volume binary packet parsing, and parity helpers.
 - `sdi12-bus`: hardware-agnostic bus traits, timing constants, fake bus.
 - `sdi12-recorder`: recorder workflows, retries, measurement collection, continuous reads, metadata, high-volume binary reads, and a no-std measurement scheduler helper for lockout/concurrent session state.
-- `sdi12-sensor`: initial responder framework, address handling, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior.
+- `sdi12-sensor`: initial responder framework, address handling, optional post-address-change quiet windows, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior.
 - `sdi12-adapter-bitbang`: opt-in `embedded-hal` GPIO/delay transmit adapter for recorder breaks and bit-banged writes.
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.
 - `sdi12-adapter-linux-gpio`: opt-in best-effort Linux GPIO adapter with semantic line backend, fake-time tests, and Linux `gpiocdev` backend for hardware validation.
@@ -344,7 +344,7 @@ Tasks:
 - Implement address query behavior.
 - Implement software address change:
   - Return new or original address.
-  - Optional one-second non-response window for nonvolatile write.
+  - Optional one-second non-response window for nonvolatile write. Implemented in runtime serving through `address_change_quiet_period`; hardware write-duration validation remains device-specific.
 - Implement measurement buffer semantics:
   - Retain data until new `M`, `C`, `V`, or other data-returning command.
   - Repeated `D` returns same buffered data.
