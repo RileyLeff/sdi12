@@ -25,11 +25,18 @@ Codex found one major and one minor. Claude's first CLI attempt was mistakenly
 stopped by the orchestrator after a long silent period; a retry completed and is
 the Claude result counted here.
 
+Fix status: resolved in `65ce806` and revalidated with:
+
+- `env -u RUSTC_WRAPPER cargo test --workspace --all-features`
+- `env -u RUSTC_WRAPPER cargo check --workspace --no-default-features`
+- `env -u RUSTC_WRAPPER cargo clippy --workspace --all-targets --all-features -- -D warnings`
+
 ## Major
 
 ### 1. Sensor responses can exceed the advertised measurement count
 
 Source: Codex-only.
+Fixed in `65ce806`.
 
 `Responder::respond_measurement_plan` records the pending transfer kind, CRC,
 timing, and service-request state, but not the `MeasurementPlan.count` that was
@@ -68,6 +75,7 @@ Likely fix direction:
 ### 1. Manufacturer extended commands beginning with reserved letters are unreachable
 
 Source: Codex and Claude.
+Fixed in `65ce806`.
 
 The docs say extended commands need not use `X`, because the spec recommends
 but does not require that prefix. However, the sensor runtime calls
@@ -119,4 +127,3 @@ Likely fix direction:
 - Hardware-only validation remains correctly documented for electrical limits,
   line release, response-start timing, contention, Linux scheduling jitter, and
   target-specific Embassy/ESP adapters.
-
