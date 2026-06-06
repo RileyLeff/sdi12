@@ -1617,6 +1617,48 @@ mod tests {
         assert_eq!(response.as_ascii(), Some("0\r\n"));
     }
 
+    #[test]
+    fn same_address_command_aborts_concurrent_measurement() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 10,
+        });
+        responder.handle_command::<64, 64>(b"0C!").unwrap();
+
+        let (action, response) = responder.handle_command::<64, 64>(b"0!").unwrap();
+        assert_eq!(action, ResponseAction::Responded);
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[test]
+    fn early_d_command_aborts_concurrent_measurement() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 10,
+        });
+        responder.handle_command::<64, 64>(b"0C!").unwrap();
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[test]
+    fn d_command_after_concurrent_processing_preserves_data() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 1,
+        });
+        responder.handle_command::<64, 64>(b"0C!").unwrap();
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0+1\r\n"));
+    }
+
     #[cfg(feature = "std")]
     mod runtime_tests {
         use super::*;
