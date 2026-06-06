@@ -61,6 +61,13 @@ Implemented crates:
 - `sdi12-adapter-serialport`: opt-in `std` host serial adapter for 1200-baud 7E1/8N1 frame switching, byte I/O, and serial break control.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and sensor APIs behind opt-in features.
 
+Documented hardware/target-selection stopping points:
+
+- Embassy RP PIO, Embassy STM32, and ESP UART/RMT adapters are recorded in
+  `docs/platform_validation.md` with required hardware, validation procedure,
+  current confidence, and resume criteria. They should become opt-in crates once
+  a reference board, HAL version, and timing-capture workflow are selected.
+
 Current validation:
 
 - Unit tests across all crates.
