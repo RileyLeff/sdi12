@@ -366,7 +366,10 @@ where
                 new_address,
             },
             buf,
-            |line| sdi12_core::parse_ack_response(line).map(|_| true),
+            |line| {
+                sdi12_core::parse_ack_response(line)
+                    .map(|actual| actual == address || actual == new_address)
+            },
         )?;
         Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
     }
@@ -1236,7 +1239,10 @@ where
                 new_address,
             },
             buf,
-            |line| sdi12_core::parse_ack_response(line).map(|_| true),
+            |line| {
+                sdi12_core::parse_ack_response(line)
+                    .map(|actual| actual == address || actual == new_address)
+            },
         )
         .await?;
         Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
@@ -2166,6 +2172,67 @@ mod tests {
                 .contains(&WriteOp::Drive(sdi12_bus::LineState::Spacing))
         );
         assert_eq!(bus.written_bytes(), b"0!");
+    }
+
+    #[test]
+    fn change_address_accepts_new_or_original_address_response() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"1\r\n");
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 8> = Vec::new();
+
+        let changed = recorder.change_address(zero, one, &mut buf).unwrap();
+        let unchanged = recorder.change_address(zero, one, &mut buf).unwrap();
+
+        assert_eq!(changed, one);
+        assert_eq!(unchanged, zero);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0A1!0A1!");
+    }
+
+    #[test]
+    fn change_address_rejects_unrelated_address_response() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let two = Address::new(b'2').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(&[two.as_byte(), sdi12_core::CR, sdi12_core::LF]);
+        let mut recorder = Recorder::with_retries(
+            bus,
+            RetryPolicy {
+                outer_attempts: 1,
+                inner_attempts: 1,
+            },
+        );
+        let mut buf: Vec<u8, 8> = Vec::new();
+
+        let error = recorder.change_address(zero, one, &mut buf).unwrap_err();
+
+        assert_eq!(error, Error::NoResponse);
+        assert!(recorder.into_inner().written_bytes().starts_with(b"0A1!"));
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_change_address_accepts_new_or_original_address_response() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"1\r\n");
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 8> = Vec::new();
+
+        let changed = block_on(recorder.change_address(zero, one, &mut buf)).unwrap();
+        let unchanged = block_on(recorder.change_address(zero, one, &mut buf)).unwrap();
+
+        assert_eq!(changed, one);
+        assert_eq!(unchanged, zero);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0A1!0A1!");
     }
 
     #[test]
