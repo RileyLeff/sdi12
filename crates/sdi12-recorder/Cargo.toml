@@ -18,3 +18,4 @@ sdi12-bus.workspace = true
 
 [dev-dependencies]
 sdi12-bus = { path = "../sdi12-bus", features = ["std"] }
+trybuild.workspace = true

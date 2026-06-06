@@ -15,3 +15,7 @@ async = ["sdi12-bus/async"]
 heapless.workspace = true
 sdi12-core.workspace = true
 sdi12-bus.workspace = true
+
+[dev-dependencies]
+sdi12-bus = { path = "../sdi12-bus", features = ["std"] }
+trybuild.workspace = true

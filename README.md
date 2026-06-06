@@ -85,6 +85,8 @@ cargo check --workspace --no-default-features
 
 `sdi12-core` also includes `proptest` integration tests for CRC roundtrips,
 7E1 packing, command writer/parser roundtrips, and parser no-panic coverage.
+Recorder and sensor crates include `trybuild` tests that prove under-capable
+bus types cannot call the high-level recorder/responder APIs.
 
 See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
 `implementation_plan.md` for the remaining implementation plan. See

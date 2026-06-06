@@ -29,6 +29,7 @@ nb = "1.1.0"
 proptest = "1.11.0"
 rppal = { version = "0.22.1", default-features = false }
 serialport = { version = "4.9.0", default-features = false }
+trybuild = "1.0.116"
 sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features = false }
 sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }
 sdi12-recorder = { path = "crates/sdi12-recorder", version = "0.1.0", default-features = false }

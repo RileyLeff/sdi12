@@ -1,0 +1,83 @@
+error[E0277]: the trait bound `ByteOnly: BlockingResponderBus` is not satisfied
+   --> tests/trybuild/sensor_missing_break_detection.rs:110:35
+    |
+110 |     let _ = responder.serve_one::<_, 8, 64, 64>(&mut bus);
+    |                       ---------   ^ unsatisfied trait bound
+    |                       |
+    |                       required by a bound introduced by this call
+    |
+help: the trait `WaitForEvent` is not implemented for `ByteOnly`
+   --> tests/trybuild/sensor_missing_break_detection.rs:53:1
+    |
+ 53 | struct ByteOnly;
+    | ^^^^^^^^^^^^^^^
+help: the trait `WaitForEvent` is implemented for `FakeBus`
+   --> $WORKSPACE/crates/sdi12-bus/src/lib.rs
+    |
+    |     impl WaitForEvent for FakeBus {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: required for `ByteOnly` to implement `BlockingResponderBus`
+note: required by a bound in `Responder::<H>::serve_one`
+   --> src/lib.rs
+    |
+    |     pub fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+    |            --------- required by a bound in this associated function
+...
+    |         B: BlockingResponderBus + MonotonicClock,
+    |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Responder::<H>::serve_one`
+
+error[E0277]: the trait bound `ByteOnly: BlockingResponderBus` is not satisfied
+   --> tests/trybuild/sensor_missing_break_detection.rs:110:35
+    |
+110 |     let _ = responder.serve_one::<_, 8, 64, 64>(&mut bus);
+    |                       ---------   ^ unsatisfied trait bound
+    |                       |
+    |                       required by a bound introduced by this call
+    |
+help: the trait `DetectBreak` is not implemented for `ByteOnly`
+   --> tests/trybuild/sensor_missing_break_detection.rs:53:1
+    |
+ 53 | struct ByteOnly;
+    | ^^^^^^^^^^^^^^^
+help: the trait `DetectBreak` is implemented for `FakeBus`
+   --> $WORKSPACE/crates/sdi12-bus/src/lib.rs
+    |
+    |     impl DetectBreak for FakeBus {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: required for `ByteOnly` to implement `BlockingResponderBus`
+note: required by a bound in `Responder::<H>::serve_one`
+   --> src/lib.rs
+    |
+    |     pub fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+    |            --------- required by a bound in this associated function
+...
+    |         B: BlockingResponderBus + MonotonicClock,
+    |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Responder::<H>::serve_one`
+
+error[E0277]: the trait bound `ByteOnly: BlockingResponderBus` is not satisfied
+   --> tests/trybuild/sensor_missing_break_detection.rs:110:35
+    |
+110 |     let _ = responder.serve_one::<_, 8, 64, 64>(&mut bus);
+    |                       ---------   ^ unsatisfied trait bound
+    |                       |
+    |                       required by a bound introduced by this call
+    |
+help: the trait `DetectIdle` is not implemented for `ByteOnly`
+   --> tests/trybuild/sensor_missing_break_detection.rs:53:1
+    |
+ 53 | struct ByteOnly;
+    | ^^^^^^^^^^^^^^^
+help: the trait `DetectIdle` is implemented for `FakeBus`
+   --> $WORKSPACE/crates/sdi12-bus/src/lib.rs
+    |
+    |     impl DetectIdle for FakeBus {
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: required for `ByteOnly` to implement `BlockingResponderBus`
+note: required by a bound in `Responder::<H>::serve_one`
+   --> src/lib.rs
+    |
+    |     pub fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+    |            --------- required by a bound in this associated function
+...
+    |         B: BlockingResponderBus + MonotonicClock,
+    |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Responder::<H>::serve_one`

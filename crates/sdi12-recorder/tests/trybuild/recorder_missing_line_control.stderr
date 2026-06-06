@@ -1,0 +1,31 @@
+error[E0599]: the method `acknowledge` exists for struct `Recorder<ByteOnly>`, but its trait bounds were not satisfied
+  --> tests/trybuild/recorder_missing_line_control.rs:38:22
+   |
+ 6 | struct ByteOnly;
+   | --------------- doesn't satisfy 5 bounds
+...
+38 |     let _ = recorder.acknowledge(Address::new(b'0').unwrap());
+   |                      ^^^^^^^^^^^ method cannot be called on `Recorder<ByteOnly>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `ByteOnly: MonotonicClock`
+           `ByteOnly: DriveLine`
+           which is required by `ByteOnly: BlockingBus`
+           `ByteOnly: ReleaseLine`
+           which is required by `ByteOnly: BlockingBus`
+           `ByteOnly: sdi12_bus::Delay`
+           which is required by `ByteOnly: BlockingBus`
+note: the traits `DriveLine`, `MonotonicClock`, `ReleaseLine`,  and `sdi12_bus::Delay` must be implemented
+  --> $WORKSPACE/crates/sdi12-bus/src/lib.rs
+   |
+   | pub trait DriveLine: ErrorType {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | pub trait ReleaseLine: ErrorType {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | pub trait Delay: ErrorType {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | pub trait MonotonicClock: ErrorType {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
