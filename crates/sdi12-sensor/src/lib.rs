@@ -14,8 +14,8 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingBus, BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX, LOW_POWER_IDLE,
-    MARK_BEFORE_COMMAND, MonotonicClock, SENSOR_WAKE_MAX,
+    BlockingBus, BlockingResponderBus, Duration, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
+    INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND, MonotonicClock, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
@@ -496,7 +496,7 @@ where
                 duration: mark_duration,
             });
         };
-        let mut timeout = match Self::command_start_timeout(mark_duration) {
+        let timeout = match Self::command_start_timeout(mark_duration) {
             Some(timeout) if mark_duration >= MARK_BEFORE_COMMAND => timeout,
             Some(_) => {
                 return Ok(ServeOutcome::MissingMark {
@@ -510,6 +510,31 @@ where
             }
         };
 
+        self.serve_command_after_start::<_, CMD, ASCII, BINARY>(bus, timeout)
+    }
+
+    pub fn serve_one_without_break<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingBus + MonotonicClock,
+    {
+        let now = bus.now().map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(now) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+        self.serve_command_after_start::<_, CMD, ASCII, BINARY>(bus, IDLE_BEFORE_BREAK_REQUIRED)
+    }
+
+    fn serve_command_after_start<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+        mut timeout: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingBus + MonotonicClock,
+    {
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
             let Some(byte) = bus.read_byte(timeout).map_err(RuntimeError::Bus)? else {
@@ -640,7 +665,7 @@ where
                 duration: mark_duration,
             });
         };
-        let mut timeout = match Self::command_start_timeout(mark_duration) {
+        let timeout = match Self::command_start_timeout(mark_duration) {
             Some(timeout) if mark_duration >= MARK_BEFORE_COMMAND => timeout,
             Some(_) => {
                 return Ok(ServeOutcome::MissingMark {
@@ -654,6 +679,50 @@ where
             }
         };
 
+        self.serve_command_after_start_async::<_, CMD, ASCII, BINARY>(bus, timeout)
+            .await
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_one_without_break_async<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let now = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(now) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+        self.serve_command_after_start_async::<_, CMD, ASCII, BINARY>(
+            bus,
+            IDLE_BEFORE_BREAK_REQUIRED,
+        )
+        .await
+    }
+
+    #[cfg(feature = "async")]
+    async fn serve_command_after_start_async<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+        mut timeout: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
             let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
@@ -682,7 +751,6 @@ where
         if !self.is_addressed(command.target()) {
             return Ok(ServeOutcome::IgnoredCommand);
         }
-
         let (action, response) = self
             .handle_parsed_command::<ASCII, BINARY>(command)
             .map_err(RuntimeError::Sensor)?;
@@ -1343,7 +1411,7 @@ where
                 duration: mark_duration,
             });
         };
-        let mut timeout = match Self::command_start_timeout(mark_duration) {
+        let timeout = match Self::command_start_timeout(mark_duration) {
             Some(timeout) if mark_duration >= MARK_BEFORE_COMMAND => timeout,
             Some(_) => {
                 return Ok(ServeOutcome::MissingMark {
@@ -1357,6 +1425,45 @@ where
             }
         };
 
+        self.serve_command_after_start::<_, CMD, ASCII, BINARY>(bus, timeout)
+            .await
+    }
+
+    pub async fn serve_one_without_break<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let now = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(now) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+        self.serve_command_after_start::<_, CMD, ASCII, BINARY>(bus, IDLE_BEFORE_BREAK_REQUIRED)
+            .await
+    }
+
+    async fn serve_command_after_start<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+        mut timeout: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
             let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
@@ -1385,7 +1492,6 @@ where
         if !self.is_addressed(command.target()) {
             return Ok(ServeOutcome::IgnoredCommand);
         }
-
         let (action, response) = self
             .handle_parsed_command::<ASCII, BINARY>(command)
             .await
@@ -3131,6 +3237,76 @@ mod tests {
         }
 
         #[test]
+        fn serve_one_without_break_reads_d0_after_immediate_measurement() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+            bus.push_bytes(b"0D0!");
+
+            let outcome = responder
+                .serve_one_without_break::<_, 8, 64, 64>(&mut bus)
+                .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14+2.718\r\n");
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Read(IDLE_BEFORE_BREAK_REQUIRED))
+            );
+        }
+
+        #[test]
+        fn serve_one_without_break_reads_d0_after_service_request() {
+            let mut responder = Responder::new(MockSensor::delayed());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+            assert!(responder.serve_service_request::<_, 8>(&mut bus).unwrap());
+            bus.push_bytes(b"0D0!");
+
+            let outcome = responder
+                .serve_one_without_break::<_, 8, 64, 64>(&mut bus)
+                .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00011\r\n0\r\n0+3.14+2.718\r\n");
+        }
+
+        #[test]
+        fn serve_one_without_break_times_out_without_command() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+
+            let outcome = responder
+                .serve_one_without_break::<_, 8, 64, 64>(&mut bus)
+                .unwrap();
+
+            assert_eq!(outcome, ServeOutcome::NoCommand);
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Read(IDLE_BEFORE_BREAK_REQUIRED))
+            );
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
         fn serve_one_honors_address_change_quiet_period() {
             let mut responder = Responder::new(MockSensor::quiet_after_address_change());
             let mut bus = FakeBus::new();
@@ -3208,6 +3384,31 @@ mod tests {
             );
             assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
             assert!(bus.writes().contains(&WriteOp::Release));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_without_break_async_reads_d0_after_immediate_measurement() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+            bus.push_bytes(b"0D0!");
+
+            let outcome =
+                block_on(responder.serve_one_without_break_async::<_, 8, 64, 64>(&mut bus))
+                    .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14+2.718\r\n");
         }
 
         #[cfg(feature = "async")]
@@ -3349,6 +3550,30 @@ mod tests {
             );
             assert_eq!(bus.written_bytes(), b"00001\r\n");
             assert_eq!(responder.handler_mut().start_calls, 1);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_serve_one_without_break_reads_d0() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            block_on(responder.serve_one::<_, 8, 64, 64>(&mut bus)).unwrap();
+            bus.push_bytes(b"0D0!");
+
+            let outcome =
+                block_on(responder.serve_one_without_break::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00001\r\n0+42\r\n");
         }
 
         #[test]

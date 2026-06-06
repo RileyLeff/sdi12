@@ -105,6 +105,7 @@ pub struct MeasurementSession {
     pub kind: MeasurementKind,
     pub status: MeasurementStatus,
     readiness: MeasurementReadiness,
+    no_break_until: Option<Duration>,
 }
 
 impl MeasurementSession {
@@ -124,6 +125,10 @@ impl MeasurementSession {
         matches!(self.readiness, MeasurementReadiness::ServiceRequestReceived)
     }
 
+    pub const fn no_break_until(self) -> Option<Duration> {
+        self.no_break_until
+    }
+
     pub const fn requires_recorder_lockout(self) -> bool {
         matches!(
             self.readiness,
@@ -137,6 +142,19 @@ impl MeasurementSession {
 
     fn abort(&mut self) {
         self.readiness = MeasurementReadiness::Aborted;
+        self.no_break_until = None;
+    }
+
+    fn mark_no_break_window_from(&mut self, now: Duration) {
+        self.no_break_until = Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED));
+    }
+
+    fn clear_no_break_window(&mut self) {
+        self.no_break_until = None;
+    }
+
+    fn no_break_allowed_at(self, now: Duration) -> bool {
+        self.no_break_until.is_some_and(|until| now < until)
     }
 }
 
@@ -450,12 +468,18 @@ where
         } else {
             MeasurementReadiness::WaitingForServiceRequest
         };
-        Ok(MeasurementSession {
+        let mut session = MeasurementSession {
             address,
             kind,
             status,
             readiness,
-        })
+            no_break_until: None,
+        };
+        if matches!(readiness, MeasurementReadiness::Immediate) {
+            let now = self.bus.now().map_err(Error::Bus)?;
+            session.mark_no_break_window_from(now);
+        }
+        Ok(session)
     }
 
     pub fn wait_for_measurement_ready<const BUF: usize>(
@@ -472,6 +496,12 @@ where
                 } else {
                     MeasurementReadiness::ProcessingTimeElapsed
                 };
+                if received {
+                    let now = self.bus.now().map_err(Error::Bus)?;
+                    session.mark_no_break_window_from(now);
+                } else {
+                    session.clear_no_break_window();
+                }
             }
             MeasurementReadiness::WaitingForProcessingTime => {
                 self.bus
@@ -480,6 +510,7 @@ where
                     ))
                     .map_err(Error::Bus)?;
                 session.readiness = MeasurementReadiness::ProcessingTimeElapsed;
+                session.clear_no_break_window();
             }
             MeasurementReadiness::Immediate
             | MeasurementReadiness::ServiceRequestReceived
@@ -624,8 +655,20 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<DataResponse<VALUES>, B::Error> {
         let initial_break =
-            index != 0 || elapsed_since_service_request > IDLE_BEFORE_BREAK_REQUIRED;
+            index != 0 || elapsed_since_service_request >= IDLE_BEFORE_BREAK_REQUIRED;
         self.read_data_fragment_inner(address, index, crc_expected, limit, buf, initial_break)
+    }
+
+    fn session_data_fragment_needs_break(
+        &mut self,
+        session: &MeasurementSession,
+        index: u16,
+    ) -> Result<bool, B::Error> {
+        if index != 0 {
+            return Ok(true);
+        }
+        let now = self.bus.now().map_err(Error::Bus)?;
+        Ok(!session.no_break_allowed_at(now))
     }
 
     fn read_data_fragment_inner<const VALUES: usize, const BUF: usize>(
@@ -731,13 +774,14 @@ where
         let limit = session.kind.values_field_limit();
 
         for index in 0..=max_index {
+            let initial_break = self.session_data_fragment_needs_break(session, index)?;
             let fragment = self.read_data_fragment_inner::<FRAGMENT_VALUES, BUF>(
                 session.address,
                 index,
                 session.kind.expects_data_crc(),
                 limit,
                 buf,
-                session_data_fragment_needs_break(session, index),
+                initial_break,
             )?;
             fragments += 1;
             if fragment.values.is_empty() && session.status.count != 0 {
@@ -1348,12 +1392,18 @@ where
         } else {
             MeasurementReadiness::WaitingForServiceRequest
         };
-        Ok(MeasurementSession {
+        let mut session = MeasurementSession {
             address,
             kind,
             status,
             readiness,
-        })
+            no_break_until: None,
+        };
+        if matches!(readiness, MeasurementReadiness::Immediate) {
+            let now = self.now().await?;
+            session.mark_no_break_window_from(now);
+        }
+        Ok(session)
     }
 
     pub async fn wait_for_measurement_ready<const BUF: usize>(
@@ -1371,6 +1421,12 @@ where
                 } else {
                     MeasurementReadiness::ProcessingTimeElapsed
                 };
+                if received {
+                    let now = self.now().await?;
+                    session.mark_no_break_window_from(now);
+                } else {
+                    session.clear_no_break_window();
+                }
             }
             MeasurementReadiness::WaitingForProcessingTime => {
                 sdi12_bus::AsyncDelay::delay(
@@ -1380,6 +1436,7 @@ where
                 .await
                 .map_err(Error::Bus)?;
                 session.readiness = MeasurementReadiness::ProcessingTimeElapsed;
+                session.clear_no_break_window();
             }
             MeasurementReadiness::Immediate
             | MeasurementReadiness::ServiceRequestReceived
@@ -1534,9 +1591,21 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<DataResponse<VALUES>, B::Error> {
         let initial_break =
-            index != 0 || elapsed_since_service_request > IDLE_BEFORE_BREAK_REQUIRED;
+            index != 0 || elapsed_since_service_request >= IDLE_BEFORE_BREAK_REQUIRED;
         self.read_data_fragment_inner(address, index, crc_expected, limit, buf, initial_break)
             .await
+    }
+
+    async fn session_data_fragment_needs_break(
+        &mut self,
+        session: &MeasurementSession,
+        index: u16,
+    ) -> Result<bool, B::Error> {
+        if index != 0 {
+            return Ok(true);
+        }
+        let now = self.now().await?;
+        Ok(!session.no_break_allowed_at(now))
     }
 
     async fn read_data_fragment_inner<const VALUES: usize, const BUF: usize>(
@@ -1649,6 +1718,9 @@ where
         let limit = session.kind.values_field_limit();
 
         for index in 0..=max_index {
+            let initial_break = self
+                .session_data_fragment_needs_break(session, index)
+                .await?;
             let fragment = self
                 .read_data_fragment_inner::<FRAGMENT_VALUES, BUF>(
                     session.address,
@@ -1656,7 +1728,7 @@ where
                     session.kind.expects_data_crc(),
                     limit,
                     buf,
-                    session_data_fragment_needs_break(session, index),
+                    initial_break,
                 )
                 .await?;
             fragments += 1;
@@ -2173,16 +2245,6 @@ fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
         | Error::MeasurementNotReady
         | Error::TooManyValues => false,
     }
-}
-
-fn session_data_fragment_needs_break(session: &MeasurementSession, index: u16) -> bool {
-    if index != 0 {
-        return true;
-    }
-    !matches!(
-        session.readiness(),
-        MeasurementReadiness::Immediate | MeasurementReadiness::ServiceRequestReceived
-    )
 }
 
 fn is_retryable_protocol_error(error: ProtocolError) -> bool {
@@ -2816,6 +2878,41 @@ mod tests {
         assert_eq!(bus.written_bytes(), b"0M!0D0!");
     }
 
+    #[test]
+    fn stale_immediate_session_uses_break_for_d0() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        recorder.bus_mut().advance_time(IDLE_BEFORE_BREAK_REQUIRED);
+        let data = recorder
+            .collect_ascii_from_session::<4, 4, 32>(&session, &mut buf)
+            .unwrap();
+
+        assert_eq!(data.values[0].as_str(), "+1.23");
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 2);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
     #[cfg(feature = "async")]
     #[test]
     fn async_d0_after_immediate_measurement_omits_initial_break() {
@@ -2844,6 +2941,45 @@ mod tests {
             .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
             .count();
         assert_eq!(breaks, 1);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[test]
+    fn stale_service_request_session_uses_break_for_d0() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_bytes(b"0\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        recorder
+            .wait_for_measurement_ready(&mut session, &mut buf)
+            .unwrap();
+
+        recorder.bus_mut().advance_time(IDLE_BEFORE_BREAK_REQUIRED);
+        let data = recorder
+            .collect_ascii_from_session::<4, 4, 32>(&session, &mut buf)
+            .unwrap();
+
+        assert_eq!(data.values[0].as_str(), "+1.23");
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 2);
         assert_eq!(bus.written_bytes(), b"0M!0D0!");
     }
 
@@ -3154,6 +3290,7 @@ mod tests {
                 count: 1,
             },
             readiness: MeasurementReadiness::WaitingForProcessingTime,
+            no_break_until: None,
         };
 
         let mut scheduler = MeasurementScheduler::<1>::new();
@@ -3198,6 +3335,7 @@ mod tests {
                 count: 1,
             },
             readiness: MeasurementReadiness::Aborted,
+            no_break_until: None,
         };
         let waiting = MeasurementSession {
             readiness: MeasurementReadiness::WaitingForProcessingTime,
@@ -3329,7 +3467,7 @@ mod tests {
                 0,
                 false,
                 ValuesFieldLimit::Standard,
-                IDLE_BEFORE_BREAK_REQUIRED.saturating_add(Duration::from_micros(1)),
+                IDLE_BEFORE_BREAK_REQUIRED,
                 &mut buf,
             )
             .unwrap();
