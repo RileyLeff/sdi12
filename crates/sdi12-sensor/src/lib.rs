@@ -14,8 +14,9 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingBus, BlockingResponderBus, Duration, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
-    INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND, MonotonicClock, SENSOR_WAKE_MAX,
+    BYTE_TIME_7E1_US, BlockingBus, BlockingResponderBus, Duration, FrameMode,
+    IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
+    MARK_BEFORE_RESPONSE, MonotonicClock, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
@@ -61,6 +62,14 @@ pub struct DataRequest {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct BinaryDataRequest {
+    pub kind: Option<MeasurementKind>,
+    pub index: u16,
+    pub advertised_count: Option<u16>,
+    pub aborted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct BinaryDataInfo {
     pub data_type: BinaryDataType,
 }
@@ -82,6 +91,7 @@ pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 pub const ADDRESS_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(1_000);
 pub const DEFAULT_RETAINED_ASCII_VALUES: usize = 40;
+const SERVICE_REQUEST_RESPONSE_BYTES: usize = 3;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RuntimeError<BusE, HandlerE> {
@@ -151,7 +161,7 @@ pub trait SensorHandler {
 
     fn read_binary_data<const N: usize>(
         &mut self,
-        _index: u16,
+        _request: BinaryDataRequest,
         _out: &mut Vec<u8, N>,
     ) -> core::result::Result<BinaryDataInfo, Self::Error> {
         Ok(BinaryDataInfo {
@@ -241,7 +251,7 @@ pub trait AsyncSensorHandler {
 
     async fn read_binary_data<const N: usize>(
         &mut self,
-        _index: u16,
+        _request: BinaryDataRequest,
         _out: &mut Vec<u8, N>,
     ) -> core::result::Result<BinaryDataInfo, Self::Error> {
         Ok(BinaryDataInfo {
@@ -362,6 +372,36 @@ fn enforce_advertised_count<E>(values_len: usize, count: u16) -> Result<(), E> {
     }
 }
 
+fn enforce_binary_advertised_count<E>(
+    data_type: BinaryDataType,
+    payload_len: usize,
+    count: u16,
+) -> Result<(), E> {
+    let value_size = data_type.value_size();
+    if value_size == 0 {
+        return Ok(());
+    }
+    if payload_len % value_size != 0 {
+        return Err(Error::Protocol(ProtocolError::PacketSizeMismatch));
+    }
+    enforce_advertised_count(payload_len / value_size, count)
+}
+
+fn ascii_wire_time(bytes_len: usize) -> Duration {
+    Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(bytes_len as u64))
+}
+
+fn service_request_cannot_finish_before_deadline(
+    elapsed: Duration,
+    processing_time: Duration,
+    pre_response_delay: Duration,
+) -> bool {
+    elapsed
+        .saturating_add(pre_response_delay)
+        .saturating_add(ascii_wire_time(SERVICE_REQUEST_RESPONSE_BYTES))
+        >= processing_time
+}
+
 pub struct Responder<H> {
     handler: H,
     pending: Option<PendingTransfer>,
@@ -416,7 +456,7 @@ where
     pub fn service_request<const ASCII: usize>(
         &mut self,
     ) -> Result<Option<String<ASCII>>, H::Error> {
-        match self.service_request_outcome::<ASCII>(None)? {
+        match self.service_request_outcome::<ASCII>(None, Duration::zero())? {
             ServiceRequestOutcome::Ready(response) => Ok(Some(response)),
             ServiceRequestOutcome::NotRequired
             | ServiceRequestOutcome::Pending
@@ -428,12 +468,13 @@ where
         &mut self,
         elapsed_since_measurement_start: Duration,
     ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
-        self.service_request_outcome(Some(elapsed_since_measurement_start))
+        self.service_request_outcome(Some(elapsed_since_measurement_start), Duration::zero())
     }
 
     fn service_request_outcome<const ASCII: usize>(
         &mut self,
         elapsed_since_measurement_start: Option<Duration>,
+        pre_response_delay: Duration,
     ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
         let Some(kind) = self.pending.and_then(|pending| {
             if pending.service_request_required
@@ -449,10 +490,14 @@ where
         };
 
         if let Some(elapsed) = elapsed_since_measurement_start {
-            if self
-                .pending
-                .is_some_and(|pending| elapsed >= pending.processing_time)
-            {
+            if self.pending.is_some_and(|pending| {
+                elapsed >= pending.processing_time
+                    || service_request_cannot_finish_before_deadline(
+                        elapsed,
+                        pending.processing_time,
+                        pre_response_delay,
+                    )
+            }) {
                 if let Some(pending) = &mut self.pending {
                     pending.service_request_closed = true;
                 }
@@ -648,7 +693,7 @@ where
         let now = bus.now().map_err(RuntimeError::Bus)?;
         let elapsed = now.saturating_sub(measurement_started_at);
         match self
-            .service_request_after_elapsed::<ASCII>(elapsed)
+            .service_request_outcome::<ASCII>(Some(elapsed), MARK_BEFORE_RESPONSE)
             .map_err(RuntimeError::Sensor)?
         {
             ServiceRequestOutcome::NotRequired => Ok(ServiceRequestRuntimeOutcome::NotRequired),
@@ -847,7 +892,7 @@ where
             .map_err(RuntimeError::Bus)?;
         let elapsed = now.saturating_sub(measurement_started_at);
         match self
-            .service_request_after_elapsed::<ASCII>(elapsed)
+            .service_request_outcome::<ASCII>(Some(elapsed), MARK_BEFORE_RESPONSE)
             .map_err(RuntimeError::Sensor)?
         {
             ServiceRequestOutcome::NotRequired => Ok(ServiceRequestRuntimeOutcome::NotRequired),
@@ -1280,14 +1325,26 @@ where
                 if !pending.aborted
                     && matches!(pending.kind, MeasurementKind::HighVolumeBinary) =>
             {
+                let request = BinaryDataRequest {
+                    kind: Some(pending.kind),
+                    index,
+                    advertised_count: Some(pending.count),
+                    aborted: false,
+                };
                 self.handler
-                    .read_binary_data(index, &mut payload)
+                    .read_binary_data(request, &mut payload)
                     .map_err(Error::Handler)?
             }
             _ => BinaryDataInfo {
                 data_type: BinaryDataType::InvalidRequest,
             },
         };
+        if let Some(pending) = self.pending
+            && !pending.aborted
+            && matches!(pending.kind, MeasurementKind::HighVolumeBinary)
+        {
+            enforce_binary_advertised_count(info.data_type, payload.len(), pending.count)?;
+        }
         let mut out = Vec::new();
         sdi12_core::write_binary_packet(
             self.handler.address(),
@@ -1381,7 +1438,10 @@ where
     pub async fn service_request<const ASCII: usize>(
         &mut self,
     ) -> Result<Option<String<ASCII>>, H::Error> {
-        match self.service_request_outcome::<ASCII>(None).await? {
+        match self
+            .service_request_outcome::<ASCII>(None, Duration::zero())
+            .await?
+        {
             ServiceRequestOutcome::Ready(response) => Ok(Some(response)),
             ServiceRequestOutcome::NotRequired
             | ServiceRequestOutcome::Pending
@@ -1393,13 +1453,14 @@ where
         &mut self,
         elapsed_since_measurement_start: Duration,
     ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
-        self.service_request_outcome(Some(elapsed_since_measurement_start))
+        self.service_request_outcome(Some(elapsed_since_measurement_start), Duration::zero())
             .await
     }
 
     async fn service_request_outcome<const ASCII: usize>(
         &mut self,
         elapsed_since_measurement_start: Option<Duration>,
+        pre_response_delay: Duration,
     ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
         let Some(kind) = self.inner.pending.and_then(|pending| {
             if pending.service_request_required
@@ -1415,11 +1476,14 @@ where
         };
 
         if let Some(elapsed) = elapsed_since_measurement_start {
-            if self
-                .inner
-                .pending
-                .is_some_and(|pending| elapsed >= pending.processing_time)
-            {
+            if self.inner.pending.is_some_and(|pending| {
+                elapsed >= pending.processing_time
+                    || service_request_cannot_finish_before_deadline(
+                        elapsed,
+                        pending.processing_time,
+                        pre_response_delay,
+                    )
+            }) {
                 if let Some(pending) = &mut self.inner.pending {
                     pending.service_request_closed = true;
                 }
@@ -1648,7 +1712,7 @@ where
             .map_err(RuntimeError::Bus)?;
         let elapsed = now.saturating_sub(measurement_started_at);
         match self
-            .service_request_after_elapsed::<ASCII>(elapsed)
+            .service_request_outcome::<ASCII>(Some(elapsed), MARK_BEFORE_RESPONSE)
             .await
             .map_err(RuntimeError::Sensor)?
         {
@@ -2104,9 +2168,15 @@ where
                 if !pending.aborted
                     && matches!(pending.kind, MeasurementKind::HighVolumeBinary) =>
             {
+                let request = BinaryDataRequest {
+                    kind: Some(pending.kind),
+                    index,
+                    advertised_count: Some(pending.count),
+                    aborted: false,
+                };
                 self.inner
                     .handler
-                    .read_binary_data(index, &mut payload)
+                    .read_binary_data(request, &mut payload)
                     .await
                     .map_err(Error::Handler)?
             }
@@ -2114,6 +2184,12 @@ where
                 data_type: BinaryDataType::InvalidRequest,
             },
         };
+        if let Some(pending) = self.inner.pending
+            && !pending.aborted
+            && matches!(pending.kind, MeasurementKind::HighVolumeBinary)
+        {
+            enforce_binary_advertised_count(info.data_type, payload.len(), pending.count)?;
+        }
         let mut out = Vec::new();
         sdi12_core::write_binary_packet(
             self.inner.handler.address(),
@@ -2288,7 +2364,7 @@ mod tests {
 
         fn read_binary_data<const N: usize>(
             &mut self,
-            _index: u16,
+            _request: BinaryDataRequest,
             out: &mut Vec<u8, N>,
         ) -> core::result::Result<BinaryDataInfo, Self::Error> {
             out.extend_from_slice(&(-1_i16).to_le_bytes()).ok();
@@ -2712,6 +2788,67 @@ mod tests {
             out.push(AsciiValue::new("+1").unwrap()).unwrap();
             out.push(AsciiValue::new("+2").unwrap()).unwrap();
             Ok(true)
+        }
+    }
+
+    struct OverrunBinarySensor;
+
+    impl SensorHandler for OverrunBinarySensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "OVRUN2",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: 1,
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn read_binary_data<const N: usize>(
+            &mut self,
+            request: BinaryDataRequest,
+            out: &mut Vec<u8, N>,
+        ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+            assert_eq!(request.kind, Some(MeasurementKind::HighVolumeBinary));
+            assert_eq!(request.index, 0);
+            assert_eq!(request.advertised_count, Some(1));
+            assert!(!request.aborted);
+            out.extend_from_slice(&1_i16.to_le_bytes()).ok();
+            out.extend_from_slice(&2_i16.to_le_bytes()).ok();
+            Ok(BinaryDataInfo {
+                data_type: BinaryDataType::I16,
+            })
         }
     }
 
@@ -3144,7 +3281,7 @@ mod tests {
         );
 
         let outcome = responder
-            .service_request_after_elapsed::<8>(Duration::from_millis(999))
+            .service_request_after_elapsed::<8>(Duration::from_millis(975))
             .unwrap();
         match outcome {
             ServiceRequestOutcome::Ready(response) => assert_eq!(response.as_str(), "0\r\n"),
@@ -3152,7 +3289,7 @@ mod tests {
         }
         assert_eq!(
             responder
-                .service_request_after_elapsed::<8>(Duration::from_millis(999))
+                .service_request_after_elapsed::<8>(Duration::from_millis(975))
                 .unwrap(),
             ServiceRequestOutcome::NotRequired
         );
@@ -3169,6 +3306,20 @@ mod tests {
         assert_eq!(
             responder
                 .service_request_after_elapsed::<8>(Duration::from_millis(1_000))
+                .unwrap(),
+            ServiceRequestOutcome::Expired
+        );
+        assert!(responder.service_request::<8>().unwrap().is_none());
+    }
+
+    #[test]
+    fn timed_service_request_expires_when_response_cannot_finish_before_ttt() {
+        let mut responder = Responder::new(MockSensor::delayed());
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+
+        assert_eq!(
+            responder
+                .service_request_after_elapsed::<8>(Duration::from_millis(976))
                 .unwrap(),
             ServiceRequestOutcome::Expired
         );
@@ -3285,6 +3436,17 @@ mod tests {
         let values = packet.decode_values::<4>().unwrap();
         assert_eq!(values[0], BinaryValue::I16(-1));
         assert_eq!(values[1], BinaryValue::I16(1));
+    }
+
+    #[test]
+    fn responder_rejects_binary_packet_exceeding_advertised_count() {
+        let mut responder = Responder::new(OverrunBinarySensor);
+        let (_, response) = responder.handle_command::<64, 64>(b"0HB!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000001\r\n"));
+
+        let error = responder.handle_command::<64, 64>(b"0DB0!").unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
     }
 
     #[test]
@@ -3701,6 +3863,69 @@ mod tests {
                 out.push(AsciiValue::new("+1").unwrap()).unwrap();
                 out.push(AsciiValue::new("+2").unwrap()).unwrap();
                 Ok(())
+            }
+        }
+
+        #[cfg(feature = "async")]
+        struct AsyncOverrunBinarySensor;
+
+        #[cfg(feature = "async")]
+        impl AsyncSensorHandler for AsyncOverrunBinarySensor {
+            type Error = core::convert::Infallible;
+
+            fn address(&self) -> Address {
+                Address::zero()
+            }
+
+            async fn identification(&self) -> IdentificationParts<'_> {
+                IdentificationParts {
+                    compatibility: Version::new(1, 4),
+                    vendor: "RUSTSDI ",
+                    model: "ABOVRN",
+                    sensor_version: "0.1",
+                    extra: "",
+                }
+            }
+
+            async fn identify_measurement(
+                &mut self,
+                _kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                Ok(MeasurementPlan {
+                    seconds: 0,
+                    count: 1,
+                })
+            }
+
+            async fn start_measurement(
+                &mut self,
+                kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                self.identify_measurement(kind).await
+            }
+
+            async fn read_ascii_data<const N: usize>(
+                &mut self,
+                _request: DataRequest,
+                _out: &mut Vec<AsciiValue, N>,
+            ) -> core::result::Result<(), Self::Error> {
+                Ok(())
+            }
+
+            async fn read_binary_data<const N: usize>(
+                &mut self,
+                request: BinaryDataRequest,
+                out: &mut Vec<u8, N>,
+            ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+                assert_eq!(request.kind, Some(MeasurementKind::HighVolumeBinary));
+                assert_eq!(request.index, 0);
+                assert_eq!(request.advertised_count, Some(1));
+                assert!(!request.aborted);
+                out.extend_from_slice(&1_i16.to_le_bytes()).ok();
+                out.extend_from_slice(&2_i16.to_le_bytes()).ok();
+                Ok(BinaryDataInfo {
+                    data_type: BinaryDataType::I16,
+                })
             }
         }
 
@@ -4132,6 +4357,18 @@ mod tests {
 
         #[cfg(feature = "async")]
         #[test]
+        fn async_responder_rejects_binary_packet_exceeding_advertised_count() {
+            let mut responder = AsyncResponder::new(AsyncOverrunBinarySensor);
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0HB!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("0000001\r\n"));
+
+            let error = block_on(responder.handle_command::<64, 64>(b"0DB0!")).unwrap_err();
+
+            assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
         fn async_ready_concurrent_data_survives_non_data_same_address_commands() {
             let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
             block_on(responder.handle_command::<64, 64>(b"0C!")).unwrap();
@@ -4165,6 +4402,31 @@ mod tests {
                 outcome => panic!("unexpected service request outcome: {outcome:?}"),
             }
             assert_eq!(responder.handler_mut().ready_calls, 2);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_service_request_expires_when_response_cannot_finish_before_ttt() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor {
+                address: Address::zero(),
+                measurement_seconds: 1,
+                ready_calls: 0,
+                ready_after: 1,
+                start_calls: 0,
+            });
+            block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
+
+            assert_eq!(
+                block_on(responder.service_request_after_elapsed::<8>(Duration::from_millis(976)))
+                    .unwrap(),
+                ServiceRequestOutcome::Expired
+            );
+            assert!(
+                block_on(responder.service_request::<8>())
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(responder.handler_mut().ready_calls, 0);
         }
 
         #[cfg(feature = "async")]
@@ -4389,6 +4651,66 @@ mod tests {
                 ServiceRequestRuntimeOutcome::Sent
             );
             assert_eq!(bus.written_bytes(), b"0\r\n");
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_service_request_since_async_expires_when_response_cannot_finish_before_ttt() {
+            let mut responder = Responder::new(MockSensor::delayed());
+            let mut bus = FakeBus::new();
+            responder.handle_command::<64, 64>(b"0M!").unwrap();
+            let started_at = bus.current_time();
+            bus.advance_time(Duration::from_millis(967));
+
+            assert_eq!(
+                block_on(responder.serve_service_request_since_async::<_, 8>(&mut bus, started_at))
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Expired
+            );
+            assert!(bus.written_bytes().is_empty());
+            assert!(!responder.serve_service_request::<_, 8>(&mut bus).unwrap());
+        }
+
+        #[test]
+        fn serve_service_request_since_expires_when_runtime_response_cannot_finish_before_ttt() {
+            let mut responder = Responder::new(MockSensor::delayed());
+            let mut bus = FakeBus::new();
+            responder.handle_command::<64, 64>(b"0M!").unwrap();
+            let started_at = bus.current_time();
+            bus.advance_time(Duration::from_millis(967));
+
+            assert_eq!(
+                responder
+                    .serve_service_request_since::<_, 8>(&mut bus, started_at)
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Expired
+            );
+            assert!(bus.written_bytes().is_empty());
+            assert!(!responder.serve_service_request::<_, 8>(&mut bus).unwrap());
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_service_request_since_expires_when_runtime_response_cannot_finish() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor {
+                address: Address::zero(),
+                measurement_seconds: 1,
+                ready_calls: 0,
+                ready_after: 1,
+                start_calls: 0,
+            });
+            let mut bus = FakeBus::new();
+            block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
+            let started_at = bus.current_time();
+            bus.advance_time(Duration::from_millis(967));
+
+            assert_eq!(
+                block_on(responder.serve_service_request_since::<_, 8>(&mut bus, started_at))
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Expired
+            );
+            assert!(bus.written_bytes().is_empty());
+            assert_eq!(responder.handler_mut().ready_calls, 0);
         }
 
         #[test]

@@ -18,7 +18,7 @@ pub use sdi12_core as protocol;
 use heapless::{String, Vec};
 use sdi12_bus::MonotonicClock;
 use sdi12_bus::{
-    BlockingBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode,
+    BYTE_TIME_7E1_US, BlockingBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode,
     IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW,
     RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
@@ -66,6 +66,38 @@ impl<E> From<ProtocolError> for Error<E> {
 }
 
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
+const SERVICE_REQUEST_RESPONSE_BYTES: usize = 3;
+
+fn ascii_wire_time(bytes_len: usize) -> Duration {
+    Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(bytes_len as u64))
+}
+
+fn min_duration(left: Duration, right: Duration) -> Duration {
+    if left <= right { left } else { right }
+}
+
+fn service_request_byte_start_timeout(
+    now: Duration,
+    deadline: Duration,
+    bytes_to_complete: usize,
+) -> Option<Duration> {
+    let remaining = deadline.saturating_sub(now);
+    let wire_time_after_start = ascii_wire_time(bytes_to_complete);
+    if remaining <= wire_time_after_start {
+        return None;
+    }
+    Some(
+        remaining
+            .saturating_sub(wire_time_after_start)
+            .saturating_sub(Duration::from_micros(1)),
+    )
+}
+
+fn service_request_remaining_bytes_so_far(bytes_read: usize) -> usize {
+    SERVICE_REQUEST_RESPONSE_BYTES
+        .saturating_sub(bytes_read)
+        .max(1)
+}
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct CollectedData<const N: usize> {
@@ -1210,7 +1242,13 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<bool, B::Error> {
         buf.clear();
-        let first_timeout = Duration::from_millis(u64::from(seconds) * 1_000);
+        let start = self.bus.now().map_err(Error::Bus)?;
+        let deadline = start.saturating_add(Duration::from_millis(u64::from(seconds) * 1_000));
+        let Some(first_timeout) =
+            service_request_byte_start_timeout(start, deadline, SERVICE_REQUEST_RESPONSE_BYTES)
+        else {
+            return Ok(false);
+        };
         let first = match self.read_response_byte(first_timeout) {
             Ok(byte) => byte,
             Err(Error::Timeout) => return Ok(false),
@@ -1218,8 +1256,15 @@ where
         };
         buf.push(first)
             .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
-        let mut timeout = INTER_CHARACTER_MAX;
         loop {
+            let now = self.bus.now().map_err(Error::Bus)?;
+            let bytes_to_complete = service_request_remaining_bytes_so_far(buf.len());
+            let Some(deadline_timeout) =
+                service_request_byte_start_timeout(now, deadline, bytes_to_complete)
+            else {
+                return Err(Error::NoResponse);
+            };
+            let timeout = min_duration(INTER_CHARACTER_MAX, deadline_timeout);
             let byte = match self.read_response_byte(timeout) {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(Error::NoResponse),
@@ -1235,7 +1280,6 @@ where
                 self.expect_address(address, actual)?;
                 return Ok(true);
             }
-            timeout = INTER_CHARACTER_MAX;
         }
     }
 
@@ -2205,7 +2249,13 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<bool, B::Error> {
         buf.clear();
-        let first_timeout = Duration::from_millis(u64::from(seconds) * 1_000);
+        let start = self.now().await?;
+        let deadline = start.saturating_add(Duration::from_millis(u64::from(seconds) * 1_000));
+        let Some(first_timeout) =
+            service_request_byte_start_timeout(start, deadline, SERVICE_REQUEST_RESPONSE_BYTES)
+        else {
+            return Ok(false);
+        };
         let first = match self.read_response_byte(first_timeout).await {
             Ok(byte) => byte,
             Err(Error::Timeout) => return Ok(false),
@@ -2213,8 +2263,15 @@ where
         };
         buf.push(first)
             .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
-        let mut timeout = INTER_CHARACTER_MAX;
         loop {
+            let now = self.now().await?;
+            let bytes_to_complete = service_request_remaining_bytes_so_far(buf.len());
+            let Some(deadline_timeout) =
+                service_request_byte_start_timeout(now, deadline, bytes_to_complete)
+            else {
+                return Err(Error::NoResponse);
+            };
+            let timeout = min_duration(INTER_CHARACTER_MAX, deadline_timeout);
             let byte = match self.read_response_byte(timeout).await {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(Error::NoResponse),
@@ -2230,7 +2287,6 @@ where
                 self.expect_address(address, actual)?;
                 return Ok(true);
             }
-            timeout = INTER_CHARACTER_MAX;
         }
     }
 
@@ -3229,7 +3285,86 @@ mod tests {
         assert_eq!(bus.written_bytes(), b"0M!");
         assert!(
             bus.writes()
-                .contains(&WriteOp::Read(Duration::from_millis(1_000)))
+                .contains(&WriteOp::Read(Duration::from_micros(975_000)))
+        );
+    }
+
+    #[test]
+    fn service_request_wait_rejects_first_byte_too_late_for_complete_request() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_read(ReadOp::ByteAfter(Duration::from_millis(990), b'0'));
+        bus.push_bytes(b"\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        let readiness = recorder
+            .wait_for_measurement_ready(&mut session, &mut buf)
+            .unwrap();
+
+        assert_eq!(readiness, MeasurementReadiness::ProcessingTimeElapsed);
+        assert_eq!(
+            session.readiness(),
+            MeasurementReadiness::ProcessingTimeElapsed
+        );
+        assert!(!session.requires_recorder_lockout());
+        assert!(buf.is_empty());
+
+        let bus = recorder.into_inner();
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Read(Duration::from_micros(975_000)))
+        );
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_service_request_wait_rejects_first_byte_too_late_for_complete_request() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_read(ReadOp::ByteAfter(Duration::from_millis(990), b'0'));
+        bus.push_bytes(b"\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let mut session = block_on(recorder.start_measurement_session(
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap();
+
+        let readiness =
+            block_on(recorder.wait_for_measurement_ready(&mut session, &mut buf)).unwrap();
+
+        assert_eq!(readiness, MeasurementReadiness::ProcessingTimeElapsed);
+        assert_eq!(
+            session.readiness(),
+            MeasurementReadiness::ProcessingTimeElapsed
+        );
+        assert!(!session.requires_recorder_lockout());
+        assert!(buf.is_empty());
+
+        let bus = recorder.into_inner();
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Read(Duration::from_micros(975_000)))
         );
     }
 

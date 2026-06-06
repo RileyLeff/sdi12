@@ -5,8 +5,8 @@ use sdi12::{
     Responder,
     protocol::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version},
     sensor::{
-        BinaryDataInfo, DataRequest, IdentificationParts, MeasurementPlan, SensorHandler,
-        WireResponse,
+        BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts, MeasurementPlan,
+        SensorHandler, WireResponse,
     },
 };
 
@@ -51,7 +51,7 @@ impl SensorHandler for DemoSensor {
 
     fn read_binary_data<const N: usize>(
         &mut self,
-        _index: u16,
+        _request: BinaryDataRequest,
         _out: &mut Vec<u8, N>,
     ) -> Result<BinaryDataInfo, Self::Error> {
         Ok(BinaryDataInfo {

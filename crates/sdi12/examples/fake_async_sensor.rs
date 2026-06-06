@@ -8,7 +8,10 @@ use sdi12::{
         fake::{FakeBus, WriteOp},
     },
     protocol::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version},
-    sensor::{BinaryDataInfo, DataRequest, IdentificationParts, MeasurementPlan, SensorHandler},
+    sensor::{
+        BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts, MeasurementPlan,
+        SensorHandler,
+    },
 };
 
 struct DemoSensor;
@@ -52,7 +55,7 @@ impl SensorHandler for DemoSensor {
 
     fn read_binary_data<const N: usize>(
         &mut self,
-        _index: u16,
+        _request: BinaryDataRequest,
         _out: &mut Vec<u8, N>,
     ) -> Result<BinaryDataInfo, Self::Error> {
         Ok(BinaryDataInfo {

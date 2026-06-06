@@ -59,6 +59,12 @@ commands return data directly without a preceding measurement-status response.
 Handlers that fragment data by `index` must keep the total retained data
 consistent with the advertised count.
 
+`BinaryDataRequest::advertised_count` carries the same status-response count
+for pending high-volume binary `DB` requests. The responder rejects a binary
+packet whose payload decodes to more values than advertised for the returned
+`BinaryDataType`; handlers still own stable packet indexing and retained
+measurement storage.
+
 Likewise, identify-measurement commands should report the same timing and count
 as the matching measurement command without starting or replacing the pending
 measurement.
@@ -88,6 +94,9 @@ owns the actual measurement buffer. To match SDI-12 behavior:
 - Do not return more ASCII values than the status response advertised. The
   responder rejects a single returned fragment or responder-managed retained set
   that is larger than the advertised total.
+- Do not return more high-volume binary values than the status response
+  advertised. The responder validates the returned binary payload against its
+  data type before writing the packet.
 - For fragmented data, never split one ASCII value across two `D` responses.
 
 The blocking responder runtime records when an `M`, `MC`, or `V` response has
@@ -118,7 +127,7 @@ stable fragments without copying the whole retained measurement into the
 response stack frame.
 
 High-volume ASCII and binary handlers may still use the `index` in
-`DataRequest` or `read_binary_data` to return stable fragments or packets for
+`DataRequest` or `BinaryDataRequest` to return stable fragments or packets for
 large retained measurements.
 
 ## Metadata Fields
@@ -145,15 +154,16 @@ Until then, `service_request()` returns `None` and can be called again later.
 
 Use `service_request_after_elapsed(elapsed)` when the runtime tracks elapsed
 time since the measurement command. It reports pending, ready, expired, or not
-required and prevents a late service request at or after the advertised `ttt`
-deadline. The untimed `service_request()` helper is for runtimes that already
-enforce the deadline externally.
+required and prevents a service request whose full `a<CR><LF>` response cannot
+finish before the advertised `ttt` deadline. The untimed `service_request()`
+helper is for runtimes that already enforce the deadline externally.
 
 Blocking runtimes with a monotonic clock can call `serve_service_request_since`
 with the captured measurement start time. Async runtimes can call the matching
 `serve_service_request_since_async` on `Responder` or
 `serve_service_request_since` on `AsyncResponder`. These helpers compute elapsed
-time, write the service request only when ready and before `ttt`, and report
+time, reserve the mark-before-response plus response byte time, write the
+service request only when ready and able to finish before `ttt`, and report
 whether it sent, is pending, expired, or was not required.
 
 Concurrent and high-volume measurements must not issue service requests. The

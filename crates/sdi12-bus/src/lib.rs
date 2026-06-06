@@ -373,6 +373,7 @@ pub mod fake {
     #[derive(Debug, Clone, Eq, PartialEq)]
     pub enum ReadOp {
         Byte(u8),
+        ByteAfter(Duration, u8),
         Timeout,
         ParityError,
         FramingError,
@@ -514,6 +515,17 @@ pub mod fake {
             self.record_write(WriteOp::Read(timeout));
             match self.reads.pop_front() {
                 Some(ReadOp::Byte(byte)) => Ok(Some(byte)),
+                Some(ReadOp::ByteAfter(delay, byte)) => {
+                    if delay > timeout {
+                        self.advance_time(timeout);
+                        self.reads
+                            .push_front(ReadOp::ByteAfter(delay.saturating_sub(timeout), byte));
+                        Ok(None)
+                    } else {
+                        self.advance_time(delay);
+                        Ok(Some(byte))
+                    }
+                }
                 Some(
                     ReadOp::Timeout
                     | ReadOp::ParityError
@@ -531,6 +543,17 @@ pub mod fake {
             self.record_write(WriteOp::Read(timeout));
             match self.reads.pop_front() {
                 Some(ReadOp::Byte(byte)) => Ok(BusEvent::Byte(byte)),
+                Some(ReadOp::ByteAfter(delay, byte)) => {
+                    if delay > timeout {
+                        self.advance_time(timeout);
+                        self.reads
+                            .push_front(ReadOp::ByteAfter(delay.saturating_sub(timeout), byte));
+                        Ok(BusEvent::Timeout)
+                    } else {
+                        self.advance_time(delay);
+                        Ok(BusEvent::Byte(byte))
+                    }
+                }
                 Some(ReadOp::ParityError) => Ok(BusEvent::ParityError),
                 Some(ReadOp::FramingError) => Ok(BusEvent::FramingError),
                 Some(ReadOp::BusContention) => Ok(BusEvent::BusContention),
@@ -808,6 +831,23 @@ mod tests {
             bus.current_time(),
             Duration::from_millis(10).saturating_add(RESPONSE_START_MAX)
         );
+    }
+
+    #[test]
+    fn fake_bus_delayed_byte_respects_read_timeout() {
+        let mut bus = FakeBus::new();
+        bus.push_read(fake::ReadOp::ByteAfter(Duration::from_millis(10), b'0'));
+
+        assert_eq!(
+            ReadByte::read_byte(&mut bus, Duration::from_millis(5)).unwrap(),
+            None
+        );
+        assert_eq!(bus.current_time(), Duration::from_millis(5));
+        assert_eq!(
+            ReadByte::read_byte(&mut bus, Duration::from_millis(5)).unwrap(),
+            Some(b'0')
+        );
+        assert_eq!(bus.current_time(), Duration::from_millis(10));
     }
 
     #[test]
