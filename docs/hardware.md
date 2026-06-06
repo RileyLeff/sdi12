@@ -35,6 +35,70 @@ normally needs level shifting, current limiting, inversion or open-drain style
 behavior as appropriate for the circuit, and protection suitable for the cable
 environment.
 
+## Reference Topologies
+
+These diagrams show the wiring boundaries adapters should document and validate.
+They are not certified schematics; choose component values, protection parts,
+and power design for the target installation, then measure them against the
+electrical limits below.
+
+### USB Or Host Serial Recorder
+
+```text
+Linux/macOS/Windows host
+  USB or UART
+      |
+      v
+USB/serial SDI-12 interface
+  - 1200 baud 7E1 support or packed 8N1 mapping
+  - break generation
+  - line release / high impedance transmit-off behavior
+  - negative-logic SDI-12 electrical layer
+      |
+      +---- SDI-12 data conductor
+      +---- SDI-12 ground
+      +---- 12 V sensor supply
+```
+
+Use `sdi12-adapter-serialport` only after validating that the external adapter
+handles the SDI-12 electrical layer. A plain USB UART is usually not enough by
+itself.
+
+### MCU Or SBC GPIO Interface
+
+```text
+MCU / Raspberry Pi / Linux GPIO
+  GPIO or UART/PIO/RMT pin
+      |
+      v
+SDI-12 line interface
+  - inversion or equivalent negative-logic mapping
+  - controlled drive for marking and spacing
+  - releasable transmit path for bus turnaround
+  - source/release resistance network
+  - transient and cable protection
+      |
+      +---- SDI-12 data conductor
+      +---- SDI-12 ground
+      +---- isolated or shared 12 V sensor supply as designed
+```
+
+Recorder mode needs reliable break generation, byte timing, response sampling,
+and release. Sensor mode also needs break detection, idle detection, and
+bounded first-byte response latency.
+
+### Shared Bus Ground And Power
+
+```text
+Recorder/logger ground ---- SDI-12 ground ---- sensor grounds
+Recorder/logger data   ---- SDI-12 data   ---- sensor data pins
+12 V supply positive   ---- SDI-12 12 V   ---- sensor power inputs
+```
+
+Validate ground voltage drop under load, power voltage at the farthest sensor,
+and transient protection for the cable environment. Product examples should
+include their connector pinout and any grounding/isolation constraints.
+
 ## Electrical Limits To Validate
 
 Adapter hardware should be validated against these physical requirements:

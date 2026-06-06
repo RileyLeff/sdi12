@@ -14,15 +14,15 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 3.0 | SDI-12 bus has serial data, ground, and 12 V conductors. | Adapter/docs | Partial | `docs/hardware.md` | Adapter examples still need concrete wiring diagrams. |
+| 3.0 | SDI-12 bus has serial data, ground, and 12 V conductors. | Adapter/docs | Partial | `docs/hardware.md` reference topologies | Adapter docs show conductor wiring boundaries; product pinouts and electrical measurements remain hardware-specific. |
 | 3.0 | Bus supports at least 10 sensors with 200 ft cable each. | Adapter/docs | Hardware validation | `docs/hardware.md` | Electrical validation is hardware and installation dependent. |
 | 3.1 | Data line is bidirectional and tri-state. | Bus/adapter | Partial | `DriveLine`; `ReleaseLine`; `SendBreak`; fake bus tests; `docs/hardware.md` | Adapter implementations still need hardware validation. |
 | 3.1 | Data line uses negative logic: marking is logical 1 and low voltage, spacing is logical 0 and high voltage. | Bus/adapter/docs | Partial | `LineState::{Marking, Spacing}`; `docs/hardware.md` | Adapters must still document target-specific inversion/electrical interface. |
 | 3.1.1 | Data line slew rate must not exceed 1.5 V/us. | Adapter/hardware | Hardware validation | `docs/hardware.md` | Circuit measurement required. |
 | 3.1.2 | Transmitter-on DC source resistance is >1000 and <2000 ohms. | Adapter/hardware | Hardware validation | `docs/hardware.md` | Circuit measurement required. |
 | 3.1.2 | Transmitter-off resistance to ground is 160K to 360K ohms. | Adapter/hardware | Hardware validation | `docs/hardware.md` | Circuit measurement required. |
-| 3.2 | Ground line grounding guidance and max voltage drop. | Adapter/docs | Partial | `docs/hardware.md` | Concrete adapter wiring examples still planned. |
-| 3.2.1 | Transient protection recommended. | Adapter/docs | Partial | `docs/hardware.md` | Concrete adapter circuits still planned. |
+| 3.2 | Ground line grounding guidance and max voltage drop. | Adapter/docs | Partial | `docs/hardware.md` reference topologies and validation checklist | Grounding topology is documented; installation voltage-drop proof is hardware-specific. |
+| 3.2.1 | Transient protection recommended. | Adapter/docs | Partial | `docs/hardware.md` reference topologies and validation checklist | Protection boundary is documented; final protection device choice and surge validation are installation-specific. |
 | 3.3 | 12 V line is 9.6 V to 16 V under load. | Adapter/docs | Partial | `docs/hardware.md` | Supply/load validation is hardware dependent. |
 | 3.4 | Connector type unspecified. | Docs | Partial | `docs/hardware.md` | Product examples should document their own pinouts. |
 
