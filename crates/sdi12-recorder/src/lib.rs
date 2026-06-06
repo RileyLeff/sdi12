@@ -9,6 +9,9 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 
+#[cfg(all(test, not(feature = "std")))]
+extern crate std;
+
 pub use sdi12_bus as bus;
 pub use sdi12_core as protocol;
 
@@ -2192,8 +2195,10 @@ fn is_retryable_protocol_error(error: ProtocolError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sdi12_adapter_packed_uart::PackedUartBus;
     use sdi12_bus::fake::{FakeBus, ReadOp, WriteOp};
     use sdi12_bus::{BYTE_TIME_7E1_US, IDLE_BEFORE_BREAK_REQUIRED, LineState, SENSOR_WAKE_MAX};
+    use std::vec::Vec as StdVec;
 
     #[cfg(feature = "async")]
     struct NoopWaker;
@@ -2217,6 +2222,19 @@ mod tests {
                 std::task::Poll::Pending => std::thread::yield_now(),
             }
         }
+    }
+
+    fn push_packed_ascii(bus: &mut FakeBus, bytes: &[u8]) {
+        for &byte in bytes {
+            bus.push_read(ReadOp::Byte(sdi12_core::pack_7e1_as_8n1(byte).unwrap()));
+        }
+    }
+
+    fn unpack_packed_ascii(bytes: &[u8]) -> StdVec<u8> {
+        bytes
+            .iter()
+            .map(|byte| sdi12_core::unpack_7e1_from_8n1(*byte).unwrap())
+            .collect()
     }
 
     #[test]
@@ -2402,6 +2420,25 @@ mod tests {
 
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn retries_through_packed_uart_after_packed_parity_error() {
+        let address = Address::zero();
+        let mut inner = FakeBus::new();
+        let bad_parity = sdi12_core::pack_7e1_as_8n1(b'0').unwrap() ^ 0x80;
+        inner.push_read(ReadOp::Byte(bad_parity));
+        push_packed_ascii(&mut inner, b"0\r\n");
+        let mut recorder = Recorder::new(PackedUartBus::new(inner));
+
+        recorder.acknowledge(address).unwrap();
+
+        let inner = recorder.into_inner().into_inner();
+        assert_eq!(
+            inner.current_frame_mode(),
+            Some(FrameMode::PackedAscii7E1Over8N1)
+        );
+        assert_eq!(unpack_packed_ascii(&inner.written_bytes()), b"0!0!");
     }
 
     #[test]
