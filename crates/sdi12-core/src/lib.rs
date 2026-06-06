@@ -1016,6 +1016,18 @@ impl Version {
         Self { major, minor }
     }
 
+    pub const fn is_at_least(self, major: u8, minor: u8) -> bool {
+        self.major > major || (self.major == major && self.minor >= minor)
+    }
+
+    pub const fn requires_crc_support(self) -> bool {
+        self.is_at_least(1, 3)
+    }
+
+    pub const fn requires_metadata_support(self) -> bool {
+        self.is_at_least(1, 4)
+    }
+
     pub fn parse_digits(bytes: &[u8]) -> Result<Self> {
         if bytes.len() != 2 || !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() {
             return Err(Error::InvalidNumber);
@@ -2306,6 +2318,24 @@ mod tests {
         assert_eq!(id.model, "100000");
         assert_eq!(id.sensor_version, "1.2");
         assert_eq!(id.extra, "101");
+    }
+
+    #[test]
+    fn version_reports_crc_and_metadata_requirements() {
+        let v12 = Version::new(1, 2);
+        let v13 = Version::new(1, 3);
+        let v14 = Version::new(1, 4);
+        let v20 = Version::new(2, 0);
+
+        assert!(!v12.requires_crc_support());
+        assert!(!v12.requires_metadata_support());
+        assert!(v13.requires_crc_support());
+        assert!(!v13.requires_metadata_support());
+        assert!(v14.requires_crc_support());
+        assert!(v14.requires_metadata_support());
+        assert!(v20.is_at_least(1, 4));
+        assert!(v20.requires_crc_support());
+        assert!(v20.requires_metadata_support());
     }
 
     #[test]

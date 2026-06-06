@@ -40,6 +40,18 @@ Likewise, identify-measurement commands should report the same timing and count
 as the matching measurement command without starting or replacing the pending
 measurement.
 
+## Advertised Version Requirements
+
+`IdentificationParts::compatibility` is a promise made by the sensor
+application. Use `Version::requires_crc_support()` and
+`Version::requires_metadata_support()` to check the SDI-12 feature thresholds:
+version 1.3 and newer sensors must support CRC measurement commands, and version
+1.4 and newer sensors must support metadata commands.
+
+The responder can route CRC and metadata commands, but it cannot prove that a
+handler's values, parameter catalog, or documented units are semantically
+complete for the advertised version.
+
 ## Retained Data
 
 The framework keeps the pending transfer kind and abort state, but the handler

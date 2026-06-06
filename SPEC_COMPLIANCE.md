@@ -77,7 +77,7 @@ Status legend:
 | 4.4.12 | CRC command produces same measurements as non-CRC variant. | Sensor/docs | Partial | `docs/sensor_handler_contract.md`; `crc_measurement_returns_same_values_as_non_crc_variant`; `crc_concurrent_and_continuous_commands_append_crc` | Framework carries CRC mode; handler owns semantic equivalence of measured values. |
 | 4.4.12.1 | CRC-16 algorithm initialized to zero with polynomial `0xA001`. | Core | Implemented | CRC spec examples |  |
 | 4.4.12.2 | CRC encoded as three ASCII characters after data before CR/LF. | Core | Implemented | CRC spec examples; `crc_ascii_round_trips` |  |
-| 4.4.12 | Version 1.3+ sensors must support CRCs. | Sensor/compliance | Partial | Sensor can respond with CRC | Compliance profile planned. |
+| 4.4.12 | Version 1.3+ sensors must support CRCs. | Sensor/compliance | Partial | `Version::requires_crc_support`; `version_reports_crc_and_metadata_requirements`; sensor CRC response tests; `docs/sensor_handler_contract.md` | Core exposes the advertised-version threshold and responder routes CRC commands; handler semantic compliance remains device responsibility. |
 
 ## Extended And Transparent Commands
 
@@ -124,7 +124,7 @@ Status legend:
 | 6.2.3 | Metadata response through semicolon max 75 chars. | Core/sensor | Implemented | `enforces_metadata_response_length_and_field_rules` | CRC characters and CRLF are excluded from the 75-character data-part limit. |
 | 6.2.3 | Invalid parameter returns address-only response, with CRC if expected. | Sensor/core | Implemented | `writes_metadata_invalid_parameter_response_with_optional_crc`; `metadata_invalid_parameter_uses_crc_when_command_requires_it` |  |
 | 6.2.3 | Continuous metadata is polled by incrementing parameter until invalid. | Recorder/sensor | Implemented | `polls_continuous_metadata_until_invalid_parameter`; `metadata_invalid_parameter_uses_crc_when_command_requires_it` | Recorder helper is callback-based so borrowed CSV fields do not escape the reusable read buffer. |
-| 6.3 | Version 1.4 sensors must support metadata commands. | Sensor/compliance | Partial | Handler hook exists | Compliance profile planned. |
+| 6.3 | Version 1.4 sensors must support metadata commands. | Sensor/compliance | Partial | `Version::requires_metadata_support`; `version_reports_crc_and_metadata_requirements`; `metadata_command_returns_csv_response`; `docs/sensor_handler_contract.md` | Core exposes the advertised-version threshold and responder routes metadata commands; handler parameter catalog completeness remains device responsibility. |
 | 6.3 | Recorder transparent mode is sufficient metadata support. | Recorder | Partial | `transparent_command`; `async_transparent_command_relays_response`; `transparent_extended_text_reads_until_etx`; `async_transparent_extended_text_reads_until_etx` | Transparent mode supports blocking and async single-line or multi-line responses; strict timing remains adapter-dependent. |
 
 ## Timing And Flow Control
