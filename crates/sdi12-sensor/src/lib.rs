@@ -1867,6 +1867,20 @@ mod tests {
     }
 
     #[test]
+    fn identify_high_volume_reports_status_without_starting_transfer() {
+        let mut responder = Responder::new(MockSensor::new());
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0IHA!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000002\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0IHB!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0005004\r\n"));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[test]
     fn unsupported_high_volume_commands_return_zero_count_status() {
         let mut responder = Responder::new(UnsupportedSensor);
 

@@ -2215,6 +2215,53 @@ mod tests {
         assert!(recorder.into_inner().written_bytes().starts_with(b"0A1!"));
     }
 
+    #[test]
+    fn identify_measurement_supports_indexed_and_high_volume_status_widths() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00003\r\n");
+        bus.push_bytes(b"000012\r\n");
+        bus.push_bytes(b"0000007\r\n");
+        bus.push_bytes(b"0005008\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 16> = Vec::new();
+
+        let indexed = recorder
+            .identify_measurement(
+                address,
+                MeasurementKind::Measurement {
+                    index: 1,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        let concurrent = recorder
+            .identify_measurement(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 5,
+                    crc: true,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        let high_volume_ascii = recorder
+            .identify_measurement(address, MeasurementKind::HighVolumeAscii, &mut buf)
+            .unwrap();
+        let high_volume_binary = recorder
+            .identify_measurement(address, MeasurementKind::HighVolumeBinary, &mut buf)
+            .unwrap();
+
+        assert_eq!(indexed.count, 3);
+        assert_eq!(concurrent.count, 12);
+        assert_eq!(high_volume_ascii.count, 7);
+        assert_eq!(high_volume_binary.seconds, 5);
+        assert_eq!(high_volume_binary.count, 8);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0IM1!0ICC5!0IHA!0IHB!");
+    }
+
     #[cfg(feature = "async")]
     #[test]
     fn async_change_address_accepts_new_or_original_address_response() {
@@ -2233,6 +2280,27 @@ mod tests {
         assert_eq!(unchanged, zero);
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0A1!0A1!");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_identify_measurement_supports_high_volume_status_width() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000007\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 16> = Vec::new();
+
+        let status = block_on(recorder.identify_measurement(
+            address,
+            MeasurementKind::HighVolumeAscii,
+            &mut buf,
+        ))
+        .unwrap();
+
+        assert_eq!(status.count, 7);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0IHA!");
     }
 
     #[test]
