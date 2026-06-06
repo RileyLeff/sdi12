@@ -67,6 +67,20 @@ Responder mode on a non-real-time OS should be considered unvalidated until the
 target hardware and driver prove break detection, idle detection, response
 latency, and release timing.
 
+## Linux GPIO Adapters
+
+The `sdi12-adapter-linux-gpio` crate is intended for full Linux boards that can
+access a GPIO line through the GPIO character device. Its core bus is generic
+over a semantic line backend so tests can verify SDI-12 frame timing without
+hardware. On Linux, the crate includes a `gpiocdev` backend that can reconfigure
+the line as output for marking/spacing and as input for release.
+
+This is a best-effort userspace adapter. Before using it as a recorder, validate
+break duration, bit periods, line release, electrical inversion, and response
+sampling on the target board. Before using it as a responder, also validate
+break detection, idle detection, first-byte latency, and scheduling jitter under
+the target OS load.
+
 ## MCU Adapters
 
 For STM32, ESP32, RP2040/RP2350, and similar MCUs, prefer a small adapter crate

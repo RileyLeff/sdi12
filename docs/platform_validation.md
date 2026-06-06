@@ -22,8 +22,7 @@ Tooling:
 
 - Rust stable toolchain for the SBC target.
 - `libgpiod` command-line tools or equivalent GPIO inspection utility.
-- Future candidate crates: `gpiod`, `gpio-cdev`, or `linux-embedded-hal` plus
-  `sdi12-adapter-bitbang`.
+- `sdi12-adapter-linux-gpio` with its Linux `gpiocdev` backend.
 
 Validation procedure:
 
@@ -35,14 +34,19 @@ Validation procedure:
 
 Current confidence:
 
-- Protocol and bitbang transmit waveforms are covered by fake/unit tests.
+- `sdi12-adapter-linux-gpio` compiles on host platforms and has fake-time tests
+  for semantic GPIO drive/release, 7E1 transmit, 7E1 receive, parity/framing
+  event mapping, and break/idle duration measurement.
+- The Linux `gpiocdev` backend is implemented behind `cfg(target_os = "linux")`
+  and includes a recorder hardware example.
 - Linux userspace scheduling and GPIO edge timing are not yet proven.
 
 Resume criteria:
 
-- Pick one GPIO backend crate.
-- Add a recorder-only adapter or example that compiles on Linux.
-- Record timing captures and update `SPEC_COMPLIANCE.md`.
+- Run `cargo run -p sdi12-adapter-linux-gpio --example gpiocdev_recorder -- /dev/gpiochip0 <offset> <address>` on a Linux SBC with the external SDI-12 interface circuit.
+- Record break, bit-period, release, and response timing captures.
+- Update `SPEC_COMPLIANCE.md` with hardware evidence and decide whether the
+  adapter is recorder-only or best-effort responder-capable on that target.
 
 ## Raspberry Pi `rppal` Adapter
 

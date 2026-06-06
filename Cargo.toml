@@ -3,6 +3,7 @@ members = [
     "crates/sdi12",
     "crates/sdi12-adapter-bitbang",
     "crates/sdi12-adapter-embedded-io",
+    "crates/sdi12-adapter-linux-gpio",
     "crates/sdi12-adapter-packed-uart",
     "crates/sdi12-adapter-serialport",
     "crates/sdi12-core",
@@ -22,6 +23,7 @@ heapless = { version = "0.9.3", default-features = false }
 embedded-io = { version = "0.7.1", default-features = false }
 embedded-io-async = { version = "0.7.0", default-features = false }
 embedded-hal = { version = "1.0.0", default-features = false }
+gpiocdev = { version = "0.8.0", default-features = false, features = ["uapi_v2"] }
 nb = "1.1.0"
 proptest = "1.11.0"
 serialport = { version = "4.9.0", default-features = false }
@@ -31,5 +33,6 @@ sdi12-recorder = { path = "crates/sdi12-recorder", version = "0.1.0", default-fe
 sdi12-sensor = { path = "crates/sdi12-sensor", version = "0.1.0", default-features = false }
 sdi12-adapter-bitbang = { path = "crates/sdi12-adapter-bitbang", version = "0.1.0", default-features = false }
 sdi12-adapter-embedded-io = { path = "crates/sdi12-adapter-embedded-io", version = "0.1.0", default-features = false }
+sdi12-adapter-linux-gpio = { path = "crates/sdi12-adapter-linux-gpio", version = "0.1.0", default-features = false }
 sdi12-adapter-packed-uart = { path = "crates/sdi12-adapter-packed-uart", version = "0.1.0", default-features = false }
 sdi12-adapter-serialport = { path = "crates/sdi12-adapter-serialport", version = "0.1.0", default-features = false }

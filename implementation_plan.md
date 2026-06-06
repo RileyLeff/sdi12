@@ -55,6 +55,7 @@ Implemented crates:
 - `sdi12-sensor`: initial responder framework, address handling, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior.
 - `sdi12-adapter-bitbang`: opt-in `embedded-hal` GPIO/delay transmit adapter for recorder breaks and bit-banged writes.
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.
+- `sdi12-adapter-linux-gpio`: opt-in best-effort Linux GPIO adapter with semantic line backend, fake-time tests, and Linux `gpiocdev` backend for hardware validation.
 - `sdi12-adapter-packed-uart`: opt-in adapter wrapper that packs 7E1 ASCII traffic into raw 8N1 bytes and passes binary traffic through.
 - `sdi12-adapter-serialport`: opt-in `std` host serial adapter for 1200-baud 7E1/8N1 frame switching, byte I/O, and serial break control.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and sensor APIs behind opt-in features.
@@ -446,11 +447,12 @@ Use case:
 Dependencies:
 
 - `std`.
-- A Linux GPIO backend such as `gpio-cdev` or `libgpiod` bindings.
+- `gpiocdev` as the first Linux GPIO character-device backend.
 - A monotonic clock/timer suitable for fake-time tests and best-effort real-time delays.
 
 Capabilities:
 
+- Implemented as `sdi12-adapter-linux-gpio` with a semantic line backend, fake-time tests, and a Linux `gpiocdev` backend.
 - Recorder support where line drive/release, break generation, and read timing can be implemented reliably enough.
 - Potential sensor/responder support when break and idle detection are available and timing can be validated on the target OS/kernel.
 - Useful for Raspberry Pi deployments where a full Linux computer is the logger/controller.
@@ -643,7 +645,7 @@ Before first public release:
 - How should we model bus contention in adapters that cannot directly detect it?
 - What hardware should be used for the first hardware-in-loop test setup?
 - Should Raspberry Pi responder mode use userspace GPIO, UART plus helper GPIO, a small companion MCU/PIO-style peripheral, or a kernel/daemon-assisted approach?
-- Which Linux GPIO backend should be the default: `gpio-cdev`, `libgpiod`, `rppal`, or multiple adapters?
+- Should Linux GPIO grow additional backends beyond the first `gpiocdev` implementation, such as direct `libgpiod` bindings or an `rppal`-specific adapter?
 
 ## Near-Term Milestones
 
