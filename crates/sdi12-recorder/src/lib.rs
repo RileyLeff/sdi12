@@ -647,6 +647,7 @@ where
         let mut values = Vec::new();
         let mut packets = 0u16;
         let mut data_type = None;
+        let mut mixed_data_types = false;
 
         if session.status.count == 0 {
             return Ok(CollectedBinaryData {
@@ -664,9 +665,10 @@ where
             }
             if let Some(expected) = data_type {
                 if packet.data_type != expected {
-                    return Err(Error::Protocol(ProtocolError::InvalidValue));
+                    data_type = None;
+                    mixed_data_types = true;
                 }
-            } else {
+            } else if !mixed_data_types {
                 data_type = Some(packet.data_type);
             }
 
@@ -1636,6 +1638,39 @@ mod tests {
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+
+    #[test]
+    fn collects_high_volume_binary_values_with_mixed_packet_types() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000002\r\n");
+
+        let mut packet0: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_values_packet(address, &[BinaryValue::I16(-1)], &mut packet0)
+            .unwrap();
+        bus.push_bytes(packet0.as_slice());
+
+        let mut packet1: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_values_packet(address, &[BinaryValue::F32(1.5)], &mut packet1)
+            .unwrap();
+        bus.push_bytes(packet1.as_slice());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let data = recorder
+            .collect_binary::<4, 4, 32>(address, &mut buf)
+            .unwrap();
+
+        assert_eq!(
+            data.values.as_slice(),
+            &[BinaryValue::I16(-1), BinaryValue::F32(1.5)]
+        );
+        assert_eq!(data.packets, 2);
+        assert_eq!(data.data_type, None);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0HB!0DB0!0DB1!");
     }
 
     #[test]
