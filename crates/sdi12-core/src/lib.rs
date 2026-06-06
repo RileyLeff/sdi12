@@ -1455,6 +1455,7 @@ pub fn parse_binary_packet(input: &[u8]) -> Result<BinaryPacket<'_>> {
     if input.len() != expected_len {
         return Err(Error::PacketSizeMismatch);
     }
+    validate_binary_packet_shape(data_type, usize::from(packet_size))?;
 
     Ok(BinaryPacket {
         address,
@@ -1610,6 +1611,7 @@ pub fn write_binary_packet<const N: usize>(
     if payload.len() > MAX_HIGH_VOLUME_BINARY_PAYLOAD {
         return Err(Error::PayloadTooLarge);
     }
+    validate_binary_packet_shape(data_type, payload.len())?;
     out.push(address.as_byte()).map_err(|_| Error::TooLong)?;
     let packet_size = (payload.len() as u16).to_le_bytes();
     out.extend_from_slice(&packet_size)
@@ -1657,6 +1659,15 @@ pub fn write_binary_values_packet<const N: usize>(
     let crc = crc16(out.as_slice()).to_le_bytes();
     out.extend_from_slice(&crc).map_err(|_| Error::TooLong)?;
     Ok(())
+}
+
+fn validate_binary_packet_shape(data_type: BinaryDataType, payload_len: usize) -> Result<()> {
+    let invalid_request = matches!(data_type, BinaryDataType::InvalidRequest);
+    if invalid_request == (payload_len == 0) {
+        Ok(())
+    } else {
+        Err(Error::InvalidValue)
+    }
 }
 
 pub fn crc16(bytes: &[u8]) -> u16 {
@@ -2531,6 +2542,30 @@ mod tests {
         assert_eq!(packet.packet_size, 0);
         assert_eq!(packet.data_type, BinaryDataType::InvalidRequest);
 
+        let mut invalid_request_with_payload: Vec<u8, 16> = Vec::new();
+        assert_eq!(
+            write_binary_packet(
+                Address::zero(),
+                BinaryDataType::InvalidRequest,
+                &[0xff],
+                &mut invalid_request_with_payload,
+            ),
+            Err(Error::InvalidValue)
+        );
+        assert!(invalid_request_with_payload.is_empty());
+
+        let mut typed_empty_packet: Vec<u8, 16> = Vec::new();
+        assert_eq!(
+            write_binary_packet(
+                Address::zero(),
+                BinaryDataType::I16,
+                &[],
+                &mut typed_empty_packet
+            ),
+            Err(Error::InvalidValue)
+        );
+        assert!(typed_empty_packet.is_empty());
+
         let mut mixed: Vec<u8, 32> = Vec::new();
         assert_eq!(
             write_binary_values_packet(
@@ -2541,6 +2576,41 @@ mod tests {
             Err(Error::InvalidValue)
         );
         assert!(mixed.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_binary_empty_packet_shapes() {
+        fn packet_with_crc<const N: usize>(bytes: &[u8], out: &mut Vec<u8, N>) {
+            out.extend_from_slice(bytes).unwrap();
+            let crc = crc16(out.as_slice()).to_le_bytes();
+            out.extend_from_slice(&crc).unwrap();
+        }
+
+        let mut invalid_request_with_payload: Vec<u8, 8> = Vec::new();
+        packet_with_crc(
+            &[
+                Address::zero().as_byte(),
+                1,
+                0,
+                BinaryDataType::InvalidRequest.code(),
+                0xff,
+            ],
+            &mut invalid_request_with_payload,
+        );
+        assert_eq!(
+            parse_binary_packet(invalid_request_with_payload.as_slice()),
+            Err(Error::InvalidValue)
+        );
+
+        let mut typed_empty_packet: Vec<u8, 8> = Vec::new();
+        packet_with_crc(
+            &[Address::zero().as_byte(), 0, 0, BinaryDataType::I16.code()],
+            &mut typed_empty_packet,
+        );
+        assert_eq!(
+            parse_binary_packet(typed_empty_packet.as_slice()),
+            Err(Error::InvalidValue)
+        );
     }
 
     #[test]
