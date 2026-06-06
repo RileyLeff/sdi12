@@ -155,6 +155,7 @@ Status legend:
 | Plan | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Plan | Facade crate re-exports core crates and gates recorder/sensor APIs behind features. | Facade | Implemented | `sdi12` crate; workspace feature checks | Adapter re-exports are opt-in facade features. |
+| Plan | Async bus traits are opt-in and expose recorder/responder timing capabilities. | Bus | Partial | `AsyncBus`; `AsyncMonotonicClock`; `AsyncResponderBus`; `async_fake_bus_mirrors_blocking_capabilities` | Async transport boundary now mirrors event, break, idle, frame-mode, delay, and clock capabilities; async recorder/sensor workflow APIs remain planned. |
 | Plan | Generic bitbang adapter. | Adapter | Partial | `sdi12-adapter-bitbang`; `break_drives_spacing_then_releases_to_marking`; `writes_ascii_as_7e1_negative_logic_waveform`; `binary_mode_writes_raw_8n1_bits`; `std_delay_supports_host_side_bitbang_construction` | Transmit-side only; reads, edge timing, and sensor mode require target-specific timing support. |
 | Plan | Packed UART adapter. | Adapter | Partial | `sdi12-adapter-packed-uart`; `FrameMode::PackedAscii7E1Over8N1`; packed adapter tests | Hardware UART break/line-release validation still adapter/platform dependent. |
 | Plan | Embedded-io adapter. | Adapter | Partial | `sdi12-adapter-embedded-io`; `reads_and_writes_bytes_over_embedded_io` | Byte-stream only; recorder/sensor use still requires composition with break/line-control capabilities. |

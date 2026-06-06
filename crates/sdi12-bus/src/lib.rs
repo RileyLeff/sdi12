@@ -217,6 +217,13 @@ pub trait AsyncBus: ErrorType {
     async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
     async fn flush(&mut self) -> Result<(), Self::Error>;
 
+    async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        Ok(match self.read_byte(timeout).await? {
+            Some(byte) => BusEvent::Byte(byte),
+            None => BusEvent::Timeout,
+        })
+    }
+
     async fn send_break(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Spacing).await?;
         self.delay(RECORDER_FLOWCHART_BREAK).await?;
@@ -243,8 +250,15 @@ pub trait AsyncBus: ErrorType {
 }
 
 #[cfg(feature = "async")]
+pub trait AsyncMonotonicClock: ErrorType {
+    async fn now(&mut self) -> Result<Duration, Self::Error>;
+}
+
+#[cfg(feature = "async")]
 pub trait AsyncResponderBus: AsyncBus {
     async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error>;
+    async fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
+    async fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
 }
 
 pub trait SerialLike {
@@ -467,6 +481,69 @@ pub mod fake {
             })
         }
     }
+
+    #[cfg(feature = "async")]
+    impl AsyncBus for FakeBus {
+        async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            SetFrameMode::set_frame_mode(self, mode)
+        }
+
+        async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+            DriveLine::drive_line(self, state)
+        }
+
+        async fn release_line(&mut self) -> Result<(), Self::Error> {
+            ReleaseLine::release_line(self)
+        }
+
+        async fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            Delay::delay(self, duration)
+        }
+
+        async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+            WriteByte::write_byte(self, byte)
+        }
+
+        async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            ReadByte::read_byte(self, timeout)
+        }
+
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            Flush::flush(self)
+        }
+
+        async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            ReadByte::read_event(self, timeout)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl AsyncMonotonicClock for FakeBus {
+        async fn now(&mut self) -> Result<Duration, Self::Error> {
+            MonotonicClock::now(self)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl AsyncResponderBus for FakeBus {
+        async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            WaitForEvent::wait_for_event(self, timeout)
+        }
+
+        async fn wait_for_break(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<Duration>, Self::Error> {
+            DetectBreak::wait_for_break(self, timeout)
+        }
+
+        async fn wait_for_idle(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<Duration>, Self::Error> {
+            DetectIdle::wait_for_idle(self, timeout)
+        }
+    }
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -474,10 +551,34 @@ mod tests {
     use super::*;
     use fake::{FakeBus, WriteOp};
 
+    #[cfg(feature = "async")]
+    struct NoopWaker;
+
+    #[cfg(feature = "async")]
+    impl std::task::Wake for NoopWaker {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+
+    #[cfg(feature = "async")]
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+        let mut context = std::task::Context::from_waker(&waker);
+        let mut future = std::boxed::Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                std::task::Poll::Ready(output) => return output,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
     #[test]
     fn break_drives_spacing_then_releases() {
         let mut bus = FakeBus::new();
-        bus.send_break().unwrap();
+        SendBreak::send_break(&mut bus).unwrap();
         assert_eq!(
             bus.writes(),
             &[
@@ -491,12 +592,11 @@ mod tests {
     #[test]
     fn write_all_records_frame_mode() {
         let mut bus = FakeBus::new();
-        bus.write_all(FrameMode::Binary8N1, &[1, 2]).unwrap();
+        BlockingBus::write_all(&mut bus, FrameMode::Binary8N1, &[1, 2]).unwrap();
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
         assert_eq!(bus.written_bytes(), vec![1, 2]);
 
-        bus.write_all(FrameMode::PackedAscii7E1Over8N1, &[3])
-            .unwrap();
+        BlockingBus::write_all(&mut bus, FrameMode::PackedAscii7E1Over8N1, &[3]).unwrap();
         assert_eq!(
             bus.current_frame_mode(),
             Some(FrameMode::PackedAscii7E1Over8N1)
@@ -506,7 +606,7 @@ mod tests {
     #[test]
     fn fake_bus_timestamps_writes_and_advances_byte_time() {
         let mut bus = FakeBus::new();
-        bus.write_all(FrameMode::Ascii7E1, b"0!").unwrap();
+        BlockingBus::write_all(&mut bus, FrameMode::Ascii7E1, b"0!").unwrap();
 
         let byte_starts: Vec<_> = bus
             .write_records()
@@ -535,18 +635,18 @@ mod tests {
         let mut bus = FakeBus::new();
         bus.push_event(BusEvent::Break(BREAK_MIN));
         assert_eq!(
-            bus.wait_for_break(SENSOR_WAKE_MAX).unwrap(),
+            DetectBreak::wait_for_break(&mut bus, SENSOR_WAKE_MAX).unwrap(),
             Some(BREAK_MIN)
         );
 
         bus.push_event(BusEvent::Idle(LOW_POWER_IDLE));
         assert_eq!(
-            bus.wait_for_idle(SENSOR_WAKE_MAX).unwrap(),
+            DetectIdle::wait_for_idle(&mut bus, SENSOR_WAKE_MAX).unwrap(),
             Some(LOW_POWER_IDLE)
         );
 
         assert_eq!(
-            bus.wait_for_event(SENSOR_WAKE_MAX).unwrap(),
+            WaitForEvent::wait_for_event(&mut bus, SENSOR_WAKE_MAX).unwrap(),
             BusEvent::Timeout
         );
     }
@@ -556,9 +656,12 @@ mod tests {
         let mut bus = FakeBus::new();
         assert_eq!(bus.current_time(), Duration::zero());
 
-        bus.delay(Duration::from_millis(10)).unwrap();
+        Delay::delay(&mut bus, Duration::from_millis(10)).unwrap();
         assert_eq!(bus.current_time(), Duration::from_millis(10));
-        assert_eq!(bus.now().unwrap(), Duration::from_millis(10));
+        assert_eq!(
+            MonotonicClock::now(&mut bus).unwrap(),
+            Duration::from_millis(10)
+        );
         assert_eq!(
             bus.current_time().saturating_sub(Duration::from_millis(7)),
             Duration::from_millis(3)
@@ -569,11 +672,17 @@ mod tests {
         );
 
         bus.push_read(fake::ReadOp::Byte(b'0'));
-        assert_eq!(bus.read_byte(RESPONSE_START_MAX).unwrap(), Some(b'0'));
+        assert_eq!(
+            ReadByte::read_byte(&mut bus, RESPONSE_START_MAX).unwrap(),
+            Some(b'0')
+        );
         assert_eq!(bus.current_time(), Duration::from_millis(10));
 
         bus.push_read(fake::ReadOp::Timeout);
-        assert_eq!(bus.read_byte(RESPONSE_START_MAX).unwrap(), None);
+        assert_eq!(
+            ReadByte::read_byte(&mut bus, RESPONSE_START_MAX).unwrap(),
+            None
+        );
         assert_eq!(
             bus.current_time(),
             Duration::from_millis(10).saturating_add(RESPONSE_START_MAX)
@@ -589,20 +698,62 @@ mod tests {
         bus.push_read(fake::ReadOp::Byte(b'0'));
 
         assert_eq!(
-            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            ReadByte::read_event(&mut bus, RESPONSE_START_MAX).unwrap(),
             BusEvent::ParityError
         );
         assert_eq!(
-            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            ReadByte::read_event(&mut bus, RESPONSE_START_MAX).unwrap(),
             BusEvent::FramingError
         );
         assert_eq!(
-            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            ReadByte::read_event(&mut bus, RESPONSE_START_MAX).unwrap(),
             BusEvent::BusContention
         );
         assert_eq!(
-            bus.read_event(RESPONSE_START_MAX).unwrap(),
+            ReadByte::read_event(&mut bus, RESPONSE_START_MAX).unwrap(),
             BusEvent::Byte(b'0')
         );
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_fake_bus_mirrors_blocking_capabilities() {
+        let mut bus = FakeBus::new();
+        bus.push_read(fake::ReadOp::ParityError);
+        bus.push_event(BusEvent::Break(BREAK_MIN));
+        bus.push_event(BusEvent::Idle(LOW_POWER_IDLE));
+
+        block_on(async {
+            AsyncBus::send_break(&mut bus).await.unwrap();
+            AsyncBus::write_all(&mut bus, FrameMode::Binary8N1, &[1, 2])
+                .await
+                .unwrap();
+            assert_eq!(
+                AsyncBus::read_event(&mut bus, RESPONSE_START_MAX)
+                    .await
+                    .unwrap(),
+                BusEvent::ParityError
+            );
+            assert_eq!(
+                AsyncResponderBus::wait_for_break(&mut bus, SENSOR_WAKE_MAX)
+                    .await
+                    .unwrap(),
+                Some(BREAK_MIN)
+            );
+            assert_eq!(
+                AsyncResponderBus::wait_for_idle(&mut bus, SENSOR_WAKE_MAX)
+                    .await
+                    .unwrap(),
+                Some(LOW_POWER_IDLE)
+            );
+            assert_eq!(
+                AsyncMonotonicClock::now(&mut bus).await.unwrap(),
+                bus.current_time()
+            );
+        });
+
+        assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+        assert_eq!(bus.written_bytes(), vec![1, 2]);
+        assert!(bus.writes().contains(&WriteOp::Drive(LineState::Spacing)));
     }
 }
