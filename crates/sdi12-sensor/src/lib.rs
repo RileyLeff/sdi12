@@ -1203,6 +1203,61 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct RetainedSensor {
+        generation: u8,
+        start_calls: u8,
+    }
+
+    impl SensorHandler for RetainedSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "RETAIN",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan::immediate(1))
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.start_calls += 1;
+            self.generation = self.generation.saturating_add(1);
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            let value = match self.generation {
+                0 => "+0",
+                1 => "+1",
+                2 => "+2",
+                _ => "+9",
+            };
+            out.push(AsciiValue::new(value).unwrap()).ok();
+            Ok(())
+        }
+    }
+
     #[test]
     fn responds_to_basic_commands() {
         let mut responder = Responder::new(MockSensor::new());
@@ -1337,6 +1392,23 @@ mod tests {
 
         let (_, response) = responder.handle_command::<8, 64>(b"0D2!").unwrap();
         assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[test]
+    fn repeated_d_commands_return_retained_data_until_next_measurement() {
+        let mut responder = Responder::new(RetainedSensor::default());
+
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+        let (_, first) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        let (_, repeated) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+        let (_, replaced) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(first.as_ascii(), Some("0+1\r\n"));
+        assert_eq!(repeated.as_ascii(), Some("0+1\r\n"));
+        assert_eq!(replaced.as_ascii(), Some("0+2\r\n"));
+        let sensor = responder.into_inner();
+        assert_eq!(sensor.start_calls, 2);
     }
 
     #[test]
