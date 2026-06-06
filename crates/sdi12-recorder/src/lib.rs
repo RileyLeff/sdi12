@@ -128,6 +128,179 @@ impl MeasurementSession {
     }
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct ScheduledMeasurement {
+    pub session: MeasurementSession,
+    pub started_at: Duration,
+    pub ready_at: Duration,
+}
+
+impl ScheduledMeasurement {
+    pub const fn ready_for_data(self) -> bool {
+        self.session.ready_for_data()
+    }
+
+    pub const fn requires_recorder_lockout(self) -> bool {
+        self.session.requires_recorder_lockout()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum SchedulerError {
+    Full,
+    RecorderLockout { address: Address, until: Duration },
+    SameSensorBusy { address: Address },
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RecorderLockout {
+    pub address: Address,
+    pub until: Duration,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MeasurementScheduler<const N: usize> {
+    sessions: Vec<ScheduledMeasurement, N>,
+}
+
+impl<const N: usize> Default for MeasurementScheduler<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> MeasurementScheduler<N> {
+    pub const fn new() -> Self {
+        Self {
+            sessions: Vec::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.sessions.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+
+    pub fn sessions(&self) -> &[ScheduledMeasurement] {
+        self.sessions.as_slice()
+    }
+
+    pub fn session(&self, index: usize) -> Option<&ScheduledMeasurement> {
+        self.sessions.get(index)
+    }
+
+    pub fn insert(
+        &mut self,
+        session: MeasurementSession,
+        started_at: Duration,
+    ) -> core::result::Result<usize, SchedulerError> {
+        if let Some(lockout) = self.lockout() {
+            return Err(SchedulerError::RecorderLockout {
+                address: lockout.address,
+                until: lockout.until,
+            });
+        }
+        if self.sessions.iter().any(|scheduled| {
+            scheduled.session.address == session.address && !scheduled.ready_for_data()
+        }) {
+            return Err(SchedulerError::SameSensorBusy {
+                address: session.address,
+            });
+        }
+
+        let ready_at = started_at.saturating_add(Duration::from_millis(
+            u64::from(session.status.seconds) * 1_000,
+        ));
+        let index = self.sessions.len();
+        self.sessions
+            .push(ScheduledMeasurement {
+                session,
+                started_at,
+                ready_at,
+            })
+            .map_err(|_| SchedulerError::Full)?;
+        Ok(index)
+    }
+
+    pub fn refresh(&mut self, now: Duration) {
+        for scheduled in &mut self.sessions {
+            if now >= scheduled.ready_at {
+                match scheduled.session.readiness {
+                    MeasurementReadiness::WaitingForServiceRequest
+                    | MeasurementReadiness::WaitingForProcessingTime => {
+                        scheduled.session.readiness = MeasurementReadiness::ProcessingTimeElapsed;
+                    }
+                    MeasurementReadiness::Immediate
+                    | MeasurementReadiness::ServiceRequestReceived
+                    | MeasurementReadiness::ProcessingTimeElapsed => {}
+                }
+            }
+        }
+    }
+
+    pub fn record_service_request(&mut self, address: Address) -> bool {
+        let Some(scheduled) = self.sessions.iter_mut().find(|scheduled| {
+            scheduled.session.address == address
+                && matches!(
+                    scheduled.session.readiness,
+                    MeasurementReadiness::WaitingForServiceRequest
+                )
+        }) else {
+            return false;
+        };
+        scheduled.session.readiness = MeasurementReadiness::ServiceRequestReceived;
+        true
+    }
+
+    pub fn lockout(&self) -> Option<RecorderLockout> {
+        self.sessions
+            .iter()
+            .find(|scheduled| scheduled.requires_recorder_lockout())
+            .map(|scheduled| RecorderLockout {
+                address: scheduled.session.address,
+                until: scheduled.ready_at,
+            })
+    }
+
+    pub fn allows_command_to(&self, address: Address) -> bool {
+        if self.lockout().is_some() {
+            return false;
+        }
+        !self.sessions.iter().any(|scheduled| {
+            scheduled.session.address == address && !scheduled.session.ready_for_data()
+        })
+    }
+
+    pub fn next_deadline(&self) -> Option<Duration> {
+        self.sessions
+            .iter()
+            .filter(|scheduled| !scheduled.session.ready_for_data())
+            .map(|scheduled| scheduled.ready_at)
+            .min()
+    }
+
+    pub fn next_ready_index(&self) -> Option<usize> {
+        self.sessions
+            .iter()
+            .position(|scheduled| scheduled.session.ready_for_data())
+    }
+
+    pub fn remove(&mut self, index: usize) -> Option<ScheduledMeasurement> {
+        if index < self.sessions.len() {
+            Some(self.sessions.remove(index))
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Recorder<B> {
     bus: B,
     retries: RetryPolicy,
@@ -2506,6 +2679,145 @@ mod tests {
         assert!(
             bus.writes()
                 .contains(&WriteOp::Delay(Duration::from_millis(5_000)))
+        );
+    }
+
+    #[test]
+    fn scheduler_tracks_nonconcurrent_lockout_until_service_request_or_ttt() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00021\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        let started_at = recorder.bus_mut().current_time();
+
+        let mut scheduler = MeasurementScheduler::<4>::new();
+        scheduler.insert(session, started_at).unwrap();
+        assert_eq!(
+            scheduler.lockout(),
+            Some(RecorderLockout {
+                address,
+                until: started_at.saturating_add(Duration::from_millis(2_000)),
+            })
+        );
+        assert!(!scheduler.allows_command_to(Address::new(b'1').unwrap()));
+
+        scheduler.refresh(started_at.saturating_add(Duration::from_millis(1_999)));
+        assert!(scheduler.lockout().is_some());
+
+        assert!(scheduler.record_service_request(address));
+        assert_eq!(scheduler.lockout(), None);
+        assert_eq!(scheduler.next_ready_index(), Some(0));
+        assert_eq!(
+            scheduler.sessions()[0].session.readiness(),
+            MeasurementReadiness::ServiceRequestReceived
+        );
+    }
+
+    #[test]
+    fn scheduler_allows_concurrent_overlap_and_polls_after_processing_time() {
+        let first = Address::zero();
+        let second = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"000301\r\n");
+        bus.push_bytes(b"100501\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let mut scheduler = MeasurementScheduler::<4>::new();
+
+        let first_session = recorder
+            .start_measurement_session(
+                first,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        let first_started_at = recorder.bus_mut().current_time();
+        scheduler.insert(first_session, first_started_at).unwrap();
+
+        assert_eq!(scheduler.lockout(), None);
+        assert!(scheduler.allows_command_to(second));
+        assert!(!scheduler.allows_command_to(first));
+
+        let second_session = recorder
+            .start_measurement_session(
+                second,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+        let second_started_at = recorder.bus_mut().current_time();
+        scheduler.insert(second_session, second_started_at).unwrap();
+
+        scheduler.refresh(first_started_at.saturating_add(Duration::from_millis(2_999)));
+        assert_eq!(scheduler.next_ready_index(), None);
+
+        scheduler.refresh(first_started_at.saturating_add(Duration::from_millis(3_000)));
+        assert_eq!(scheduler.next_ready_index(), Some(0));
+        assert_eq!(
+            scheduler.sessions()[0].session.readiness(),
+            MeasurementReadiness::ProcessingTimeElapsed
+        );
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(second_started_at.saturating_add(Duration::from_millis(5_000)))
+        );
+    }
+
+    #[test]
+    fn scheduler_rejects_full_and_same_sensor_busy_insertions() {
+        let address = Address::zero();
+        let session = MeasurementSession {
+            address,
+            kind: MeasurementKind::HighVolumeAscii,
+            status: MeasurementStatus {
+                address,
+                seconds: 1,
+                count: 1,
+            },
+            readiness: MeasurementReadiness::WaitingForProcessingTime,
+        };
+
+        let mut scheduler = MeasurementScheduler::<1>::new();
+        scheduler.insert(session, Duration::zero()).unwrap();
+        assert_eq!(
+            scheduler
+                .insert(session, Duration::from_millis(1))
+                .unwrap_err(),
+            SchedulerError::SameSensorBusy { address }
+        );
+
+        let other = Address::new(b'1').unwrap();
+        let other_session = MeasurementSession {
+            address: other,
+            status: MeasurementStatus {
+                address: other,
+                seconds: 0,
+                count: 0,
+            },
+            ..session
+        };
+        assert_eq!(
+            scheduler
+                .insert(other_session, Duration::zero())
+                .unwrap_err(),
+            SchedulerError::Full
         );
     }
 

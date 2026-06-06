@@ -62,6 +62,10 @@ The convenience `collect_ascii` path uses the same session state internally.
 Applications with their own schedulers can call `start_measurement_session`,
 inspect readiness/lockout state, call `wait_for_measurement_ready`, and then
 collect ASCII or high-volume binary data from the ready session.
+`MeasurementScheduler` provides a small no-std state helper for overlapping
+concurrent/high-volume measurements, tracking non-concurrent recorder lockout,
+recording service requests, and finding processing-time deadlines without
+forcing an application-level scheduling policy.
 
 Recorder transactions use a clock-backed Appendix B retry loop: retries wait at
 least the SDI-12 minimum after a command, stay inside the 87 ms no-break retry
