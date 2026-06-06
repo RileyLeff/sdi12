@@ -624,19 +624,42 @@ where
         address: Address,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedBinaryData<TOTAL>, B::Error> {
-        let status = self.start_high_volume_binary(address, buf)?;
-        if status.seconds > 0 {
-            self.bus
-                .delay(Duration::from_millis(u64::from(status.seconds) * 1_000))
-                .map_err(Error::Bus)?;
+        let mut session =
+            self.start_measurement_session(address, MeasurementKind::HighVolumeBinary, buf)?;
+        self.wait_for_measurement_ready(&mut session, buf)?;
+        self.collect_binary_from_session::<TOTAL, PACKET_VALUES, BUF>(&session, buf)
+    }
+
+    pub fn collect_binary_from_session<
+        const TOTAL: usize,
+        const PACKET_VALUES: usize,
+        const BUF: usize,
+    >(
+        &mut self,
+        session: &MeasurementSession,
+        buf: &mut Vec<u8, BUF>,
+    ) -> Result<CollectedBinaryData<TOTAL>, B::Error> {
+        if !session.ready_for_data() {
+            return Err(Error::MeasurementNotReady);
+        }
+        if !matches!(session.kind, MeasurementKind::HighVolumeBinary) {
+            return Err(Error::Protocol(ProtocolError::InvalidCommand));
         }
 
         let mut values = Vec::new();
         let mut packets = 0u16;
         let mut data_type = None;
 
+        if session.status.count == 0 {
+            return Ok(CollectedBinaryData {
+                values,
+                packets,
+                data_type,
+            });
+        }
+
         for index in 0..=sdi12_core::MAX_HIGH_VOLUME_ASCII_VALUES {
-            let packet = self.read_binary_packet(address, index, buf)?;
+            let packet = self.read_binary_packet(session.address, index, buf)?;
             packets += 1;
             if packet.data_type == BinaryDataType::InvalidRequest && packet.payload.is_empty() {
                 break;
@@ -653,14 +676,14 @@ where
             for value in decoded {
                 values.push(value).map_err(|_| Error::TooManyValues)?;
             }
-            if values.len() >= usize::from(status.count) {
+            if values.len() >= usize::from(session.status.count) {
                 break;
             }
         }
 
-        if values.len() < usize::from(status.count) {
+        if values.len() < usize::from(session.status.count) {
             return Err(Error::IncompleteData {
-                expected: status.count,
+                expected: session.status.count,
                 actual: values.len() as u16,
             });
         }
@@ -1490,6 +1513,43 @@ mod tests {
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+
+    #[test]
+    fn collect_binary_from_unready_session_reports_not_ready() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0005002\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let session = recorder
+            .start_measurement_session(address, MeasurementKind::HighVolumeBinary, &mut buf)
+            .unwrap();
+        let error = recorder
+            .collect_binary_from_session::<4, 4, 32>(&session, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::MeasurementNotReady);
+    }
+
+    #[test]
+    fn zero_count_binary_collection_does_not_send_data_command() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000000\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let data = recorder
+            .collect_binary::<4, 4, 32>(address, &mut buf)
+            .unwrap();
+
+        assert!(data.values.is_empty());
+        assert_eq!(data.packets, 0);
+        assert_eq!(data.data_type, None);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0HB!");
     }
 
     #[test]

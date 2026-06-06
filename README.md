@@ -53,7 +53,7 @@ processing-time wait that allows other-sensor traffic.
 The convenience `collect_ascii` path uses the same session state internally.
 Applications with their own schedulers can call `start_measurement_session`,
 inspect readiness/lockout state, call `wait_for_measurement_ready`, and then
-collect data from the ready session.
+collect ASCII or high-volume binary data from the ready session.
 
 ## Validation
 
