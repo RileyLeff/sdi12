@@ -28,6 +28,7 @@ software/protocol issues that need fixes.
 ### 1. High-volume binary responder output is not checked against advertised count
 
 Source: Codex-only.
+Fixed in `fcf8259`.
 
 Round 4 fixed advertised-count enforcement for ASCII `D` responses, but
 high-volume binary `DB` responses still bypass the invariant. Binary handlers
@@ -63,6 +64,7 @@ Likely fix direction:
 ### 2. Service-request deadline checks allow starting before `ttt` but completing after `ttt`
 
 Source: Codex-only.
+Fixed in `fcf8259`.
 
 The SDI-12 v1.4 spec says the entire service request must be returned before
 `ttt` seconds have elapsed. `service_request_outcome` returns `Ready` for any
@@ -108,3 +110,22 @@ Likely fix direction:
   real edge/break/idle timing, OS jitter, line release, contention, and
   target-specific adapters.
 
+## Resolution
+
+Commit `fcf8259` fixed both major findings.
+
+- Added `BinaryDataRequest` so binary handlers receive kind/index/count context,
+  and made sync/async responders reject high-volume binary packets that decode
+  to more values than advertised.
+- Made timed service-request helpers reserve wire time for the entire
+  `a<CR><LF>` response, including runtime mark-before-response where applicable,
+  and made recorder service-request waits use an absolute deadline for the
+  complete response.
+- Added blocking and async regression tests for binary over-count responses,
+  late service requests, recorder waits, and fake delayed-byte reads.
+
+Validation after the fix:
+
+- `env -u RUSTC_WRAPPER cargo test --workspace --all-features`
+- `env -u RUSTC_WRAPPER cargo check --workspace --no-default-features`
+- `env -u RUSTC_WRAPPER cargo clippy --workspace --all-targets --all-features -- -D warnings`
