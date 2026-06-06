@@ -51,7 +51,7 @@ Implemented crates:
 
 - `sdi12-core`: command/response parsing, CRC, ASCII values, metadata, high-volume binary packet parsing, and parity helpers.
 - `sdi12-bus`: hardware-agnostic bus traits, timing constants, fake bus.
-- `sdi12-recorder`: recorder workflows, retries, measurement collection, continuous reads, metadata, high-volume binary reads, and a no-std measurement scheduler helper for lockout/concurrent session state.
+- `sdi12-recorder`: recorder workflows, retries, measurement collection, measurement aborts, continuous reads, metadata, high-volume binary reads, and a no-std measurement scheduler helper for lockout/concurrent session state.
 - `sdi12-sensor`: responder framework, address handling, optional post-address-change quiet windows, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior, and opt-in async handler support through `AsyncSensorHandler`/`AsyncResponder`.
 - `sdi12-adapter-bitbang`: opt-in `embedded-hal` GPIO/delay transmit adapter for recorder breaks and bit-banged writes.
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.

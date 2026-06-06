@@ -84,6 +84,7 @@ pub enum MeasurementReadiness {
     WaitingForProcessingTime,
     ServiceRequestReceived,
     ProcessingTimeElapsed,
+    Aborted,
 }
 
 impl MeasurementReadiness {
@@ -112,6 +113,10 @@ impl MeasurementSession {
         self.readiness.is_ready()
     }
 
+    pub const fn aborted(self) -> bool {
+        matches!(self.readiness, MeasurementReadiness::Aborted)
+    }
+
     pub const fn service_request_received(self) -> bool {
         matches!(self.readiness, MeasurementReadiness::ServiceRequestReceived)
     }
@@ -125,6 +130,10 @@ impl MeasurementSession {
 
     pub const fn allows_other_sensor_traffic(self) -> bool {
         !self.requires_recorder_lockout()
+    }
+
+    fn abort(&mut self) {
+        self.readiness = MeasurementReadiness::Aborted;
     }
 }
 
@@ -208,7 +217,9 @@ impl<const N: usize> MeasurementScheduler<N> {
             });
         }
         if self.sessions.iter().any(|scheduled| {
-            scheduled.session.address == session.address && !scheduled.ready_for_data()
+            scheduled.session.address == session.address
+                && !scheduled.ready_for_data()
+                && !scheduled.session.aborted()
         }) {
             return Err(SchedulerError::SameSensorBusy {
                 address: session.address,
@@ -239,7 +250,8 @@ impl<const N: usize> MeasurementScheduler<N> {
                     }
                     MeasurementReadiness::Immediate
                     | MeasurementReadiness::ServiceRequestReceived
-                    | MeasurementReadiness::ProcessingTimeElapsed => {}
+                    | MeasurementReadiness::ProcessingTimeElapsed
+                    | MeasurementReadiness::Aborted => {}
                 }
             }
         }
@@ -274,14 +286,16 @@ impl<const N: usize> MeasurementScheduler<N> {
             return false;
         }
         !self.sessions.iter().any(|scheduled| {
-            scheduled.session.address == address && !scheduled.session.ready_for_data()
+            scheduled.session.address == address
+                && !scheduled.session.ready_for_data()
+                && !scheduled.session.aborted()
         })
     }
 
     pub fn next_deadline(&self) -> Option<Duration> {
         self.sessions
             .iter()
-            .filter(|scheduled| !scheduled.session.ready_for_data())
+            .filter(|scheduled| !scheduled.session.ready_for_data() && !scheduled.session.aborted())
             .map(|scheduled| scheduled.ready_at)
             .min()
     }
@@ -466,9 +480,25 @@ where
             }
             MeasurementReadiness::Immediate
             | MeasurementReadiness::ServiceRequestReceived
-            | MeasurementReadiness::ProcessingTimeElapsed => {}
+            | MeasurementReadiness::ProcessingTimeElapsed
+            | MeasurementReadiness::Aborted => {}
         }
         Ok(session.readiness)
+    }
+
+    pub fn abort_measurement(
+        &mut self,
+        session: &mut MeasurementSession,
+    ) -> Result<bool, B::Error> {
+        if !matches!(
+            session.readiness,
+            MeasurementReadiness::WaitingForServiceRequest
+        ) {
+            return Ok(false);
+        }
+        self.bus.send_break().map_err(Error::Bus)?;
+        session.abort();
+        Ok(true)
     }
 
     pub fn identify_measurement<const BUF: usize>(
@@ -675,6 +705,9 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
         if !session.ready_for_data() {
+            if session.aborted() {
+                return Err(Error::MeasurementAborted);
+            }
             return Err(Error::MeasurementNotReady);
         }
         let mut values = Vec::new();
@@ -793,6 +826,9 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedBinaryData<TOTAL>, B::Error> {
         if !session.ready_for_data() {
+            if session.aborted() {
+                return Err(Error::MeasurementAborted);
+            }
             return Err(Error::MeasurementNotReady);
         }
         if !matches!(session.kind, MeasurementKind::HighVolumeBinary) {
@@ -1344,9 +1380,27 @@ where
             }
             MeasurementReadiness::Immediate
             | MeasurementReadiness::ServiceRequestReceived
-            | MeasurementReadiness::ProcessingTimeElapsed => {}
+            | MeasurementReadiness::ProcessingTimeElapsed
+            | MeasurementReadiness::Aborted => {}
         }
         Ok(session.readiness)
+    }
+
+    pub async fn abort_measurement(
+        &mut self,
+        session: &mut MeasurementSession,
+    ) -> Result<bool, B::Error> {
+        if !matches!(
+            session.readiness,
+            MeasurementReadiness::WaitingForServiceRequest
+        ) {
+            return Ok(false);
+        }
+        sdi12_bus::AsyncBus::send_break(&mut self.bus)
+            .await
+            .map_err(Error::Bus)?;
+        session.abort();
+        Ok(true)
     }
 
     pub async fn identify_measurement<const BUF: usize>(
@@ -1569,6 +1623,9 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
         if !session.ready_for_data() {
+            if session.aborted() {
+                return Err(Error::MeasurementAborted);
+            }
             return Err(Error::MeasurementNotReady);
         }
         let mut values = Vec::new();
@@ -1711,6 +1768,9 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedBinaryData<TOTAL>, B::Error> {
         if !session.ready_for_data() {
+            if session.aborted() {
+                return Err(Error::MeasurementAborted);
+            }
             return Err(Error::MeasurementNotReady);
         }
         if !matches!(session.kind, MeasurementKind::HighVolumeBinary) {
@@ -2795,6 +2855,121 @@ mod tests {
     }
 
     #[test]
+    fn abort_measurement_sends_break_and_marks_session_aborted() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert!(recorder.abort_measurement(&mut session).unwrap());
+        assert_eq!(session.readiness(), MeasurementReadiness::Aborted);
+        assert!(session.aborted());
+        assert!(!session.requires_recorder_lockout());
+        assert!(session.allows_other_sensor_traffic());
+        assert_eq!(
+            recorder
+                .wait_for_measurement_ready(&mut session, &mut buf)
+                .unwrap(),
+            MeasurementReadiness::Aborted
+        );
+        assert_eq!(
+            recorder
+                .collect_ascii_from_session::<4, 4, 32>(&session, &mut buf)
+                .unwrap_err(),
+            Error::MeasurementAborted
+        );
+
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 2);
+        assert_eq!(bus.written_bytes(), b"0M!");
+    }
+
+    #[test]
+    fn abort_measurement_does_not_abort_concurrent_waits() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"000501\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert!(!recorder.abort_measurement(&mut session).unwrap());
+        assert_eq!(
+            session.readiness(),
+            MeasurementReadiness::WaitingForProcessingTime
+        );
+
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 1);
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_abort_measurement_sends_break_and_marks_session_aborted() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let mut session = block_on(recorder.start_measurement_session(
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap();
+
+        assert!(block_on(recorder.abort_measurement(&mut session)).unwrap());
+        assert_eq!(session.readiness(), MeasurementReadiness::Aborted);
+        assert_eq!(
+            block_on(recorder.collect_ascii_from_session::<4, 4, 32>(&session, &mut buf))
+                .unwrap_err(),
+            Error::MeasurementAborted
+        );
+
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 2);
+        assert_eq!(bus.written_bytes(), b"0M!");
+    }
+
+    #[test]
     fn concurrent_measurement_session_allows_other_sensor_traffic_while_waiting() {
         let address = Address::zero();
         let mut bus = FakeBus::new();
@@ -2968,6 +3143,40 @@ mod tests {
                 .insert(other_session, Duration::zero())
                 .unwrap_err(),
             SchedulerError::Full
+        );
+    }
+
+    #[test]
+    fn scheduler_ignores_aborted_sessions_for_busy_and_deadline() {
+        let address = Address::zero();
+        let aborted = MeasurementSession {
+            address,
+            kind: MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            status: MeasurementStatus {
+                address,
+                seconds: 10,
+                count: 1,
+            },
+            readiness: MeasurementReadiness::Aborted,
+        };
+        let waiting = MeasurementSession {
+            readiness: MeasurementReadiness::WaitingForProcessingTime,
+            ..aborted
+        };
+        let mut scheduler = MeasurementScheduler::<2>::new();
+
+        scheduler.insert(aborted, Duration::zero()).unwrap();
+        assert!(scheduler.allows_command_to(address));
+        assert_eq!(scheduler.next_deadline(), None);
+        scheduler.insert(waiting, Duration::from_millis(1)).unwrap();
+
+        assert!(!scheduler.allows_command_to(address));
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(Duration::from_millis(10_001))
         );
     }
 
