@@ -608,10 +608,7 @@ fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>>
     }
 
     if let Some(rest) = body.strip_prefix("DB") {
-        let index = parse_u16_decimal(rest)?;
-        if index > MAX_HIGH_VOLUME_ASCII_VALUES {
-            return Err(Error::InvalidNumber);
-        }
+        let index = parse_data_index(rest)?;
         return Ok(Command::SendData {
             address,
             index,
@@ -620,10 +617,7 @@ fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>>
     }
 
     if let Some(rest) = body.strip_prefix('D') {
-        let index = parse_u16_decimal(rest)?;
-        if index > MAX_HIGH_VOLUME_ASCII_VALUES {
-            return Err(Error::InvalidNumber);
-        }
+        let index = parse_data_index(rest)?;
         return Ok(Command::SendData {
             address,
             index,
@@ -1814,6 +1808,20 @@ fn parse_u16_decimal(input: &str) -> Result<u16> {
     parse_fixed_u16_bytes(input.as_bytes())
 }
 
+fn parse_data_index(input: &str) -> Result<u16> {
+    if input.is_empty() {
+        return Err(Error::InvalidLength);
+    }
+    if input.len() > 1 && input.as_bytes()[0] == b'0' {
+        return Err(Error::InvalidNumber);
+    }
+    let index = parse_u16_decimal(input)?;
+    if index > MAX_HIGH_VOLUME_ASCII_VALUES {
+        return Err(Error::InvalidNumber);
+    }
+    Ok(index)
+}
+
 fn push_str<const N: usize>(out: &mut String<N>, value: &str) -> Result<()> {
     out.push_str(value).map_err(|_| Error::TooLong)
 }
@@ -1917,6 +1925,8 @@ mod tests {
                 binary: true
             }
         );
+        assert_eq!(Command::parse(b"0D01!"), Err(Error::InvalidNumber));
+        assert_eq!(Command::parse(b"0DB001!"), Err(Error::InvalidNumber));
     }
 
     #[test]

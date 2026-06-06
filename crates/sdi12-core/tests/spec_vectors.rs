@@ -176,6 +176,8 @@ fn malformed_basic_command_vectors_are_rejected() {
         b"0CC0!".as_slice(),
         b"0D!".as_slice(),
         b"0DB!".as_slice(),
+        b"0D01!".as_slice(),
+        b"0DB001!".as_slice(),
         b"0D1000!".as_slice(),
         b"0DB1000!".as_slice(),
         b"0R!".as_slice(),
