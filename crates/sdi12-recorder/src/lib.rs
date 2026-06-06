@@ -525,7 +525,7 @@ where
                 session.kind.expects_data_crc(),
                 limit,
                 buf,
-                !(session.service_request_received() && index == 0),
+                session_data_fragment_needs_break(session, index),
             )?;
             fragments += 1;
             if fragment.values.is_empty() && session.status.count != 0 {
@@ -1417,7 +1417,7 @@ where
                     session.kind.expects_data_crc(),
                     limit,
                     buf,
-                    !(session.service_request_received() && index == 0),
+                    session_data_fragment_needs_break(session, index),
                 )
                 .await?;
             fragments += 1;
@@ -1933,6 +1933,16 @@ fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
     }
 }
 
+fn session_data_fragment_needs_break(session: &MeasurementSession, index: u16) -> bool {
+    if index != 0 {
+        return true;
+    }
+    !matches!(
+        session.readiness(),
+        MeasurementReadiness::Immediate | MeasurementReadiness::ServiceRequestReceived
+    )
+}
+
 fn is_retryable_protocol_error(error: ProtocolError) -> bool {
     !matches!(
         error,
@@ -2345,6 +2355,68 @@ mod tests {
             .unwrap();
         assert_eq!(data.values[0].as_str(), "+1.23");
 
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 1);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[test]
+    fn d0_after_immediate_measurement_omits_initial_break() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let data = recorder
+            .collect_ascii::<4, 4, 32>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(data.values[0].as_str(), "+1.23");
+        let bus = recorder.into_inner();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
+            .count();
+        assert_eq!(breaks, 1);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_d0_after_immediate_measurement_omits_initial_break() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let data = block_on(recorder.collect_ascii::<4, 4, 32>(
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap();
+
+        assert_eq!(data.values[0].as_str(), "+1.23");
         let bus = recorder.into_inner();
         let breaks = bus
             .writes()
