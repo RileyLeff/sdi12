@@ -5,6 +5,10 @@
 //! `embedded-io` streams do not provide SDI-12 break generation, break
 //! detection, idle timing, line release, or bus-contention reporting, so this
 //! adapter does not claim full recorder or responder capability by itself.
+//! They also do not expose a portable per-read timeout primitive: the
+//! [`ReadByte`] and async read implementations accept the bus-trait timeout for
+//! API compatibility, but enforcement must come from the wrapped stream or an
+//! outer timeout-capable adapter.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]

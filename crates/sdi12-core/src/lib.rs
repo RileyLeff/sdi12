@@ -32,6 +32,8 @@ pub const MAX_HIGH_VOLUME_BINARY_PAYLOAD: usize = 1000;
 pub const MAX_EXTENDED_TEXT_LINE_CHARS: usize = 75;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Error {
     Empty,
     MissingTerminator,
@@ -107,6 +109,7 @@ impl std::error::Error for Error {}
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Address(u8);
 
 impl Address {
@@ -143,6 +146,33 @@ impl fmt::Display for Address {
     }
 }
 
+#[cfg(feature = "serde")]
+impl serde::Serialize for Address {
+    fn serialize<S>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let bytes = [self.0];
+        let value = core::str::from_utf8(&bytes).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(value)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for Address {
+    fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = <&str as serde::Deserialize>::deserialize(deserializer)?;
+        let bytes = value.as_bytes();
+        if bytes.len() != 1 {
+            return Err(serde::de::Error::custom(Error::InvalidAddress));
+        }
+        Self::new(bytes[0]).map_err(serde::de::Error::custom)
+    }
+}
+
 impl TryFrom<u8> for Address {
     type Error = Error;
 
@@ -160,6 +190,8 @@ pub const fn is_printable(byte: u8) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Target {
     Address(Address),
     Query,
@@ -182,6 +214,8 @@ impl Target {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MeasurementKind {
     Measurement { index: u8, crc: bool },
     Verification,
@@ -231,6 +265,8 @@ impl MeasurementKind {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MeasurementCountWidth {
     One,
     Two,
@@ -238,6 +274,8 @@ pub enum MeasurementCountWidth {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ValuesFieldLimit {
     Standard,
     Large,
@@ -271,6 +309,8 @@ impl MeasurementCountWidth {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub enum Command<'a> {
     Acknowledge {
         target: Target,
@@ -833,6 +873,34 @@ impl fmt::Debug for AsciiValue {
     }
 }
 
+#[cfg(feature = "defmt")]
+impl defmt::Format for AsciiValue {
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(fmt, "{}", self.as_str())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for AsciiValue {
+    fn serialize<S>(&self, serializer: S) -> core::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for AsciiValue {
+    fn deserialize<D>(deserializer: D) -> core::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = <&str as serde::Deserialize>::deserialize(deserializer)?;
+        Self::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
 impl TryFrom<&str> for AsciiValue {
     type Error = Error;
 
@@ -1009,6 +1077,8 @@ pub fn validate_extended_text_line(line: &str) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Version {
     pub major: u8,
     pub minor: u8,
@@ -1043,6 +1113,7 @@ impl Version {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Identification<'a> {
     pub address: Address,
     pub compatibility: Version,
@@ -1053,6 +1124,8 @@ pub struct Identification<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MeasurementStatus {
     pub address: Address,
     pub seconds: u16,
@@ -1060,6 +1133,7 @@ pub struct MeasurementStatus {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct DataResponse<const N: usize = 40> {
     pub address: Address,
     pub values: Vec<AsciiValue, N>,
@@ -1068,6 +1142,7 @@ pub struct DataResponse<const N: usize = 40> {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MetadataResponse<'a, const N: usize = 16> {
     pub address: Address,
     pub fields: Vec<&'a str, N>,
@@ -1075,12 +1150,15 @@ pub struct MetadataResponse<'a, const N: usize = 16> {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ExtendedTextResponse<'a, const N: usize = 8> {
     pub address: Address,
     pub lines: Vec<&'a str, N>,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum BinaryDataType {
     InvalidRequest,
     I8,
@@ -1145,6 +1223,8 @@ impl TryFrom<u8> for BinaryDataType {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum BinaryValue {
     I8(i8),
     U8(u8),
@@ -1211,6 +1291,7 @@ impl BinaryValue {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct BinaryPacket<'a> {
     pub address: Address,
     pub packet_size: u16,
@@ -2199,6 +2280,55 @@ mod tests {
             .as_str(),
             "CRC mismatch: expected 0x1234, actual 0xabcd"
         );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serde_feature_covers_public_value_types() {
+        fn round_trip<T>()
+        where
+            T: serde::Serialize + for<'de> serde::Deserialize<'de>,
+        {
+        }
+        fn serialize<T: serde::Serialize>() {}
+
+        round_trip::<Error>();
+        round_trip::<Address>();
+        round_trip::<Target>();
+        round_trip::<MeasurementKind>();
+        round_trip::<MeasurementCountWidth>();
+        round_trip::<ValuesFieldLimit>();
+        round_trip::<AsciiValue>();
+        round_trip::<Version>();
+        round_trip::<MeasurementStatus>();
+        round_trip::<BinaryDataType>();
+        round_trip::<BinaryValue>();
+
+        serialize::<Command<'static>>();
+        serialize::<Identification<'static>>();
+        serialize::<DataResponse<4>>();
+        serialize::<MetadataResponse<'static, 4>>();
+        serialize::<ExtendedTextResponse<'static, 4>>();
+        serialize::<BinaryPacket<'static>>();
+    }
+
+    #[cfg(feature = "defmt")]
+    #[test]
+    fn defmt_feature_covers_public_value_types() {
+        fn format<T: defmt::Format>() {}
+
+        format::<Error>();
+        format::<Address>();
+        format::<Target>();
+        format::<MeasurementKind>();
+        format::<MeasurementCountWidth>();
+        format::<ValuesFieldLimit>();
+        format::<Command<'static>>();
+        format::<AsciiValue>();
+        format::<Version>();
+        format::<MeasurementStatus>();
+        format::<BinaryDataType>();
+        format::<BinaryValue>();
     }
 
     #[test]
