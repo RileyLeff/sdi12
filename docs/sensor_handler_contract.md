@@ -82,12 +82,15 @@ owns the actual measurement buffer. To match SDI-12 behavior:
 - For fragmented data, never split one ASCII value across two `D` responses.
 
 The blocking responder runtime records when an `M`, `MC`, or `V` response has
-finished. A later break aborts the retained non-concurrent transfer only while
-the advertised processing interval is still active and `measurement_ready(kind)`
-is still false. The manual `on_break()` hook applies the same readiness check.
-A break after the processing interval, after handler readiness, or after an
-immediate `ttt == 000` response preserves the retained data for the following
-`D` command.
+finished. For `ttt > 0`, a later break aborts the retained non-concurrent
+transfer while the required service request is still open, even if
+`measurement_ready(kind)` would already return `true`. Once the service request
+has been emitted, or a timed runtime reaches the advertised `ttt` boundary and
+expires the service-request opportunity, the following `D` command can retrieve
+the retained data. Immediate `ttt == 000` measurements preserve data across a
+break as soon as the response has completed. The untimed `on_break()` hook has no
+elapsed-time boundary, so it treats an open required service request as
+abortable.
 
 Handlers can either return one already-fragmented response from
 `read_ascii_data`, or opt into responder-managed ASCII fragmentation by
