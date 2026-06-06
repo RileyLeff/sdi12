@@ -60,9 +60,8 @@ Required hardware:
 Tooling:
 
 - Rust stable on the Pi or cross-compile target.
-- `rppal` with its `embedded-hal` feature.
-- `sdi12-adapter-bitbang` with `std` delay, or a Pi-specific timer/delay if
-  userspace sleep is not precise enough.
+- `sdi12-adapter-rppal`, which adapts `rppal::gpio::IoPin` to the shared
+  `sdi12-adapter-linux-gpio` semantic bus.
 
 Validation procedure:
 
@@ -75,14 +74,17 @@ Validation procedure:
 
 Current confidence:
 
-- `BitBangTxBus` can generate the transmit waveform from an `embedded-hal`
-  output and delay provider.
+- `sdi12-adapter-rppal` exists as a thin `rppal` GPIO line backend over the
+  shared Linux GPIO bus.
+- The shared Linux GPIO bus has fake-time tests for transmit, receive,
+  parity/framing event mapping, and break/idle duration measurement.
 - Pi userspace timing and receive strategy require hardware measurement.
 
 Resume criteria:
 
-- Add `sdi12-adapter-rppal` only after choosing GPIO receive and timing
-  strategy.
+- Run `cargo run -p sdi12-adapter-rppal --example recorder -- <bcm-pin> <address>` on Raspberry Pi Linux with the external SDI-12 interface circuit.
+- Measure transmit bit periods, break duration, release behavior, and response
+  sampling.
 - Document whether responder mode is unsupported, best effort, or validated.
 
 ## Embassy RP PIO Adapter

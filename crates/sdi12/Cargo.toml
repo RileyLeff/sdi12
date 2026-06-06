@@ -19,6 +19,7 @@ std = [
     "sdi12-adapter-embedded-io?/std",
     "sdi12-adapter-linux-gpio?/std",
     "sdi12-adapter-packed-uart?/std",
+    "sdi12-adapter-rppal?/std",
     "sdi12-adapter-serialport?/std",
 ]
 defmt = ["sdi12-core/defmt"]
@@ -36,6 +37,7 @@ bitbang = ["dep:sdi12-adapter-bitbang"]
 embedded-io = ["dep:sdi12-adapter-embedded-io"]
 linux-gpio = ["std", "dep:sdi12-adapter-linux-gpio"]
 packed-uart = ["dep:sdi12-adapter-packed-uart"]
+rppal = ["std", "dep:sdi12-adapter-rppal"]
 serialport = ["std", "dep:sdi12-adapter-serialport"]
 
 [dependencies]
@@ -47,6 +49,7 @@ sdi12-adapter-bitbang = { workspace = true, optional = true }
 sdi12-adapter-embedded-io = { workspace = true, optional = true }
 sdi12-adapter-linux-gpio = { workspace = true, optional = true }
 sdi12-adapter-packed-uart = { workspace = true, optional = true }
+sdi12-adapter-rppal = { workspace = true, optional = true }
 sdi12-adapter-serialport = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -161,7 +161,7 @@ Status legend:
 | Plan | Embedded-io adapter. | Adapter | Partial | `sdi12-adapter-embedded-io`; `reads_and_writes_bytes_over_embedded_io`; `async_reads_and_writes_bytes_over_embedded_io` | Blocking and async byte-stream support exists; recorder/sensor use still requires composition with break/line-control capabilities. |
 | Plan | Serialport adapter. | Adapter | Partial | `sdi12-adapter-serialport`; `configures_ascii_and_binary_frame_modes`; `reads_with_timeout_and_writes_bytes`; `break_control_maps_to_serial_break` | Host serial break/line-release semantics and electrical compliance require adapter hardware validation. |
 | Plan | Linux GPIO adapter. | Adapter | Partial | `sdi12-adapter-linux-gpio`; `gpiocdev_recorder` example; Linux GPIO unit tests; `docs/platform_validation.md` | Best-effort semantic GPIO bus and Linux `gpiocdev` backend exist; recorder/responder compliance still needs board, OS, timing, and electrical validation. |
-| Plan | Raspberry Pi `rppal` adapter. | Adapter | Planned | `docs/platform_validation.md` | Recorder first-class; responder timing caveats. |
+| Plan | Raspberry Pi `rppal` adapter. | Adapter | Partial | `sdi12-adapter-rppal`; `recorder` example; `docs/platform_validation.md` | Thin `rppal` GPIO backend reuses the shared Linux GPIO bus; Raspberry Pi timing/electrical validation remains required before compliance claims. |
 | Plan | Embassy RP PIO adapter. | Adapter | Planned | `docs/platform_validation.md` | Strong recorder/sensor candidate for Pico/RP. |
 | Plan | Embassy STM32 adapter. | Adapter | Planned | `docs/platform_validation.md` | UART/GPIO/timer family differences. |
 | Plan | ESP UART/RMT adapter. | Adapter | Planned | `docs/platform_validation.md` | Family differences and timing validation. |

@@ -5,6 +5,7 @@ members = [
     "crates/sdi12-adapter-embedded-io",
     "crates/sdi12-adapter-linux-gpio",
     "crates/sdi12-adapter-packed-uart",
+    "crates/sdi12-adapter-rppal",
     "crates/sdi12-adapter-serialport",
     "crates/sdi12-core",
     "crates/sdi12-bus",
@@ -26,6 +27,7 @@ embedded-hal = { version = "1.0.0", default-features = false }
 gpiocdev = { version = "0.8.0", default-features = false, features = ["uapi_v2"] }
 nb = "1.1.0"
 proptest = "1.11.0"
+rppal = { version = "0.22.1", default-features = false }
 serialport = { version = "4.9.0", default-features = false }
 sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features = false }
 sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }
@@ -35,4 +37,5 @@ sdi12-adapter-bitbang = { path = "crates/sdi12-adapter-bitbang", version = "0.1.
 sdi12-adapter-embedded-io = { path = "crates/sdi12-adapter-embedded-io", version = "0.1.0", default-features = false }
 sdi12-adapter-linux-gpio = { path = "crates/sdi12-adapter-linux-gpio", version = "0.1.0", default-features = false }
 sdi12-adapter-packed-uart = { path = "crates/sdi12-adapter-packed-uart", version = "0.1.0", default-features = false }
+sdi12-adapter-rppal = { path = "crates/sdi12-adapter-rppal", version = "0.1.0", default-features = false }
 sdi12-adapter-serialport = { path = "crates/sdi12-adapter-serialport", version = "0.1.0", default-features = false }

@@ -57,6 +57,7 @@ Implemented crates:
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.
 - `sdi12-adapter-linux-gpio`: opt-in best-effort Linux GPIO adapter with semantic line backend, fake-time tests, and Linux `gpiocdev` backend for hardware validation.
 - `sdi12-adapter-packed-uart`: opt-in adapter wrapper that packs 7E1 ASCII traffic into raw 8N1 bytes and passes binary traffic through.
+- `sdi12-adapter-rppal`: opt-in Raspberry Pi GPIO adapter over `rppal`, reusing the shared Linux GPIO bus.
 - `sdi12-adapter-serialport`: opt-in `std` host serial adapter for 1200-baud 7E1/8N1 frame switching, byte I/O, and serial break control.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and sensor APIs behind opt-in features.
 
@@ -471,6 +472,7 @@ Use case:
 
 Capabilities:
 
+- Implemented as `sdi12-adapter-rppal`, a thin `rppal::gpio::IoPin` backend over the shared Linux GPIO bus.
 - First-class Raspberry Pi recorder support for field loggers, bench tools, and local gateways.
 - GPIO-backed break generation and line release where the electrical interface supports it.
 - UART-backed recorder support when parity/frame-mode switching is exposed sufficiently.

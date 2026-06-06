@@ -26,6 +26,8 @@ Apache-2.0, at your option.
   SBC recorder experiments and hardware validation work.
 - `sdi12-adapter-packed-uart`: adapter wrapper for carrying SDI-12 7E1 ASCII
   over raw 8N1 UART byte transports.
+- `sdi12-adapter-rppal`: Raspberry Pi GPIO adapter over `rppal`, reusing the
+  shared Linux GPIO bus.
 - `sdi12-adapter-serialport`: `std` host serial adapter for Linux, desktop, and
   SBC recorder use through serial/USB SDI-12 interfaces.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and
@@ -41,8 +43,8 @@ Defaults are intentionally empty. Common facade features:
 - `async`: forward async bus traits, `AsyncRecorder`, and async responder
   runtime methods when combined with `recorder` or `sensor`.
 - `serde`, `defmt`: forward optional ecosystem integrations.
-- `bitbang`, `embedded-io`, `linux-gpio`, `packed-uart`, `serialport`: opt-in
-  adapter re-exports.
+- `bitbang`, `embedded-io`, `linux-gpio`, `packed-uart`, `rppal`,
+  `serialport`: opt-in adapter re-exports.
 
 Chip-specific adapters will land as opt-in crates/features rather than default
 dependencies.
@@ -99,4 +101,5 @@ cargo run -p sdi12 --example fake_sensor --features std,sensor
 cargo run -p sdi12 --example fake_async_recorder --features std,recorder,async
 cargo run -p sdi12 --example fake_async_sensor --features std,sensor,async
 cargo run -p sdi12-adapter-linux-gpio --example gpiocdev_recorder -- /dev/gpiochip0 4 0
+cargo run -p sdi12-adapter-rppal --example recorder -- 4 0
 ```

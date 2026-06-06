@@ -12,8 +12,8 @@
 //! `recorder` for [`AsyncRecorder`], and together with `sensor` for async
 //! responder runtime methods on [`Responder`]. Optional ecosystem features such
 //! as `std`, `serde`, `defmt`, `async`, and adapter features such as
-//! `packed-uart`, `bitbang`, `linux-gpio`, and `serialport` are forwarded to
-//! the lower-level crates without becoming defaults.
+//! `packed-uart`, `bitbang`, `linux-gpio`, `rppal`, and `serialport` are
+//! forwarded to the lower-level crates without becoming defaults.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -38,6 +38,9 @@ pub use sdi12_adapter_embedded_io as embedded_io;
 
 #[cfg(feature = "linux-gpio")]
 pub use sdi12_adapter_linux_gpio as linux_gpio;
+
+#[cfg(feature = "rppal")]
+pub use sdi12_adapter_rppal as rppal;
 
 #[cfg(feature = "serialport")]
 pub use sdi12_adapter_serialport as serialport;

@@ -75,6 +75,9 @@ over a semantic line backend so tests can verify SDI-12 frame timing without
 hardware. On Linux, the crate includes a `gpiocdev` backend that can reconfigure
 the line as output for marking/spacing and as input for release.
 
+The `sdi12-adapter-rppal` crate provides the Raspberry Pi-specific version of
+that backend by adapting `rppal::gpio::IoPin` to the same semantic line trait.
+
 This is a best-effort userspace adapter. Before using it as a recorder, validate
 break duration, bit periods, line release, electrical inversion, and response
 sampling on the target board. Before using it as a responder, also validate
