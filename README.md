@@ -6,6 +6,9 @@ both recorders/loggers and sensor/responder devices.
 The workspace is `no_std` by default and keeps protocol logic separate from the
 physical bus. The downstream CLI and GUI are intentionally out of scope here.
 
+The workspace uses Rust 1.85 as its MSRV and is licensed under either MIT or
+Apache-2.0, at your option.
+
 ## Crates
 
 - `sdi12-core`: command/response grammar, CRCs, metadata, ASCII values,
