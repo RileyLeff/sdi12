@@ -141,4 +141,6 @@ recorder side polls them after their reported processing interval.
 
 Extended commands are vendor-defined. Keep them explicit, documented, and
 separate from basic SDI-12 behavior. Multi-line extended text should obey the
-line length and terminator rules enforced by `sdi12-core`.
+line length and terminator rules enforced by `sdi12-core`. See
+`docs/extended_commands.md` for the recorder transparent-mode and sensor handler
+patterns.

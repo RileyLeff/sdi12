@@ -83,8 +83,8 @@ Status legend:
 
 | Spec | Requirement | Applies To | Status | Evidence / Tests | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 4.4.13 | Extended commands are address-prefixed, `!`-terminated, address-prefixed response, CR/LF-terminated. | Core/sensor/recorder | Partial | `Command::Extended`, sensor hooks, explicit parser tests | User-facing docs and exact transparent-mode timing still planned. |
-| 4.4.13 | Extended commands should be prefixed with uppercase `X`, but not required. | Core/docs | Partial | `explicit_extended_command_parser_accepts_manufacturer_commands` | Need user-facing docs. |
+| 4.4.13 | Extended commands are address-prefixed, `!`-terminated, address-prefixed response, CR/LF-terminated. | Core/sensor/recorder | Partial | `Command::Extended`, sensor hooks, explicit parser tests, `docs/extended_commands.md` | Core, sensor, recorder, and user-facing docs cover command shape; exact transparent-mode timing remains adapter-dependent. |
+| 4.4.13 | Extended commands should be prefixed with uppercase `X`, but not required. | Core/docs | Implemented | `explicit_extended_command_parser_accepts_manufacturer_commands`; `docs/extended_commands.md` | Parser permits non-`X` manufacturer prefixes while docs recommend `X` for new vendor command sets. |
 | 4.4.13.1 | Multi-line extended response starts first line with STX after address. | Core/sensor/recorder | Implemented | `extended_multiline_text_vector_parses`; `parses_and_writes_extended_text_response`; `extended_command_returns_multi_line_text`; `transparent_extended_text_reads_until_etx`; `async_transparent_extended_text_reads_until_etx` |  |
 | 4.4.13.1 | Multi-line final line followed by ETX after CR/LF. | Core/sensor/recorder | Implemented | `extended_multiline_text_vector_parses`; `parses_and_writes_extended_text_response`; `transparent_extended_text_reads_until_etx`; `async_transparent_extended_text_reads_until_etx` | Writer emits ETX without inventing a trailing CR/LF. |
 | 4.4.13.1 | Each text line max 75 chars excluding address/STX/CR/LF/ETX. | Core | Implemented | `rejects_malformed_extended_text_responses` |  |
