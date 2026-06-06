@@ -335,6 +335,14 @@ struct PendingTransfer {
     service_request_closed: bool,
 }
 
+fn pending_allows_ascii_data(kind: MeasurementKind, index: u16) -> bool {
+    match kind {
+        MeasurementKind::HighVolumeAscii => true,
+        MeasurementKind::HighVolumeBinary => false,
+        _ => index <= 9,
+    }
+}
+
 pub struct Responder<H> {
     handler: H,
     pending: Option<PendingTransfer>,
@@ -961,7 +969,7 @@ where
         matches!(target, Target::Query) || target.address() == Some(self.handler.address())
     }
 
-    fn apply_concurrent_abort_rule(&mut self, command: Command<'_>) -> Result<(), H::Error> {
+    fn apply_concurrent_abort_rule(&mut self, _command: Command<'_>) -> Result<(), H::Error> {
         let Some(pending) = self.pending else {
             return Ok(());
         };
@@ -969,16 +977,12 @@ where
             return Ok(());
         }
 
-        if let Command::SendData { binary, .. } = command {
-            let wants_binary = matches!(pending.kind, MeasurementKind::HighVolumeBinary);
-            if binary == wants_binary
-                && self
-                    .handler
-                    .measurement_ready(pending.kind)
-                    .map_err(Error::Handler)?
-            {
-                return Ok(());
-            }
+        if self
+            .handler
+            .measurement_ready(pending.kind)
+            .map_err(Error::Handler)?
+        {
+            return Ok(());
         }
 
         self.pending = Some(PendingTransfer {
@@ -997,6 +1001,16 @@ where
         };
         if pending.kind.is_concurrent() || pending.aborted {
             return Ok(());
+        }
+
+        if pending.service_request_required && !pending.service_request_closed {
+            match elapsed_since_measurement_start {
+                Some(elapsed) if elapsed >= pending.processing_time => {}
+                _ => {
+                    self.abort_pending_measurement();
+                    return Ok(());
+                }
+            }
         }
 
         let still_processing = match elapsed_since_measurement_start {
@@ -1071,16 +1085,20 @@ where
                 .map_err(Error::Handler)?
         };
         if start {
-            let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
-            self.pending = Some(PendingTransfer {
-                kind,
-                crc: kind.expects_data_crc(),
-                aborted: false,
-                processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
-                started_at: None,
-                service_request_required,
-                service_request_closed: false,
-            });
+            if plan.count == 0 {
+                self.pending = None;
+            } else {
+                let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
+                self.pending = Some(PendingTransfer {
+                    kind,
+                    crc: kind.expects_data_crc(),
+                    aborted: false,
+                    processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
+                    started_at: None,
+                    service_request_required,
+                    service_request_closed: false,
+                });
+            }
         }
         let mut out = String::new();
         sdi12_core::write_measurement_status_response(
@@ -1147,7 +1165,7 @@ where
             service_request_closed: false,
         });
         let mut values: Vec<AsciiValue, 40> = Vec::new();
-        if !pending.aborted {
+        if !pending.aborted && pending_allows_ascii_data(pending.kind, index) {
             let request = DataRequest {
                 kind: Some(pending.kind),
                 index,
@@ -1697,7 +1715,7 @@ where
         matches!(target, Target::Query) || target.address() == Some(self.inner.handler.address())
     }
 
-    async fn apply_concurrent_abort_rule(&mut self, command: Command<'_>) -> Result<(), H::Error> {
+    async fn apply_concurrent_abort_rule(&mut self, _command: Command<'_>) -> Result<(), H::Error> {
         let Some(pending) = self.inner.pending else {
             return Ok(());
         };
@@ -1705,18 +1723,14 @@ where
             return Ok(());
         }
 
-        if let Command::SendData { binary, .. } = command {
-            let wants_binary = matches!(pending.kind, MeasurementKind::HighVolumeBinary);
-            if binary == wants_binary
-                && self
-                    .inner
-                    .handler
-                    .measurement_ready(pending.kind)
-                    .await
-                    .map_err(Error::Handler)?
-            {
-                return Ok(());
-            }
+        if self
+            .inner
+            .handler
+            .measurement_ready(pending.kind)
+            .await
+            .map_err(Error::Handler)?
+        {
+            return Ok(());
         }
 
         self.inner.pending = Some(PendingTransfer {
@@ -1735,6 +1749,16 @@ where
         };
         if pending.kind.is_concurrent() || pending.aborted {
             return Ok(());
+        }
+
+        if pending.service_request_required && !pending.service_request_closed {
+            match elapsed_since_measurement_start {
+                Some(elapsed) if elapsed >= pending.processing_time => {}
+                _ => {
+                    self.abort_pending_measurement();
+                    return Ok(());
+                }
+            }
         }
 
         let still_processing = match elapsed_since_measurement_start {
@@ -1825,16 +1849,20 @@ where
                 .map_err(Error::Handler)?
         };
         if start {
-            let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
-            self.inner.pending = Some(PendingTransfer {
-                kind,
-                crc: kind.expects_data_crc(),
-                aborted: false,
-                processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
-                started_at: None,
-                service_request_required,
-                service_request_closed: false,
-            });
+            if plan.count == 0 {
+                self.inner.pending = None;
+            } else {
+                let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
+                self.inner.pending = Some(PendingTransfer {
+                    kind,
+                    crc: kind.expects_data_crc(),
+                    aborted: false,
+                    processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
+                    started_at: None,
+                    service_request_required,
+                    service_request_closed: false,
+                });
+            }
         }
         let mut out = String::new();
         sdi12_core::write_measurement_status_response(
@@ -1903,7 +1931,7 @@ where
             service_request_closed: false,
         });
         let mut values: Vec<AsciiValue, 40> = Vec::new();
-        if !pending.aborted {
+        if !pending.aborted && pending_allows_ascii_data(pending.kind, index) {
             let request = DataRequest {
                 kind: Some(pending.kind),
                 index,
@@ -2200,6 +2228,52 @@ mod tests {
             _request: DataRequest,
             _out: &mut Vec<AsciiValue, N>,
         ) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct ZeroCountSensor {
+        data_calls: u8,
+    }
+
+    impl SensorHandler for ZeroCountSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "ZEROCT",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan::unavailable(kind.count_width()))
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            self.data_calls = self.data_calls.saturating_add(1);
             Ok(())
         }
     }
@@ -2595,6 +2669,18 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_measurements_reject_d_indices_above_nine() {
+        let mut responder = Responder::new(RetainedSensor::default());
+
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+        let (_, out_of_range) = responder.handle_command::<64, 64>(b"0D10!").unwrap();
+        let (_, valid) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(out_of_range.as_ascii(), Some("0\r\n"));
+        assert_eq!(valid.as_ascii(), Some("0+1\r\n"));
+    }
+
+    #[test]
     fn crc_measurement_returns_same_values_as_non_crc_variant() {
         let mut plain = Responder::new(MockSensor::new());
         plain.handle_command::<64, 64>(b"0M!").unwrap();
@@ -2859,6 +2945,18 @@ mod tests {
     }
 
     #[test]
+    fn zero_count_start_does_not_create_data_transfer() {
+        let mut responder = Responder::new(ZeroCountSensor::default());
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0HA!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000000\r\n"));
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+        assert_eq!(responder.into_inner().data_calls, 0);
+    }
+
+    #[test]
     fn unsupported_indexed_measurement_commands_return_zero_count_status() {
         let mut responder = Responder::new(UnsupportedSensor);
 
@@ -2912,6 +3010,22 @@ mod tests {
     }
 
     #[test]
+    fn break_before_service_request_aborts_ready_unannounced_measurement() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 1,
+        });
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+
+        responder
+            .on_break_after_elapsed(Duration::from_millis(100))
+            .unwrap();
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[test]
     fn same_address_command_aborts_concurrent_measurement() {
         let mut responder = Responder::new(ReadyLaterSensor {
             ready_calls: 0,
@@ -2951,6 +3065,49 @@ mod tests {
         let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
 
         assert_eq!(response.as_ascii(), Some("0+1\r\n"));
+    }
+
+    #[test]
+    fn ready_concurrent_data_survives_non_data_same_address_commands() {
+        let mut responder = Responder::new(MockSensor::new());
+        responder.handle_command::<64, 64>(b"0C!").unwrap();
+
+        let (_, ack) = responder.handle_command::<64, 64>(b"0!").unwrap();
+        let (_, metadata) = responder.handle_command::<128, 64>(b"0IM_001!").unwrap();
+        let (_, extended) = responder.handle_command::<256, 64>(b"0XHELP!").unwrap();
+        let (_, data) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(ack.as_ascii(), Some("0\r\n"));
+        assert!(
+            metadata
+                .as_ascii()
+                .is_some_and(|line| line.starts_with("0,PR,"))
+        );
+        assert!(
+            extended
+                .as_ascii()
+                .is_some_and(|line| line.contains("This is the first"))
+        );
+        assert_eq!(data.as_ascii(), Some("0+3.14+2.718\r\n"));
+    }
+
+    #[test]
+    fn ascii_d_command_does_not_consume_high_volume_binary_transfer() {
+        let mut responder = Responder::new(MockSensor::new());
+        responder.handle_command::<64, 64>(b"0HB!").unwrap();
+
+        let (_, ascii_response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        let (_, binary_response) = responder.handle_command::<64, 64>(b"0DB0!").unwrap();
+
+        let parsed = sdi12_core::parse_data_response::<1>(
+            ascii_response.as_ascii().unwrap().as_bytes(),
+            true,
+        )
+        .unwrap();
+        assert!(parsed.values.is_empty());
+        let packet = sdi12_core::parse_binary_packet(binary_response.as_binary().unwrap()).unwrap();
+        let values = packet.decode_values::<4>().unwrap();
+        assert_eq!(values[0], BinaryValue::I16(-1));
     }
 
     #[cfg(feature = "std")]
@@ -3511,6 +3668,23 @@ mod tests {
 
         #[cfg(feature = "async")]
         #[test]
+        fn async_ready_concurrent_data_survives_non_data_same_address_commands() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            block_on(responder.handle_command::<64, 64>(b"0C!")).unwrap();
+
+            let (_, ack) = block_on(responder.handle_command::<64, 64>(b"0!")).unwrap();
+            let (_, metadata) = block_on(responder.handle_command::<64, 64>(b"0IM_001!")).unwrap();
+            let (_, extended) = block_on(responder.handle_command::<64, 64>(b"0XASYNC!")).unwrap();
+            let (_, data) = block_on(responder.handle_command::<64, 64>(b"0D0!")).unwrap();
+
+            assert_eq!(ack.as_ascii(), Some("0\r\n"));
+            assert_eq!(metadata.as_ascii(), Some("0,TEMP,degC;\r\n"));
+            assert_eq!(extended.as_ascii(), Some("0ASYNC\r\n"));
+            assert_eq!(data.as_ascii(), Some("0+42\r\n"));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
         fn async_responder_service_request_uses_async_readiness() {
             let mut responder = AsyncResponder::new(AsyncMockSensor::delayed());
             block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
@@ -3527,6 +3701,24 @@ mod tests {
                 outcome => panic!("unexpected service request outcome: {outcome:?}"),
             }
             assert_eq!(responder.handler_mut().ready_calls, 2);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_break_before_service_request_aborts_ready_unannounced_measurement() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor {
+                address: Address::zero(),
+                measurement_seconds: 1,
+                ready_calls: 0,
+                ready_after: 1,
+                start_calls: 0,
+            });
+            block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
+
+            block_on(responder.on_break_after_elapsed(Duration::from_millis(100))).unwrap();
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0D0!")).unwrap();
+
+            assert_eq!(response.as_ascii(), Some("0\r\n"));
         }
 
         #[cfg(feature = "async")]
