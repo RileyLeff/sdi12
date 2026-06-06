@@ -49,8 +49,10 @@ owns the actual measurement buffer. To match SDI-12 behavior:
 The blocking responder runtime records when an `M`, `MC`, or `V` response has
 finished. A later break aborts the retained non-concurrent transfer only while
 the advertised processing interval is still active and `measurement_ready(kind)`
-is still false. A break after the processing interval preserves the retained
-data for the following `D` command.
+is still false. The manual `on_break()` hook applies the same readiness check.
+A break after the processing interval, after handler readiness, or after an
+immediate `ttt == 000` response preserves the retained data for the following
+`D` command.
 
 Handlers can either return one already-fragmented response from
 `read_ascii_data`, or opt into responder-managed ASCII fragmentation by

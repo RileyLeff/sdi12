@@ -265,8 +265,8 @@ impl<H> Responder<H>
 where
     H: SensorHandler,
 {
-    pub fn on_break(&mut self) {
-        self.abort_pending_measurement();
+    pub fn on_break(&mut self) -> Result<(), H::Error> {
+        self.apply_break_to_pending(None)
     }
 
     pub fn on_break_after_elapsed(
@@ -638,7 +638,11 @@ where
                 .handler
                 .measurement_ready(pending.kind)
                 .map_err(Error::Handler)?,
-            None => true,
+            None if pending.processing_time == Duration::zero() => false,
+            None => !self
+                .handler
+                .measurement_ready(pending.kind)
+                .map_err(Error::Handler)?,
         };
         if still_processing {
             self.abort_pending_measurement();
@@ -1681,10 +1685,22 @@ mod tests {
     }
 
     #[test]
-    fn break_aborts_non_concurrent_measurement() {
+    fn break_does_not_abort_immediate_non_concurrent_measurement() {
         let mut responder = Responder::new(MockSensor::new());
         responder.handle_command::<64, 64>(b"0M!").unwrap();
-        responder.on_break();
+        responder.on_break().unwrap();
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0+3.14+2.718\r\n"));
+    }
+
+    #[test]
+    fn break_aborts_processing_non_concurrent_measurement() {
+        let mut responder = Responder::new(ReadyLaterSensor {
+            ready_calls: 0,
+            ready_after: 10,
+        });
+        responder.handle_command::<64, 64>(b"0M!").unwrap();
+        responder.on_break().unwrap();
         let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
         assert_eq!(response.as_ascii(), Some("0\r\n"));
     }
