@@ -165,7 +165,7 @@ where
                 target: sdi12_core::Target::Address(address),
             },
             &mut buf,
-            |line| sdi12_core::parse_ack_response(line) == Ok(address),
+            |line| sdi12_core::parse_ack_response(line).map(|actual| actual == address),
         )?;
         let actual = sdi12_core::parse_ack_response(buf.as_slice())?;
         self.expect_address(address, actual)
@@ -176,7 +176,7 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<Address, B::Error> {
         self.transact_command(Command::AddressQuery, buf, |line| {
-            sdi12_core::parse_ack_response(line).is_ok()
+            sdi12_core::parse_ack_response(line).map(|_| true)
         })?;
         Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
     }
@@ -193,7 +193,7 @@ where
                 new_address,
             },
             buf,
-            |line| sdi12_core::parse_ack_response(line).is_ok(),
+            |line| sdi12_core::parse_ack_response(line).map(|_| true),
         )?;
         Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
     }
@@ -209,10 +209,8 @@ where
             },
             buf,
             |line| {
-                matches_address(
-                    address,
-                    sdi12_core::parse_identification_response(line).map(|id| id.address),
-                )
+                sdi12_core::parse_identification_response(line)
+                    .map(|identification| identification.address == address)
             },
         )?;
         let identification = sdi12_core::parse_identification_response(buf.as_slice())?;
@@ -236,11 +234,8 @@ where
             },
             buf,
             |line| {
-                matches_address(
-                    address,
-                    sdi12_core::parse_measurement_status_response(line, width)
-                        .map(|status| status.address),
-                )
+                sdi12_core::parse_measurement_status_response(line, width)
+                    .map(|status| status.address == address)
             },
         )?;
         let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
@@ -316,11 +311,8 @@ where
             },
             buf,
             |line| {
-                matches_address(
-                    address,
-                    sdi12_core::parse_measurement_status_response(line, width)
-                        .map(|status| status.address),
-                )
+                sdi12_core::parse_measurement_status_response(line, width)
+                    .map(|status| status.address == address)
             },
         )?;
         let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
@@ -345,11 +337,8 @@ where
             },
             buf,
             |line| {
-                matches_address(
-                    address,
-                    sdi12_core::parse_metadata_response::<FIELDS>(line, crc_expected)
-                        .map(|response| response.address),
-                )
+                sdi12_core::parse_metadata_response::<FIELDS>(line, crc_expected)
+                    .map(|response| response.address == address)
             },
         )?;
         let response = sdi12_core::parse_metadata_response::<FIELDS>(buf.as_slice(), crc_expected)?;
@@ -447,11 +436,8 @@ where
         let mut encoded = String::<32>::new();
         command.write_to(&mut encoded)?;
         self.transact_line_with_initial_break(encoded.as_bytes(), buf, initial_break, |line| {
-            matches_address(
-                address,
-                sdi12_core::parse_data_response_limited::<VALUES>(line, crc_expected, limit)
-                    .map(|response| response.address),
-            )
+            sdi12_core::parse_data_response_limited::<VALUES>(line, crc_expected, limit)
+                .map(|response| response.address == address)
         })?;
         let response =
             sdi12_core::parse_data_response_limited::<VALUES>(buf.as_slice(), crc_expected, limit)?;
@@ -475,15 +461,12 @@ where
             },
             buf,
             |line| {
-                matches_address(
-                    address,
-                    sdi12_core::parse_data_response_limited::<VALUES>(
-                        line,
-                        crc,
-                        ValuesFieldLimit::Large,
-                    )
-                    .map(|response| response.address),
+                sdi12_core::parse_data_response_limited::<VALUES>(
+                    line,
+                    crc,
+                    ValuesFieldLimit::Large,
                 )
+                .map(|response| response.address == address)
             },
         )?;
         let response = sdi12_core::parse_data_response_limited::<VALUES>(
@@ -596,19 +579,15 @@ where
                 .set_frame_mode(FrameMode::Binary8N1)
                 .map_err(Error::Bus)?;
             match recorder.read_binary_response(buf) {
-                Ok(()) => {
-                    let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
-                    recorder.expect_address(address, packet.address)?;
-                    Ok(None)
-                }
-                Err(
-                    Error::NoResponse
-                    | Error::Timeout
-                    | Error::ParityError
-                    | Error::FramingError
-                    | Error::BusContention
-                    | Error::Protocol(_),
-                ) => Ok(Some(command_stop)),
+                Ok(()) => match sdi12_core::parse_binary_packet(buf.as_slice()) {
+                    Ok(packet) => {
+                        recorder.expect_address(address, packet.address)?;
+                        Ok(None)
+                    }
+                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
+                    Err(error) => Err(Error::Protocol(error)),
+                },
+                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(command_stop)),
                 Err(error) => Err(error),
             }
         })?;
@@ -703,7 +682,7 @@ where
         if !command.ends_with(b"!") {
             return Err(Error::Protocol(ProtocolError::MissingTerminator));
         }
-        self.transact_line(command, buf, |_| true)
+        self.transact_line(command, buf, |_| Ok(true))
     }
 
     pub fn transparent_extended_text<'a, const LINES: usize, const BUF: usize>(
@@ -715,7 +694,7 @@ where
             return Err(Error::Protocol(ProtocolError::MissingTerminator));
         }
         self.transact_extended_text(command, buf, |response| {
-            sdi12_core::parse_extended_text_response::<LINES>(response).is_ok()
+            sdi12_core::parse_extended_text_response::<LINES>(response).map(|_| true)
         })?;
         Ok(sdi12_core::parse_extended_text_response::<LINES>(
             buf.as_slice(),
@@ -729,7 +708,7 @@ where
         accept: F,
     ) -> Result<(), B::Error>
     where
-        F: FnMut(&[u8]) -> bool,
+        F: FnMut(&[u8]) -> ProtocolResult<bool>,
     {
         let mut encoded = String::<32>::new();
         command.write_to(&mut encoded)?;
@@ -743,7 +722,7 @@ where
         accept: F,
     ) -> Result<(), B::Error>
     where
-        F: FnMut(&[u8]) -> bool,
+        F: FnMut(&[u8]) -> ProtocolResult<bool>,
     {
         self.transact_line_with_initial_break(command, buf, true, accept)
     }
@@ -756,22 +735,19 @@ where
         mut accept: F,
     ) -> Result<(), B::Error>
     where
-        F: FnMut(&[u8]) -> bool,
+        F: FnMut(&[u8]) -> ProtocolResult<bool>,
     {
         self.retry_command_sequence(initial_break, |recorder| {
             recorder.send_command_bytes(command)?;
             let command_stop = recorder.bus.now().map_err(Error::Bus)?;
             match recorder.read_line(buf) {
-                Ok(()) if accept(buf.as_slice()) => Ok(None),
-                Ok(())
-                | Err(
-                    Error::NoResponse
-                    | Error::Timeout
-                    | Error::ParityError
-                    | Error::FramingError
-                    | Error::BusContention
-                    | Error::Protocol(_),
-                ) => Ok(Some(command_stop)),
+                Ok(()) => match accept(buf.as_slice()) {
+                    Ok(true) => Ok(None),
+                    Ok(false) => Ok(Some(command_stop)),
+                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
+                    Err(error) => Err(Error::Protocol(error)),
+                },
+                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(command_stop)),
                 Err(error) => Err(error),
             }
         })
@@ -784,22 +760,19 @@ where
         mut accept: F,
     ) -> Result<(), B::Error>
     where
-        F: FnMut(&[u8]) -> bool,
+        F: FnMut(&[u8]) -> ProtocolResult<bool>,
     {
         self.retry_command_sequence(true, |recorder| {
             recorder.send_command_bytes(command)?;
             let command_stop = recorder.bus.now().map_err(Error::Bus)?;
             match recorder.read_extended_text_response(buf) {
-                Ok(()) if accept(buf.as_slice()) => Ok(None),
-                Ok(())
-                | Err(
-                    Error::NoResponse
-                    | Error::Timeout
-                    | Error::ParityError
-                    | Error::FramingError
-                    | Error::BusContention
-                    | Error::Protocol(_),
-                ) => Ok(Some(command_stop)),
+                Ok(()) => match accept(buf.as_slice()) {
+                    Ok(true) => Ok(None),
+                    Ok(false) => Ok(Some(command_stop)),
+                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
+                    Err(error) => Err(Error::Protocol(error)),
+                },
+                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(command_stop)),
                 Err(error) => Err(error),
             }
         })
@@ -1010,8 +983,28 @@ where
     }
 }
 
-fn matches_address(expected: Address, parsed: ProtocolResult<Address>) -> bool {
-    parsed == Ok(expected)
+fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
+    match error {
+        Error::NoResponse
+        | Error::Timeout
+        | Error::ParityError
+        | Error::FramingError
+        | Error::BusContention => true,
+        Error::Protocol(error) => is_retryable_protocol_error(*error),
+        Error::Bus(_)
+        | Error::UnexpectedAddress { .. }
+        | Error::IncompleteData { .. }
+        | Error::MeasurementAborted
+        | Error::MeasurementNotReady
+        | Error::TooManyValues => false,
+    }
+}
+
+fn is_retryable_protocol_error(error: ProtocolError) -> bool {
+    !matches!(
+        error,
+        ProtocolError::TooLong | ProtocolError::TooManyValues | ProtocolError::TooManyFields
+    )
 }
 
 #[cfg(test)]
@@ -1059,6 +1052,51 @@ mod tests {
 
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn retries_after_invalid_response_format() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b":\r\n");
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+
+        recorder.acknowledge(address).unwrap();
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn undersized_response_buffer_surfaces_too_long_without_retry() {
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 2> = Vec::new();
+
+        let error = recorder.transparent_command(b"0X!", &mut buf).unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::TooLong));
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0X!");
+    }
+
+    #[test]
+    fn too_many_values_surfaces_without_retry() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0+1+2\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 16> = Vec::new();
+
+        let error = recorder
+            .read_data_fragment::<1, 16>(address, 0, false, ValuesFieldLimit::Standard, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0D0!");
     }
 
     #[test]
@@ -1574,6 +1612,22 @@ mod tests {
         let address = Address::new(b'1').unwrap();
         let mut bus = FakeBus::new();
         bus.push_read(ReadOp::FramingError);
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();
+
+        assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
+    #[test]
+    fn retries_binary_packet_after_crc_error() {
+        let address = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xad]);
         bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
         let mut recorder = Recorder::new(bus);
         let mut buf: Vec<u8, 32> = Vec::new();
