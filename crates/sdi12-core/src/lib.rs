@@ -9,6 +9,9 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 
+#[cfg(test)]
+extern crate alloc;
+
 use core::{fmt, str};
 
 use heapless::{String, Vec};
@@ -1915,6 +1918,7 @@ fn push_crlf<const N: usize>(out: &mut String<N>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
 
     #[test]
     fn parses_basic_commands() {

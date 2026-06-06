@@ -11,8 +11,8 @@
 #![deny(unsafe_code)]
 
 use sdi12_bus::{
-    BAUD_RATE, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode, LineState, MonotonicClock,
-    ReadByte, ReleaseLine, SetFrameMode, WriteByte,
+    BAUD_RATE, BYTE_TIME_7E1_US, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode,
+    LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WriteByte,
 };
 use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
@@ -245,7 +245,7 @@ where
     T: HostSerialPort,
 {
     fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
-        self.inner.set_host_timeout(to_std_duration(timeout))?;
+        self.inner.set_host_timeout(host_read_timeout(timeout))?;
         let mut byte = [0u8; 1];
         match self.inner.read(&mut byte) {
             Ok(0) => Ok(None),
@@ -320,6 +320,10 @@ impl<T> MonotonicClock for SerialPortBus<T> {
 
 fn to_std_duration(duration: Duration) -> StdDuration {
     StdDuration::from_micros(duration.as_micros())
+}
+
+fn host_read_timeout(timeout: Duration) -> StdDuration {
+    to_std_duration(timeout.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US)))
 }
 
 #[cfg(test)]
@@ -526,7 +530,7 @@ mod tests {
         );
         assert_eq!(
             bus.inner_ref().timeout,
-            StdDuration::from_micros(Duration::from_millis(15).as_micros())
+            StdDuration::from_micros(15_000 + BYTE_TIME_7E1_US)
         );
         assert_eq!(bus.read_byte(Duration::from_millis(1)).unwrap(), None);
 
@@ -535,6 +539,16 @@ mod tests {
         let port = bus.into_inner();
         assert_eq!(port.writes, b"!");
         assert!(port.flushed);
+    }
+
+    #[test]
+    fn host_read_timeout_includes_byte_transmission_allowance() {
+        let mut bus = SerialPortBus::new(MockPort::default());
+        assert_eq!(bus.read_byte(sdi12_bus::INTER_CHARACTER_MAX).unwrap(), None);
+        assert_eq!(
+            bus.inner_ref().timeout,
+            StdDuration::from_micros(sdi12_bus::INTER_CHARACTER_MAX.as_micros() + BYTE_TIME_7E1_US)
+        );
     }
 
     #[test]

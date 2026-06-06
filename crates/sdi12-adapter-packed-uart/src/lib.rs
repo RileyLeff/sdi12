@@ -11,8 +11,8 @@
 #![deny(unsafe_code)]
 
 use sdi12_bus::{
-    Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode, LineState,
-    MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent, WriteByte,
+    BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
+    LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent, WriteByte,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -51,6 +51,39 @@ impl<T> PackedUartBus<T> {
 
     pub const fn frame_mode(&self) -> FrameMode {
         self.mode
+    }
+}
+
+impl<T> PackedUartBus<T>
+where
+    T: ErrorType,
+{
+    fn decode_byte_for_mode(mode: FrameMode, raw: u8) -> Result<u8, Error<T::Error>> {
+        match mode {
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                sdi12_core::unpack_7e1_from_8n1(raw).map_err(|error| match error {
+                    sdi12_core::Error::InvalidValue => {
+                        Error::Protocol(sdi12_core::Error::ParityError)
+                    }
+                    error => Error::Protocol(error),
+                })
+            }
+            FrameMode::Binary8N1 => Ok(raw),
+        }
+    }
+
+    fn decode_event_for_mode(
+        mode: FrameMode,
+        event: BusEvent,
+    ) -> Result<BusEvent, Error<T::Error>> {
+        let BusEvent::Byte(raw) = event else {
+            return Ok(event);
+        };
+        match Self::decode_byte_for_mode(mode, raw) {
+            Ok(byte) => Ok(BusEvent::Byte(byte)),
+            Err(Error::Protocol(sdi12_core::Error::ParityError)) => Ok(BusEvent::ParityError),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -102,11 +135,16 @@ where
         };
         let byte = match self.mode {
             FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
-                sdi12_core::unpack_7e1_from_8n1(raw)?
+                Self::decode_byte_for_mode(self.mode, raw)?
             }
             FrameMode::Binary8N1 => raw,
         };
         Ok(Some(byte))
+    }
+
+    fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        let event = self.inner.read_event(timeout).map_err(Error::Bus)?;
+        Self::decode_event_for_mode(self.mode, event)
     }
 }
 
@@ -150,8 +188,9 @@ impl<T> WaitForEvent for PackedUartBus<T>
 where
     T: ErrorType + WaitForEvent,
 {
-    fn wait_for_event(&mut self, timeout: Duration) -> Result<sdi12_bus::BusEvent, Self::Error> {
-        self.inner.wait_for_event(timeout).map_err(Error::Bus)
+    fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        let event = self.inner.wait_for_event(timeout).map_err(Error::Bus)?;
+        Self::decode_event_for_mode(self.mode, event)
     }
 }
 
@@ -233,11 +272,18 @@ where
         };
         let byte = match self.mode {
             FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
-                sdi12_core::unpack_7e1_from_8n1(raw)?
+                Self::decode_byte_for_mode(self.mode, raw)?
             }
             FrameMode::Binary8N1 => raw,
         };
         Ok(Some(byte))
+    }
+
+    async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        let event = sdi12_bus::AsyncReadByte::read_event(&mut self.inner, timeout)
+            .await
+            .map_err(Error::Bus)?;
+        Self::decode_event_for_mode(self.mode, event)
     }
 }
 
@@ -294,13 +340,11 @@ impl<T> sdi12_bus::AsyncWaitForEvent for PackedUartBus<T>
 where
     T: ErrorType + sdi12_bus::AsyncWaitForEvent,
 {
-    async fn wait_for_event(
-        &mut self,
-        timeout: Duration,
-    ) -> Result<sdi12_bus::BusEvent, Self::Error> {
-        sdi12_bus::AsyncWaitForEvent::wait_for_event(&mut self.inner, timeout)
+    async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        let event = sdi12_bus::AsyncWaitForEvent::wait_for_event(&mut self.inner, timeout)
             .await
-            .map_err(Error::Bus)
+            .map_err(Error::Bus)?;
+        Self::decode_event_for_mode(self.mode, event)
     }
 }
 
@@ -344,7 +388,7 @@ where
 mod tests {
     use super::*;
     use sdi12_bus::BlockingBus;
-    use sdi12_bus::fake::FakeBus;
+    use sdi12_bus::fake::{FakeBus, ReadOp};
 
     #[cfg(feature = "async")]
     struct NoopWaker;
@@ -403,6 +447,55 @@ mod tests {
     }
 
     #[test]
+    fn read_event_surfaces_packed_ascii_parity_error() {
+        let mut inner = FakeBus::new();
+        let bad_parity = sdi12_core::pack_7e1_as_8n1(b'0').unwrap() ^ 0x80;
+        inner.push_read(ReadOp::Byte(bad_parity));
+
+        let mut bus = PackedUartBus::new(inner);
+        bus.set_frame_mode(FrameMode::Ascii7E1).unwrap();
+
+        assert_eq!(
+            ReadByte::read_event(&mut bus, Duration::from_millis(1)).unwrap(),
+            BusEvent::ParityError
+        );
+    }
+
+    #[test]
+    fn read_event_decodes_ascii_and_passes_binary_through() {
+        let mut inner = FakeBus::new();
+        inner.push_read(ReadOp::Byte(sdi12_core::pack_7e1_as_8n1(b'1').unwrap()));
+        inner.push_read(ReadOp::Byte(0xff));
+
+        let mut bus = PackedUartBus::new(inner);
+        bus.set_frame_mode(FrameMode::Ascii7E1).unwrap();
+        assert_eq!(
+            ReadByte::read_event(&mut bus, Duration::from_millis(1)).unwrap(),
+            BusEvent::Byte(b'1')
+        );
+
+        bus.set_frame_mode(FrameMode::Binary8N1).unwrap();
+        assert_eq!(
+            ReadByte::read_event(&mut bus, Duration::from_millis(1)).unwrap(),
+            BusEvent::Byte(0xff)
+        );
+    }
+
+    #[test]
+    fn wait_for_event_decodes_packed_ascii_bytes() {
+        let mut inner = FakeBus::new();
+        inner.push_event(BusEvent::Byte(sdi12_core::pack_7e1_as_8n1(b'!').unwrap()));
+
+        let mut bus = PackedUartBus::new(inner);
+        bus.set_frame_mode(FrameMode::Ascii7E1).unwrap();
+
+        assert_eq!(
+            WaitForEvent::wait_for_event(&mut bus, Duration::from_millis(1)).unwrap(),
+            BusEvent::Byte(b'!')
+        );
+    }
+
+    #[test]
     fn accepts_packed_ascii_frame_mode_directly() {
         let inner = FakeBus::new();
         let mut bus = PackedUartBus::new(inner);
@@ -416,6 +509,33 @@ mod tests {
             inner.written_bytes().as_slice(),
             &[sdi12_core::pack_7e1_as_8n1(b'A').unwrap()]
         );
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_read_event_decodes_ascii_and_surfaces_parity_error() {
+        let mut inner = FakeBus::new();
+        inner.push_read(ReadOp::Byte(sdi12_core::pack_7e1_as_8n1(b'1').unwrap()));
+        inner.push_read(ReadOp::Byte(
+            sdi12_core::pack_7e1_as_8n1(b'0').unwrap() ^ 0x80,
+        ));
+        let mut bus = PackedUartBus::new(inner);
+        bus.set_frame_mode(FrameMode::Ascii7E1).unwrap();
+
+        block_on(async {
+            assert_eq!(
+                sdi12_bus::AsyncReadByte::read_event(&mut bus, Duration::from_millis(1))
+                    .await
+                    .unwrap(),
+                BusEvent::Byte(b'1')
+            );
+            assert_eq!(
+                sdi12_bus::AsyncReadByte::read_event(&mut bus, Duration::from_millis(1))
+                    .await
+                    .unwrap(),
+                BusEvent::ParityError
+            );
+        });
     }
 
     #[cfg(feature = "async")]

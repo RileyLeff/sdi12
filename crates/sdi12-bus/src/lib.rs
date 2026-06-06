@@ -133,8 +133,23 @@ pub trait SetFrameMode: ErrorType {
 }
 
 pub trait ReadByte: ErrorType {
+    /// Wait for the next byte to become available on the SDI-12 bus.
+    ///
+    /// The timeout is a bus-level availability deadline: it bounds how long the
+    /// caller is willing to wait for the next byte to start arriving. It does
+    /// not include the time needed to transmit the full byte after the start
+    /// bit has been detected. Byte-oriented host APIs that can only wait for a
+    /// complete byte should add an appropriate byte-time allowance before
+    /// passing the timeout to their underlying driver.
     fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
 
+    /// Wait for the next bus event.
+    ///
+    /// The timeout has the same availability-deadline semantics as
+    /// [`ReadByte::read_byte`]. Implementations that can observe parity,
+    /// framing, breaks, or contention should override this method and report
+    /// those as [`BusEvent`] variants instead of collapsing them into transport
+    /// errors.
     fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
         Ok(match self.read_byte(timeout)? {
             Some(byte) => BusEvent::Byte(byte),
@@ -234,8 +249,23 @@ pub trait AsyncWriteByte: ErrorType {
 
 #[cfg(feature = "async")]
 pub trait AsyncReadByte: ErrorType {
+    /// Wait for the next byte to become available on the SDI-12 bus.
+    ///
+    /// The timeout is a bus-level availability deadline: it bounds how long the
+    /// caller is willing to wait for the next byte to start arriving. It does
+    /// not include the time needed to transmit the full byte after the start
+    /// bit has been detected. Byte-oriented host APIs that can only wait for a
+    /// complete byte should add an appropriate byte-time allowance before
+    /// passing the timeout to their underlying driver.
     async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
 
+    /// Wait for the next bus event.
+    ///
+    /// The timeout has the same availability-deadline semantics as
+    /// [`AsyncReadByte::read_byte`]. Implementations that can observe parity,
+    /// framing, breaks, or contention should override this method and report
+    /// those as [`BusEvent`] variants instead of collapsing them into transport
+    /// errors.
     async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
         Ok(match self.read_byte(timeout).await? {
             Some(byte) => BusEvent::Byte(byte),
