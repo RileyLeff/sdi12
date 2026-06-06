@@ -8,14 +8,10 @@ description = "Hardware-agnostic SDI-12 bus traits and test transports"
 
 [features]
 default = []
-std = ["sdi12-core/std", "embedded-io/std", "embedded-io-async/std"]
+std = ["sdi12-core/std"]
 async = []
-embedded-io = ["dep:embedded-io"]
-embedded-io-async = ["dep:embedded-io-async"]
 
 [dependencies]
-embedded-io = { workspace = true, optional = true }
-embedded-io-async = { workspace = true, optional = true }
 nb.workspace = true
 sdi12-core.workspace = true
 

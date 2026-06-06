@@ -619,8 +619,6 @@ dependencies = [
 name = "sdi12-bus"
 version = "0.1.0"
 dependencies = [
- "embedded-io",
- "embedded-io-async",
  "heapless",
  "nb",
  "sdi12-core",
