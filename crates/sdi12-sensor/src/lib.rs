@@ -13,7 +13,7 @@ pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BlockingBus, BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX,
+    BlockingBus, BlockingResponderBus, Duration, FrameMode, INTER_CHARACTER_MAX, LOW_POWER_IDLE,
     MARK_BEFORE_COMMAND, MonotonicClock, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{
@@ -96,6 +96,7 @@ pub enum ServeOutcome {
     InvalidCommand(ProtocolError),
     IgnoredCommand,
     AddressChangeQuiet { until: Duration },
+    LowPowerIdle { duration: Duration },
     Responded { action: ResponseAction },
 }
 
@@ -403,13 +404,26 @@ where
         let mark_duration = bus
             .wait_for_idle(MARK_BEFORE_COMMAND)
             .map_err(RuntimeError::Bus)?;
-        match mark_duration {
-            Some(duration) if duration >= MARK_BEFORE_COMMAND => {}
-            duration => return Ok(ServeOutcome::MissingMark { duration }),
-        }
+        let Some(mark_duration) = mark_duration else {
+            return Ok(ServeOutcome::MissingMark {
+                duration: mark_duration,
+            });
+        };
+        let mut timeout = match Self::command_start_timeout(mark_duration) {
+            Some(timeout) if mark_duration >= MARK_BEFORE_COMMAND => timeout,
+            Some(_) => {
+                return Ok(ServeOutcome::MissingMark {
+                    duration: Some(mark_duration),
+                });
+            }
+            None => {
+                return Ok(ServeOutcome::LowPowerIdle {
+                    duration: mark_duration,
+                });
+            }
+        };
 
         let mut command: Vec<u8, CMD> = Vec::new();
-        let mut timeout = SENSOR_WAKE_MAX;
         loop {
             let Some(byte) = bus.read_byte(timeout).map_err(RuntimeError::Bus)? else {
                 return Ok(if command.is_empty() {
@@ -534,13 +548,26 @@ where
         let mark_duration = sdi12_bus::AsyncDetectIdle::wait_for_idle(bus, MARK_BEFORE_COMMAND)
             .await
             .map_err(RuntimeError::Bus)?;
-        match mark_duration {
-            Some(duration) if duration >= MARK_BEFORE_COMMAND => {}
-            duration => return Ok(ServeOutcome::MissingMark { duration }),
-        }
+        let Some(mark_duration) = mark_duration else {
+            return Ok(ServeOutcome::MissingMark {
+                duration: mark_duration,
+            });
+        };
+        let mut timeout = match Self::command_start_timeout(mark_duration) {
+            Some(timeout) if mark_duration >= MARK_BEFORE_COMMAND => timeout,
+            Some(_) => {
+                return Ok(ServeOutcome::MissingMark {
+                    duration: Some(mark_duration),
+                });
+            }
+            None => {
+                return Ok(ServeOutcome::LowPowerIdle {
+                    duration: mark_duration,
+                });
+            }
+        };
 
         let mut command: Vec<u8, CMD> = Vec::new();
-        let mut timeout = SENSOR_WAKE_MAX;
         loop {
             let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
                 .await
@@ -863,6 +890,14 @@ where
                 self.address_change_quiet_until = None;
             }
             ResponseAction::Ignored | ResponseAction::Responded => {}
+        }
+    }
+
+    fn command_start_timeout(mark_duration: Duration) -> Option<Duration> {
+        if mark_duration >= LOW_POWER_IDLE {
+            None
+        } else {
+            Some(SENSOR_WAKE_MAX.saturating_sub(mark_duration))
         }
     }
 
@@ -1990,7 +2025,7 @@ mod tests {
     mod runtime_tests {
         use super::*;
         use sdi12_bus::{
-            BREAK_MIN, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX,
+            BREAK_MIN, LOW_POWER_IDLE, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX,
             fake::{FakeBus, WriteOp},
         };
 
@@ -2057,6 +2092,43 @@ mod tests {
         }
 
         #[test]
+        fn serve_one_returns_to_standby_after_low_power_idle() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(LOW_POWER_IDLE));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::LowPowerIdle {
+                    duration: LOW_POWER_IDLE
+                }
+            );
+            assert!(bus.writes().is_empty());
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_one_counts_marking_against_command_start_window() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            let mark_duration = Duration::from_millis(90);
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(mark_duration));
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(outcome, ServeOutcome::NoCommand);
+            assert!(bus.writes().contains(&WriteOp::Read(
+                SENSOR_WAKE_MAX.saturating_sub(mark_duration)
+            )));
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
         fn serve_one_times_out_when_command_start_is_missing() {
             let mut responder = Responder::new(MockSensor::new());
             let mut bus = FakeBus::new();
@@ -2066,7 +2138,9 @@ mod tests {
             let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
 
             assert_eq!(outcome, ServeOutcome::NoCommand);
-            assert!(bus.writes().contains(&WriteOp::Read(SENSOR_WAKE_MAX)));
+            assert!(bus.writes().contains(&WriteOp::Read(
+                SENSOR_WAKE_MAX.saturating_sub(MARK_BEFORE_COMMAND)
+            )));
             assert!(bus.written_bytes().is_empty());
         }
 
@@ -2173,6 +2247,27 @@ mod tests {
             );
             assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
             assert!(bus.writes().contains(&WriteOp::Release));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_async_returns_to_standby_after_low_power_idle() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(LOW_POWER_IDLE));
+            bus.push_bytes(b"0!");
+
+            let outcome = block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::LowPowerIdle {
+                    duration: LOW_POWER_IDLE
+                }
+            );
+            assert!(bus.writes().is_empty());
+            assert!(bus.written_bytes().is_empty());
         }
 
         #[cfg(feature = "async")]

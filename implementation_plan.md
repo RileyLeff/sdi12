@@ -338,7 +338,7 @@ Tasks:
 - Wake only after valid break detection.
 - Require 8.33 ms marking after break before address recognition.
 - Return to standby after invalid address.
-- Return to standby after 100 ms marking.
+- Return to standby after 100 ms marking. Implemented in blocking and async responder runtimes with fake-time coverage; adapter validation still owns real edge/idle measurement.
 - Parse commands with inter-character timeout handling.
 - Before response, drive marking for 8.33 ms, then transmit response, then release line.
 - Implement address query behavior.
