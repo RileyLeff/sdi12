@@ -2372,6 +2372,21 @@ mod tests {
         assert_eq!(bus.written_bytes(), b"0X!");
     }
 
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_transparent_command_relays_response() {
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0OK\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 16> = Vec::new();
+
+        block_on(recorder.transparent_command(b"0X!", &mut buf)).unwrap();
+
+        assert_eq!(buf.as_slice(), b"0OK\r\n");
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0X!");
+    }
+
     #[test]
     fn too_many_values_surfaces_without_retry() {
         let address = Address::zero();
@@ -3445,6 +3460,30 @@ mod tests {
         let response = recorder
             .transparent_extended_text::<4, 128>(b"0XHELP!", &mut buf)
             .unwrap();
+        assert_eq!(response.address, Address::zero());
+        assert_eq!(response.lines.len(), 3);
+        assert_eq!(response.lines[2], "third");
+        drop(response);
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0XHELP!");
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Read(EXTENDED_TEXT_INTERLINE_MAX))
+        );
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_transparent_extended_text_reads_until_etx() {
+        let mut bus = FakeBus::new();
+        bus.push_bytes(
+            b"0\x02This is the first line of text.\r\nThis is the second line of text.\r\nthird\r\n\x03",
+        );
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 128> = Vec::new();
+        let response =
+            block_on(recorder.transparent_extended_text::<4, 128>(b"0XHELP!", &mut buf)).unwrap();
         assert_eq!(response.address, Address::zero());
         assert_eq!(response.lines.len(), 3);
         assert_eq!(response.lines[2], "third");
