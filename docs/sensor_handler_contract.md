@@ -46,6 +46,12 @@ owns the actual measurement buffer. To match SDI-12 behavior:
   measurement.
 - For fragmented data, never split one ASCII value across two `D` responses.
 
+The blocking responder runtime records when an `M`, `MC`, or `V` response has
+finished. A later break aborts the retained non-concurrent transfer only while
+the advertised processing interval is still active and `measurement_ready(kind)`
+is still false. A break after the processing interval preserves the retained
+data for the following `D` command.
+
 Handlers can either return one already-fragmented response from
 `read_ascii_data`, or opt into responder-managed ASCII fragmentation by
 implementing `read_all_ascii_data` and returning the retained full value set.

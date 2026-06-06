@@ -234,6 +234,7 @@ struct PendingTransfer {
     crc: bool,
     aborted: bool,
     processing_time: Duration,
+    started_at: Option<Duration>,
     service_request_required: bool,
     service_request_closed: bool,
 }
@@ -265,6 +266,17 @@ where
     H: SensorHandler,
 {
     pub fn on_break(&mut self) {
+        self.abort_pending_measurement();
+    }
+
+    pub fn on_break_after_elapsed(
+        &mut self,
+        elapsed_since_measurement_start: Duration,
+    ) -> Result<(), H::Error> {
+        self.apply_break_to_pending(Some(elapsed_since_measurement_start))
+    }
+
+    fn abort_pending_measurement(&mut self) {
         if let Some(pending) = &mut self.pending {
             if !pending.kind.is_concurrent() {
                 pending.aborted = true;
@@ -347,7 +359,7 @@ where
         bus: &mut B,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
-        B: BlockingResponderBus,
+        B: BlockingResponderBus + MonotonicClock,
     {
         let Some(break_duration) = bus
             .wait_for_break(SENSOR_WAKE_MAX)
@@ -360,6 +372,15 @@ where
                 duration: break_duration,
             });
         }
+
+        let break_seen_at = bus.now().map_err(RuntimeError::Bus)?;
+        let elapsed_since_start = self.pending.and_then(|pending| {
+            pending
+                .started_at
+                .map(|started_at| break_seen_at.saturating_sub(started_at))
+        });
+        self.apply_break_to_pending(elapsed_since_start)
+            .map_err(RuntimeError::Sensor)?;
 
         let mark_duration = bus
             .wait_for_idle(MARK_BEFORE_COMMAND)
@@ -399,17 +420,22 @@ where
         let (action, response) = self
             .handle_parsed_command::<ASCII, BINARY>(command)
             .map_err(RuntimeError::Sensor)?;
-        match response {
-            WireResponse::None => Ok(ServeOutcome::IgnoredCommand),
+        let outcome = match response {
+            WireResponse::None => return Ok(ServeOutcome::IgnoredCommand),
             WireResponse::Ascii(response) => {
                 self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
-                Ok(ServeOutcome::Responded { action })
+                ServeOutcome::Responded { action }
             }
             WireResponse::Binary(response) => {
                 self.write_runtime_response(bus, FrameMode::Binary8N1, response.as_slice())?;
-                Ok(ServeOutcome::Responded { action })
+                ServeOutcome::Responded { action }
             }
+        };
+        if matches!(action, ResponseAction::MeasurementStarted { .. }) {
+            let started_at = bus.now().map_err(RuntimeError::Bus)?;
+            self.mark_pending_started_at(started_at);
         }
+        Ok(outcome)
     }
 
     pub fn serve_service_request<B, const ASCII: usize>(
@@ -595,6 +621,37 @@ where
         Ok(())
     }
 
+    fn apply_break_to_pending(
+        &mut self,
+        elapsed_since_measurement_start: Option<Duration>,
+    ) -> Result<(), H::Error> {
+        let Some(pending) = self.pending else {
+            return Ok(());
+        };
+        if pending.kind.is_concurrent() || pending.aborted {
+            return Ok(());
+        }
+
+        let still_processing = match elapsed_since_measurement_start {
+            Some(elapsed) if elapsed >= pending.processing_time => false,
+            Some(_) => !self
+                .handler
+                .measurement_ready(pending.kind)
+                .map_err(Error::Handler)?,
+            None => true,
+        };
+        if still_processing {
+            self.abort_pending_measurement();
+        }
+        Ok(())
+    }
+
+    fn mark_pending_started_at(&mut self, started_at: Duration) {
+        if let Some(pending) = &mut self.pending {
+            pending.started_at = Some(started_at);
+        }
+    }
+
     fn respond_measurement_plan<const ASCII: usize, const BINARY: usize>(
         &mut self,
         kind: MeasurementKind,
@@ -616,6 +673,7 @@ where
                 crc: kind.expects_data_crc(),
                 aborted: false,
                 processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
+                started_at: None,
                 service_request_required,
                 service_request_closed: false,
             });
@@ -680,6 +738,7 @@ where
             crc: false,
             aborted: true,
             processing_time: Duration::zero(),
+            started_at: None,
             service_request_required: false,
             service_request_closed: false,
         });
@@ -1655,6 +1714,71 @@ mod tests {
 
             assert_eq!(outcome, ServeOutcome::IgnoredCommand);
             assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_one_break_during_nonconcurrent_processing_aborts_data() {
+            let mut responder = Responder::new(ReadyLaterSensor {
+                ready_calls: 0,
+                ready_after: 10,
+            });
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: true
+                    }
+                }
+            );
+
+            bus.advance_time(Duration::from_millis(100));
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0D0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00011\r\n0\r\n");
+        }
+
+        #[test]
+        fn serve_one_break_after_processing_time_preserves_data() {
+            let mut responder = Responder::new(ReadyLaterSensor {
+                ready_calls: 0,
+                ready_after: 10,
+            });
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+            responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            bus.advance_time(Duration::from_millis(1_000));
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0D0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00011\r\n0+1\r\n");
         }
 
         #[test]
