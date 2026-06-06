@@ -2643,7 +2643,20 @@ mod tests {
                 .unwrap();
         assert_eq!(parsed.values[0].as_str(), "+3.14");
 
+        responder.handle_command::<64, 64>(b"0CC9!").unwrap();
+        let (_, response) = responder.handle_command::<96, 64>(b"0D0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+        assert_eq!(parsed.values[0].as_str(), "+3.14");
+
         let (_, response) = responder.handle_command::<96, 64>(b"0RC0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+        assert_eq!(parsed.values[1].as_str(), "+2.718");
+
+        let (_, response) = responder.handle_command::<96, 64>(b"0RC9!").unwrap();
         let parsed =
             sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
                 .unwrap();

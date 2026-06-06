@@ -3659,6 +3659,40 @@ mod tests {
     }
 
     #[test]
+    fn reads_indexed_continuous_measurements() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0+1.23\r\n");
+
+        let values = [AsciiValue::new("+9.87").unwrap()];
+        let mut line: heapless::String<32> = heapless::String::new();
+        sdi12_core::write_data_response_limited(
+            address,
+            &values,
+            true,
+            ValuesFieldLimit::Large,
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let plain = recorder
+            .continuous::<4, 32>(address, 9, false, &mut buf)
+            .unwrap();
+        assert_eq!(plain.values[0].as_str(), "+1.23");
+
+        let crc = recorder
+            .continuous::<4, 32>(address, 9, true, &mut buf)
+            .unwrap();
+        assert_eq!(crc.values[0].as_str(), "+9.87");
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0R9!0RC9!");
+    }
+
+    #[test]
     fn transparent_extended_text_reads_until_etx() {
         let mut bus = FakeBus::new();
         bus.push_bytes(
