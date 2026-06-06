@@ -24,11 +24,18 @@ CLI attempt failed because the local review skill previously passed a financial
 budget cap, but the retry completed successfully. The skill has since been
 updated and republished as `riley-skills` 1.5.3 with financial caps removed.
 
+Fix status: resolved in `a3a0ac9` and revalidated with:
+
+- `env -u RUSTC_WRAPPER cargo test --workspace --all-features`
+- `env -u RUSTC_WRAPPER cargo check --workspace --no-default-features`
+- `env -u RUSTC_WRAPPER cargo clippy --workspace --all-targets --all-features -- -D warnings`
+
 ## Major
 
 ### 1. Binary packets do not validate payload length against declared data type
 
 Source: Codex-only.
+Fixed in `a3a0ac9`.
 
 `parse_binary_packet` validates CRC, packet-size consistency, payload length
 limit, and the empty invalid-request shape, but it does not reject payload sizes
@@ -60,6 +67,7 @@ Likely fix direction:
 ### 1. Recorder high-level APIs accept invalid command-family workflows
 
 Source: Codex and Claude.
+Fixed in `a3a0ac9`.
 
 `Recorder::start_measurement` accepts `MeasurementKind::Continuous`, sends an
 `R` command, then tries to parse a measurement-status response even though
@@ -87,6 +95,9 @@ Likely fix direction:
 ### 2. Polling/nonblocking support is still a trait surface, not a workflow
 
 Source: Codex-only.
+Resolved as an explicit compliance/plan posture in `a3a0ac9`: polling traits
+are documented as a low-level adapter-facing surface, not completed high-level
+workflow parity.
 
 `PollingBus` and `PollingResponderBus` exist, but the implementation plan still
 claims polling/nonblocking execution-model support. There are no recorder or
@@ -111,6 +122,7 @@ Likely fix direction:
 ### 3. Responder-managed ASCII fragmentation has an undocumented fixed capacity
 
 Source: Claude-only.
+Fixed in `a3a0ac9`.
 
 `Responder::respond_ascii_data` and `AsyncResponder::respond_ascii_data` use
 `Vec<AsciiValue, 40>` for the `read_all_ascii_data` convenience path before
@@ -146,4 +158,3 @@ Likely fix direction:
 - Hardware-only validation remains correctly documented for electrical levels,
   break/idle edge detection, line release timing, bus contention sensing, Linux
   scheduling jitter, and target-specific adapter validation.
-
