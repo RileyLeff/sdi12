@@ -389,6 +389,13 @@ where
         Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
     }
 
+    /// Sends `aAb!` and accepts either the original or requested new address.
+    ///
+    /// SDI-12 sensors that persist the new address may ignore additional
+    /// commands for up to one second after this response. This method returns
+    /// as soon as the address-change response is validated; callers that talk
+    /// to the same physical sensor immediately afterward should enforce that
+    /// quiet window if their device requires it.
     pub fn change_address<const BUF: usize>(
         &mut self,
         address: Address,
@@ -788,6 +795,9 @@ where
                 return Err(Error::MeasurementAborted);
             }
             for value in fragment.values {
+                if values.len() == usize::from(session.status.count) {
+                    return Err(Error::TooManyValues);
+                }
                 values.push(value).map_err(|_| Error::TooManyValues)?;
             }
             if values.len() >= usize::from(session.status.count) {
@@ -912,6 +922,9 @@ where
 
             let decoded = packet.decode_values::<PACKET_VALUES>()?;
             for value in decoded {
+                if values.len() == usize::from(session.status.count) {
+                    return Err(Error::TooManyValues);
+                }
                 values.push(value).map_err(|_| Error::TooManyValues)?;
             }
             if values.len() >= usize::from(session.status.count) {
@@ -1174,6 +1187,9 @@ where
         }
 
         let packet_size = u16::from_le_bytes([buf[1], buf[2]]) as usize;
+        if packet_size > sdi12_core::MAX_HIGH_VOLUME_BINARY_PAYLOAD {
+            return Err(Error::Protocol(ProtocolError::PayloadTooLarge));
+        }
         let remaining = packet_size + 2;
         for _ in 0..remaining {
             let byte = match self.read_response_byte(INTER_CHARACTER_MAX) {
@@ -1310,6 +1326,13 @@ where
         Ok(sdi12_core::parse_ack_response(buf.as_slice())?)
     }
 
+    /// Sends `aAb!` and accepts either the original or requested new address.
+    ///
+    /// SDI-12 sensors that persist the new address may ignore additional
+    /// commands for up to one second after this response. This method returns
+    /// as soon as the address-change response is validated; callers that talk
+    /// to the same physical sensor immediately afterward should enforce that
+    /// quiet window if their device requires it.
     pub async fn change_address<const BUF: usize>(
         &mut self,
         address: Address,
@@ -1736,6 +1759,9 @@ where
                 return Err(Error::MeasurementAborted);
             }
             for value in fragment.values {
+                if values.len() == usize::from(session.status.count) {
+                    return Err(Error::TooManyValues);
+                }
                 values.push(value).map_err(|_| Error::TooManyValues)?;
             }
             if values.len() >= usize::from(session.status.count) {
@@ -1882,6 +1908,9 @@ where
 
             let decoded = packet.decode_values::<PACKET_VALUES>()?;
             for value in decoded {
+                if values.len() == usize::from(session.status.count) {
+                    return Err(Error::TooManyValues);
+                }
                 values.push(value).map_err(|_| Error::TooManyValues)?;
             }
             if values.len() >= usize::from(session.status.count) {
@@ -2153,6 +2182,9 @@ where
         }
 
         let packet_size = u16::from_le_bytes([buf[1], buf[2]]) as usize;
+        if packet_size > sdi12_core::MAX_HIGH_VOLUME_BINARY_PAYLOAD {
+            return Err(Error::Protocol(ProtocolError::PayloadTooLarge));
+        }
         let remaining = packet_size + 2;
         for _ in 0..remaining {
             let byte = match self.read_response_byte(INTER_CHARACTER_MAX).await {
@@ -2764,6 +2796,29 @@ mod tests {
         assert_eq!(data.values[8].as_str(), "+9.99");
     }
 
+    #[test]
+    fn ascii_collection_rejects_more_values_than_advertised() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1+2\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .collect_ascii::<4, 4, 32>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap_err();
+
+        assert_eq!(error, Error::TooManyValues);
+    }
+
     #[cfg(feature = "async")]
     #[test]
     fn async_recorder_collects_fragmented_measurement_from_spec() {
@@ -2791,6 +2846,29 @@ mod tests {
         assert_eq!(data.values[8].as_str(), "+9.99");
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0M!0D0!0D1!");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_ascii_collection_rejects_more_values_than_advertised() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1+2\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = block_on(recorder.collect_ascii::<4, 4, 32>(
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap_err();
+
+        assert_eq!(error, Error::TooManyValues);
     }
 
     #[test]
@@ -3527,6 +3605,23 @@ mod tests {
     }
 
     #[test]
+    fn retries_binary_packet_after_oversized_header() {
+        let address = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        let oversized = ((sdi12_core::MAX_HIGH_VOLUME_BINARY_PAYLOAD + 1) as u16).to_le_bytes();
+        bus.push_bytes(&[address.as_byte(), oversized[0], oversized[1], 0x03]);
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();
+
+        assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
+    #[test]
     fn retries_binary_packet_after_framing_error() {
         let address = Address::new(b'1').unwrap();
         let mut bus = FakeBus::new();
@@ -3628,6 +3723,30 @@ mod tests {
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
+    }
+
+    #[test]
+    fn binary_collection_rejects_more_values_than_advertised() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000001\r\n");
+
+        let mut packet: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_values_packet(
+            address,
+            &[BinaryValue::I16(-1), BinaryValue::I16(1)],
+            &mut packet,
+        )
+        .unwrap();
+        bus.push_bytes(packet.as_slice());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let error = recorder
+            .collect_binary::<4, 4, 32>(address, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::TooManyValues);
     }
 
     #[test]
