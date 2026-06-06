@@ -1766,12 +1766,21 @@ pub fn write_binary_values_packet<const N: usize>(
 }
 
 fn validate_binary_packet_shape(data_type: BinaryDataType, payload_len: usize) -> Result<()> {
-    let invalid_request = matches!(data_type, BinaryDataType::InvalidRequest);
-    if invalid_request == (payload_len == 0) {
-        Ok(())
-    } else {
-        Err(Error::InvalidValue)
+    let value_size = data_type.value_size();
+    if value_size == 0 {
+        return if payload_len == 0 {
+            Ok(())
+        } else {
+            Err(Error::InvalidValue)
+        };
     }
+    if payload_len == 0 {
+        return Err(Error::InvalidValue);
+    }
+    if payload_len % value_size != 0 {
+        return Err(Error::PacketSizeMismatch);
+    }
+    Ok(())
 }
 
 pub fn crc16(bytes: &[u8]) -> u16 {
@@ -2772,6 +2781,18 @@ mod tests {
         );
         assert!(typed_empty_packet.is_empty());
 
+        let mut misaligned_typed_packet: Vec<u8, 16> = Vec::new();
+        assert_eq!(
+            write_binary_packet(
+                Address::zero(),
+                BinaryDataType::I16,
+                &[0x01, 0x02, 0x03],
+                &mut misaligned_typed_packet,
+            ),
+            Err(Error::PacketSizeMismatch)
+        );
+        assert!(misaligned_typed_packet.is_empty());
+
         let mut mixed: Vec<u8, 32> = Vec::new();
         assert_eq!(
             write_binary_values_packet(
@@ -2816,6 +2837,24 @@ mod tests {
         assert_eq!(
             parse_binary_packet(typed_empty_packet.as_slice()),
             Err(Error::InvalidValue)
+        );
+
+        let mut misaligned_typed_packet: Vec<u8, 16> = Vec::new();
+        packet_with_crc(
+            &[
+                Address::zero().as_byte(),
+                3,
+                0,
+                BinaryDataType::I16.code(),
+                0xff,
+                0xff,
+                0x01,
+            ],
+            &mut misaligned_typed_packet,
+        );
+        assert_eq!(
+            parse_binary_packet(misaligned_typed_packet.as_slice()),
+            Err(Error::PacketSizeMismatch)
         );
     }
 

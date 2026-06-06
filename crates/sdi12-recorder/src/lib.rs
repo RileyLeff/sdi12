@@ -442,6 +442,7 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<MeasurementStatus, B::Error> {
+        validate_measurement_status_kind(kind)?;
         let width = kind.count_width();
         self.transact_command(
             Command::StartMeasurement {
@@ -743,6 +744,7 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
+        validate_ascii_collection_kind(kind)?;
         let mut session = self.start_measurement_session(address, kind, buf)?;
         self.wait_for_measurement_ready(&mut session, buf)?;
         self.collect_ascii_from_session::<TOTAL, FRAGMENT_VALUES, BUF>(&session, buf)
@@ -757,6 +759,7 @@ where
         session: &MeasurementSession,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
+        validate_ascii_collection_kind(session.kind)?;
         if !session.ready_for_data() {
             if session.aborted() {
                 return Err(Error::MeasurementAborted);
@@ -770,10 +773,7 @@ where
             return Ok(CollectedData { values, fragments });
         }
 
-        let max_index = if matches!(
-            session.kind,
-            MeasurementKind::HighVolumeAscii | MeasurementKind::HighVolumeBinary
-        ) {
+        let max_index = if matches!(session.kind, MeasurementKind::HighVolumeAscii) {
             999
         } else {
             9
@@ -1381,6 +1381,7 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<MeasurementStatus, B::Error> {
+        validate_measurement_status_kind(kind)?;
         let width = kind.count_width();
         self.transact_command(
             Command::StartMeasurement {
@@ -1702,6 +1703,7 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
+        validate_ascii_collection_kind(kind)?;
         let mut session = self.start_measurement_session(address, kind, buf).await?;
         self.wait_for_measurement_ready(&mut session, buf).await?;
         self.collect_ascii_from_session::<TOTAL, FRAGMENT_VALUES, BUF>(&session, buf)
@@ -1717,6 +1719,7 @@ where
         session: &MeasurementSession,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<CollectedData<TOTAL>, B::Error> {
+        validate_ascii_collection_kind(session.kind)?;
         if !session.ready_for_data() {
             if session.aborted() {
                 return Err(Error::MeasurementAborted);
@@ -1730,10 +1733,7 @@ where
             return Ok(CollectedData { values, fragments });
         }
 
-        let max_index = if matches!(
-            session.kind,
-            MeasurementKind::HighVolumeAscii | MeasurementKind::HighVolumeBinary
-        ) {
+        let max_index = if matches!(session.kind, MeasurementKind::HighVolumeAscii) {
             999
         } else {
             9
@@ -2279,6 +2279,25 @@ fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
     }
 }
 
+fn validate_measurement_status_kind(kind: MeasurementKind) -> ProtocolResult<()> {
+    if matches!(kind, MeasurementKind::Continuous { .. }) {
+        Err(ProtocolError::InvalidCommand)
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_ascii_collection_kind(kind: MeasurementKind) -> ProtocolResult<()> {
+    if matches!(
+        kind,
+        MeasurementKind::HighVolumeBinary | MeasurementKind::Continuous { .. }
+    ) {
+        Err(ProtocolError::InvalidCommand)
+    } else {
+        Ok(())
+    }
+}
+
 fn is_retryable_protocol_error(error: ProtocolError) -> bool {
     !matches!(
         error,
@@ -2819,6 +2838,72 @@ mod tests {
         assert_eq!(error, Error::TooManyValues);
     }
 
+    #[test]
+    fn start_measurement_rejects_continuous_without_writing() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .start_measurement(
+                address,
+                MeasurementKind::Continuous {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
+        let bus = recorder.into_inner();
+        assert!(bus.written_bytes().is_empty());
+    }
+
+    #[test]
+    fn collect_ascii_rejects_high_volume_binary_without_writing() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .collect_ascii::<4, 4, 32>(address, MeasurementKind::HighVolumeBinary, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
+        let bus = recorder.into_inner();
+        assert!(bus.written_bytes().is_empty());
+    }
+
+    #[test]
+    fn collect_ascii_from_session_rejects_high_volume_binary_without_writing() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = Recorder::new(bus);
+        let session = MeasurementSession {
+            address,
+            kind: MeasurementKind::HighVolumeBinary,
+            status: MeasurementStatus {
+                address,
+                seconds: 0,
+                count: 1,
+            },
+            readiness: MeasurementReadiness::Immediate,
+            no_break_until: None,
+        };
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .collect_ascii_from_session::<4, 4, 32>(&session, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
+        let bus = recorder.into_inner();
+        assert!(bus.written_bytes().is_empty());
+    }
+
     #[cfg(feature = "async")]
     #[test]
     fn async_recorder_collects_fragmented_measurement_from_spec() {
@@ -2869,6 +2954,49 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error, Error::TooManyValues);
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_start_measurement_rejects_continuous_without_writing() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = block_on(recorder.start_measurement(
+            address,
+            MeasurementKind::Continuous {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
+        let bus = recorder.into_inner();
+        assert!(bus.written_bytes().is_empty());
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_collect_ascii_rejects_high_volume_binary_without_writing() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = block_on(recorder.collect_ascii::<4, 4, 32>(
+            address,
+            MeasurementKind::HighVolumeBinary,
+            &mut buf,
+        ))
+        .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
+        let bus = recorder.into_inner();
+        assert!(bus.written_bytes().is_empty());
     }
 
     #[test]
@@ -3653,12 +3781,57 @@ mod tests {
         assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
     }
 
+    #[test]
+    fn retries_binary_packet_after_misaligned_payload() {
+        let address = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        let mut malformed: Vec<u8, 16> = Vec::new();
+        malformed
+            .extend_from_slice(&[address.as_byte(), 0x03, 0x00, 0x03, 0xff, 0xff, 0x01])
+            .unwrap();
+        let crc = sdi12_core::crc16(malformed.as_slice()).to_le_bytes();
+        malformed.extend_from_slice(&crc).unwrap();
+        bus.push_bytes(malformed.as_slice());
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();
+
+        assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
     #[cfg(feature = "async")]
     #[test]
     fn async_recorder_retries_binary_packet_after_crc_error() {
         let address = Address::new(b'1').unwrap();
         let mut bus = FakeBus::new();
         bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xad]);
+        bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = block_on(recorder.read_binary_packet(address, 0, &mut buf)).unwrap();
+
+        assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_recorder_retries_binary_packet_after_misaligned_payload() {
+        let address = Address::new(b'1').unwrap();
+        let mut bus = FakeBus::new();
+        let mut malformed: Vec<u8, 16> = Vec::new();
+        malformed
+            .extend_from_slice(&[address.as_byte(), 0x03, 0x00, 0x03, 0xff, 0xff, 0x01])
+            .unwrap();
+        let crc = sdi12_core::crc16(malformed.as_slice()).to_le_bytes();
+        malformed.extend_from_slice(&crc).unwrap();
+        bus.push_bytes(malformed.as_slice());
         bus.push_bytes(&[0x31, 0x04, 0x00, 0x03, 0xff, 0xff, 0x01, 0x00, 0xc2, 0xac]);
         let mut recorder = AsyncRecorder::new(bus);
         let mut buf: Vec<u8, 32> = Vec::new();

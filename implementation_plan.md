@@ -24,7 +24,7 @@ Complete implementation_plan.md in this repository. Implement all SDI-12 core pr
 - Keep protocol logic separate from physical bus implementation.
 - Keep `sdi12-core` allocation-free and `no_std` by default.
 - Make async support opt-in, not required.
-- Support blocking, polling/nonblocking, and async execution models over the same protocol state machines.
+- Support blocking and async high-level protocol workflows today, with polling/nonblocking bus traits as a low-level integration surface until dedicated polling recorder/sensor workflow state machines are implemented.
 - Avoid chip-specific dependencies in core crates.
 - Treat full Linux hosts and SBCs as first-class `std` platforms through opt-in serial, GPIO, and Raspberry Pi adapters, using the same recorder/sensor abstractions as MCU targets.
 - Ship reference adapters so users do not have to reinvent common transports such as RP PIO or packed UART.
@@ -60,6 +60,12 @@ Implemented crates:
 - `sdi12-adapter-rppal`: opt-in Raspberry Pi GPIO adapter over `rppal`, reusing the shared Linux GPIO bus.
 - `sdi12-adapter-serialport`: opt-in `std` host serial adapter for 1200-baud 7E1/8N1 frame switching, byte I/O, and serial break control.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and sensor APIs behind opt-in features.
+
+Execution-model status: blocking recorder/sensor workflows and opt-in async
+workflow APIs are implemented and tested. Polling/nonblocking bus traits are
+present as an adapter-facing capability surface, but high-level polling
+recorder/sensor state machines are not yet complete and should not be claimed
+as workflow parity until they have their own tests and examples.
 
 Documented hardware/target-selection stopping points:
 

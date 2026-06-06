@@ -98,6 +98,16 @@ implementing `read_all_ascii_data` and returning the retained full value set.
 The responder uses the core fragmentation helper to pick the requested `D`
 fragment without splitting a value.
 
+The default direct responder and runtime entry points retain up to
+`DEFAULT_RETAINED_ASCII_VALUES` full values for responder-managed
+fragmentation. If a device wants the responder to fragment a larger retained
+set, such as high-volume ASCII data spanning `D10` or later, call
+`handle_command_with_value_capacity` or the async counterpart with a larger
+const generic value. Runtime loops and very large data sets should usually
+prefer index-aware `read_ascii_data` implementations so the handler can serve
+stable fragments without copying the whole retained measurement into the
+response stack frame.
+
 High-volume ASCII and binary handlers may still use the `index` in
 `DataRequest` or `read_binary_data` to return stable fragments or packets for
 large retained measurements.

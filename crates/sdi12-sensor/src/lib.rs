@@ -80,6 +80,7 @@ impl<E> From<ProtocolError> for Error<E> {
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 pub const ADDRESS_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(1_000);
+pub const DEFAULT_RETAINED_ASCII_VALUES: usize = 40;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RuntimeError<BusE, HandlerE> {
@@ -460,8 +461,21 @@ where
         &mut self,
         command: &[u8],
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        self.handle_command_with_value_capacity::<ASCII, BINARY, DEFAULT_RETAINED_ASCII_VALUES>(
+            command,
+        )
+    }
+
+    pub fn handle_command_with_value_capacity<
+        const ASCII: usize,
+        const BINARY: usize,
+        const VALUES: usize,
+    >(
+        &mut self,
+        command: &[u8],
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         let command = sdi12_core::parse_command(command)?;
-        self.handle_parsed_command(command)
+        self.handle_parsed_command_with_value_capacity::<ASCII, BINARY, VALUES>(command)
     }
 
     pub fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
@@ -833,6 +847,21 @@ where
         &mut self,
         command: Command<'_>,
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        self.handle_parsed_command_with_value_capacity::<
+            ASCII,
+            BINARY,
+            DEFAULT_RETAINED_ASCII_VALUES,
+        >(command)
+    }
+
+    fn handle_parsed_command_with_value_capacity<
+        const ASCII: usize,
+        const BINARY: usize,
+        const VALUES: usize,
+    >(
+        &mut self,
+        command: Command<'_>,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         if !self.is_addressed(command.target()) {
             return Ok((ResponseAction::Ignored, WireResponse::None));
         }
@@ -898,7 +927,7 @@ where
                 index,
                 binary: false,
                 ..
-            } => self.respond_ascii_data::<ASCII, BINARY>(index),
+            } => self.respond_ascii_data::<ASCII, BINARY, VALUES>(index),
             Command::Extended { body, .. } => {
                 let mut out = String::new();
                 let handled = self
@@ -1148,7 +1177,7 @@ where
         Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
     }
 
-    fn respond_ascii_data<const ASCII: usize, const BINARY: usize>(
+    fn respond_ascii_data<const ASCII: usize, const BINARY: usize, const VALUES: usize>(
         &mut self,
         index: u16,
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
@@ -1172,7 +1201,7 @@ where
                 crc: pending.crc,
                 aborted: false,
             };
-            let mut all_values: Vec<AsciiValue, 40> = Vec::new();
+            let mut all_values: Vec<AsciiValue, VALUES> = Vec::new();
             if self
                 .handler
                 .read_all_ascii_data(request, &mut all_values)
@@ -1381,8 +1410,23 @@ where
         &mut self,
         command: &[u8],
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        self.handle_command_with_value_capacity::<ASCII, BINARY, DEFAULT_RETAINED_ASCII_VALUES>(
+            command,
+        )
+        .await
+    }
+
+    pub async fn handle_command_with_value_capacity<
+        const ASCII: usize,
+        const BINARY: usize,
+        const VALUES: usize,
+    >(
+        &mut self,
+        command: &[u8],
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         let command = sdi12_core::parse_command(command)?;
-        self.handle_parsed_command(command).await
+        self.handle_parsed_command_with_value_capacity::<ASCII, BINARY, VALUES>(command)
+            .await
     }
 
     pub async fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
@@ -1585,6 +1629,22 @@ where
         &mut self,
         command: Command<'_>,
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        self.handle_parsed_command_with_value_capacity::<
+            ASCII,
+            BINARY,
+            DEFAULT_RETAINED_ASCII_VALUES,
+        >(command)
+        .await
+    }
+
+    async fn handle_parsed_command_with_value_capacity<
+        const ASCII: usize,
+        const BINARY: usize,
+        const VALUES: usize,
+    >(
+        &mut self,
+        command: Command<'_>,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
         if !self.is_addressed(command.target()) {
             return Ok((ResponseAction::Ignored, WireResponse::None));
         }
@@ -1655,7 +1715,10 @@ where
                 index,
                 binary: false,
                 ..
-            } => self.respond_ascii_data::<ASCII, BINARY>(index).await,
+            } => {
+                self.respond_ascii_data::<ASCII, BINARY, VALUES>(index)
+                    .await
+            }
             Command::Extended { body, .. } => {
                 let mut out = String::new();
                 let handled = self
@@ -1914,7 +1977,7 @@ where
         Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
     }
 
-    async fn respond_ascii_data<const ASCII: usize, const BINARY: usize>(
+    async fn respond_ascii_data<const ASCII: usize, const BINARY: usize, const VALUES: usize>(
         &mut self,
         index: u16,
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
@@ -1938,7 +2001,7 @@ where
                 crc: pending.crc,
                 aborted: false,
             };
-            let mut all_values: Vec<AsciiValue, 40> = Vec::new();
+            let mut all_values: Vec<AsciiValue, VALUES> = Vec::new();
             if self
                 .inner
                 .handler
@@ -2460,6 +2523,62 @@ mod tests {
         }
     }
 
+    struct LargeWholeAsciiSensor;
+
+    impl SensorHandler for LargeWholeAsciiSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "WHOLE2",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: 100,
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn read_all_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<bool, Self::Error> {
+            for _ in 0..100 {
+                out.push(AsciiValue::new("+1000000").unwrap()).unwrap();
+            }
+            Ok(true)
+        }
+    }
+
     #[derive(Default)]
     struct RetainedSensor {
         generation: u8,
@@ -2649,6 +2768,34 @@ mod tests {
 
         let (_, response) = responder.handle_command::<8, 64>(b"0D2!").unwrap();
         assert_eq!(response.as_ascii(), Some("0\r\n"));
+    }
+
+    #[test]
+    fn responder_managed_high_volume_ascii_fragments_above_d9_with_explicit_capacity() {
+        let mut responder = Responder::new(LargeWholeAsciiSensor);
+        let (_, response) = responder
+            .handle_command_with_value_capacity::<96, 64, 128>(b"0HA!")
+            .unwrap();
+        assert_eq!(response.as_ascii(), Some("0000100\r\n"));
+
+        let (_, response) = responder
+            .handle_command_with_value_capacity::<96, 64, 128>(b"0D10!")
+            .unwrap();
+        let parsed = sdi12_core::parse_data_response_limited::<16>(
+            response.as_ascii().unwrap().as_bytes(),
+            true,
+            sdi12_core::ValuesFieldLimit::Large,
+        )
+        .unwrap();
+
+        assert_eq!(parsed.values.len(), 9);
+        assert_eq!(parsed.raw_values_len, 72);
+        assert!(
+            parsed
+                .values
+                .iter()
+                .all(|value| value.as_str() == "+1000000")
+        );
     }
 
     #[test]
