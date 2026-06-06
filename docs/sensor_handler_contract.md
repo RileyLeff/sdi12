@@ -53,6 +53,12 @@ For example, `aM!` and `aMC!` should start equivalent measurements, and later
 CRC. The `DataRequest::crc` flag tells a handler which response encoding is
 expected; it is not permission to substitute different data.
 
+`DataRequest::advertised_count` carries the count from the status response for
+pending `D` requests. It is `None` for continuous `R` commands because those
+commands return data directly without a preceding measurement-status response.
+Handlers that fragment data by `index` must keep the total retained data
+consistent with the advertised count.
+
 Likewise, identify-measurement commands should report the same timing and count
 as the matching measurement command without starting or replacing the pending
 measurement.
@@ -79,6 +85,9 @@ owns the actual measurement buffer. To match SDI-12 behavior:
   measurement unless the command started one.
 - Return an empty valid data response after an aborted non-concurrent
   measurement.
+- Do not return more ASCII values than the status response advertised. The
+  responder rejects a single returned fragment or responder-managed retained set
+  that is larger than the advertised total.
 - For fragmented data, never split one ASCII value across two `D` responses.
 
 The blocking responder runtime records when an `M`, `MC`, or `V` response has

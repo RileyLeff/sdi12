@@ -33,13 +33,21 @@ queries.
 
 Use the explicit extended command path only when the application has decided a
 command is manufacturer-defined. In code, this appears as `Command::Extended`.
+The core `parse_command` entry point intentionally keeps malformed reserved
+basic commands strict; use `parse_extended_command` when an application wants to
+treat such bytes as a vendor command.
 
 ## Sensor Side
 
 `sdi12-sensor` routes extended commands to the handler after address checking.
 
 - Use `SensorHandler::extended_command` or `AsyncSensorHandler::extended_command`
-  for ordinary single-line responses.
+  for ordinary single-line responses. The handler must write the complete
+  address-prefixed CR/LF-terminated response.
+- Reserved-letter manufacturer commands are strict by default. Override
+  `allow_reserved_extended_command` when a device intentionally supports a
+  vendor command such as `aMEASURE!`; otherwise malformed reserved basic
+  commands remain invalid.
 - Use `extended_text_lines` for multi-line text responses.
 - Return `Ok(false)` when the command is not supported by the device.
 

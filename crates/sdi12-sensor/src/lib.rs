@@ -56,6 +56,7 @@ pub struct DataRequest {
     pub kind: Option<MeasurementKind>,
     pub index: u16,
     pub crc: bool,
+    pub advertised_count: Option<u16>,
     pub aborted: bool,
 }
 
@@ -167,6 +168,10 @@ pub trait SensorHandler {
         Ok(())
     }
 
+    fn allow_reserved_extended_command(&self, _body: &str) -> bool {
+        false
+    }
+
     fn extended_command<const N: usize>(
         &mut self,
         _body: &str,
@@ -253,6 +258,10 @@ pub trait AsyncSensorHandler {
         Ok(())
     }
 
+    fn allow_reserved_extended_command(&self, _body: &str) -> bool {
+        false
+    }
+
     async fn extended_command<const N: usize>(
         &mut self,
         _body: &str,
@@ -329,6 +338,7 @@ pub enum ServiceRequestRuntimeOutcome {
 struct PendingTransfer {
     kind: MeasurementKind,
     crc: bool,
+    count: u16,
     aborted: bool,
     processing_time: Duration,
     started_at: Option<Duration>,
@@ -341,6 +351,14 @@ fn pending_allows_ascii_data(kind: MeasurementKind, index: u16) -> bool {
         MeasurementKind::HighVolumeAscii => true,
         MeasurementKind::HighVolumeBinary => false,
         _ => index <= 9,
+    }
+}
+
+fn enforce_advertised_count<E>(values_len: usize, count: u16) -> Result<(), E> {
+    if values_len > usize::from(count) {
+        Err(Error::Protocol(ProtocolError::TooManyValues))
+    } else {
+        Ok(())
     }
 }
 
@@ -474,7 +492,7 @@ where
         &mut self,
         command: &[u8],
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
-        let command = sdi12_core::parse_command(command)?;
+        let command = self.parse_sensor_command(command)?;
         self.handle_parsed_command_with_value_capacity::<ASCII, BINARY, VALUES>(command)
     }
 
@@ -575,7 +593,7 @@ where
             timeout = INTER_CHARACTER_MAX;
         }
 
-        let command = match sdi12_core::parse_command(command.as_slice()) {
+        let command = match self.parse_sensor_command(command.as_slice()) {
             Ok(command) => command,
             Err(error) => return Ok(ServeOutcome::InvalidCommand(error)),
         };
@@ -766,7 +784,7 @@ where
             timeout = INTER_CHARACTER_MAX;
         }
 
-        let command = match sdi12_core::parse_command(command.as_slice()) {
+        let command = match self.parse_sensor_command(command.as_slice()) {
             Ok(command) => command,
             Err(error) => return Ok(ServeOutcome::InvalidCommand(error)),
         };
@@ -998,6 +1016,20 @@ where
         matches!(target, Target::Query) || target.address() == Some(self.handler.address())
     }
 
+    fn parse_sensor_command<'a>(&self, input: &'a [u8]) -> sdi12_core::Result<Command<'a>> {
+        match sdi12_core::parse_command(input) {
+            Ok(command) => Ok(command),
+            Err(error) => match sdi12_core::parse_extended_command(input) {
+                Ok(command @ Command::Extended { body, .. })
+                    if self.handler.allow_reserved_extended_command(body) =>
+                {
+                    Ok(command)
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
     fn apply_concurrent_abort_rule(&mut self, _command: Command<'_>) -> Result<(), H::Error> {
         let Some(pending) = self.pending else {
             return Ok(());
@@ -1121,6 +1153,7 @@ where
                 self.pending = Some(PendingTransfer {
                     kind,
                     crc: kind.expects_data_crc(),
+                    count: plan.count,
                     aborted: false,
                     processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
                     started_at: None,
@@ -1161,6 +1194,7 @@ where
                     kind: Some(kind),
                     index: 0,
                     crc,
+                    advertised_count: None,
                     aborted: false,
                 },
                 &mut values,
@@ -1187,6 +1221,7 @@ where
                 crc: false,
             },
             crc: false,
+            count: 0,
             aborted: true,
             processing_time: Duration::zero(),
             started_at: None,
@@ -1199,6 +1234,7 @@ where
                 kind: Some(pending.kind),
                 index,
                 crc: pending.crc,
+                advertised_count: Some(pending.count),
                 aborted: false,
             };
             let mut all_values: Vec<AsciiValue, VALUES> = Vec::new();
@@ -1207,6 +1243,7 @@ where
                 .read_all_ascii_data(request, &mut all_values)
                 .map_err(Error::Handler)?
             {
+                enforce_advertised_count(all_values.len(), pending.count)?;
                 let fragment = sdi12_core::ascii_values_fragment(
                     all_values.as_slice(),
                     pending.kind.values_field_limit(),
@@ -1219,6 +1256,7 @@ where
                 self.handler
                     .read_ascii_data(request, &mut values)
                     .map_err(Error::Handler)?;
+                enforce_advertised_count(values.len(), pending.count)?;
             }
         }
         let mut out = String::new();
@@ -1424,7 +1462,7 @@ where
         &mut self,
         command: &[u8],
     ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
-        let command = sdi12_core::parse_command(command)?;
+        let command = self.parse_sensor_command(command)?;
         self.handle_parsed_command_with_value_capacity::<ASCII, BINARY, VALUES>(command)
             .await
     }
@@ -1547,7 +1585,7 @@ where
             timeout = INTER_CHARACTER_MAX;
         }
 
-        let command = match sdi12_core::parse_command(command.as_slice()) {
+        let command = match self.parse_sensor_command(command.as_slice()) {
             Ok(command) => command,
             Err(error) => return Ok(ServeOutcome::InvalidCommand(error)),
         };
@@ -1778,6 +1816,20 @@ where
         matches!(target, Target::Query) || target.address() == Some(self.inner.handler.address())
     }
 
+    fn parse_sensor_command<'a>(&self, input: &'a [u8]) -> sdi12_core::Result<Command<'a>> {
+        match sdi12_core::parse_command(input) {
+            Ok(command) => Ok(command),
+            Err(error) => match sdi12_core::parse_extended_command(input) {
+                Ok(command @ Command::Extended { body, .. })
+                    if self.inner.handler.allow_reserved_extended_command(body) =>
+                {
+                    Ok(command)
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
     async fn apply_concurrent_abort_rule(&mut self, _command: Command<'_>) -> Result<(), H::Error> {
         let Some(pending) = self.inner.pending else {
             return Ok(());
@@ -1919,6 +1971,7 @@ where
                 self.inner.pending = Some(PendingTransfer {
                     kind,
                     crc: kind.expects_data_crc(),
+                    count: plan.count,
                     aborted: false,
                     processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
                     started_at: None,
@@ -1960,6 +2013,7 @@ where
                     kind: Some(kind),
                     index: 0,
                     crc,
+                    advertised_count: None,
                     aborted: false,
                 },
                 &mut values,
@@ -1987,6 +2041,7 @@ where
                 crc: false,
             },
             crc: false,
+            count: 0,
             aborted: true,
             processing_time: Duration::zero(),
             started_at: None,
@@ -1999,6 +2054,7 @@ where
                 kind: Some(pending.kind),
                 index,
                 crc: pending.crc,
+                advertised_count: Some(pending.count),
                 aborted: false,
             };
             let mut all_values: Vec<AsciiValue, VALUES> = Vec::new();
@@ -2009,6 +2065,7 @@ where
                 .await
                 .map_err(Error::Handler)?
             {
+                enforce_advertised_count(all_values.len(), pending.count)?;
                 let fragment = sdi12_core::ascii_values_fragment(
                     all_values.as_slice(),
                     pending.kind.values_field_limit(),
@@ -2023,6 +2080,7 @@ where
                     .read_ascii_data(request, &mut values)
                     .await
                     .map_err(Error::Handler)?;
+                enforce_advertised_count(values.len(), pending.count)?;
             }
         }
         let mut out = String::new();
@@ -2202,9 +2260,25 @@ mod tests {
             if request.aborted {
                 return Ok(());
             }
-            let values = match request.index {
-                0 => ["+3.14", "+2.718"],
-                _ => ["+1.414", "+0"],
+            let values: &[&str] = match (request.kind, request.index) {
+                (
+                    Some(
+                        MeasurementKind::Concurrent { .. }
+                        | MeasurementKind::Continuous { .. }
+                        | MeasurementKind::HighVolumeAscii,
+                    ),
+                    0,
+                ) => &["+3.14", "+2.718"],
+                (
+                    Some(
+                        MeasurementKind::Concurrent { .. }
+                        | MeasurementKind::Continuous { .. }
+                        | MeasurementKind::HighVolumeAscii,
+                    ),
+                    _,
+                ) => &["+1.414", "+0"],
+                (_, 0) => &["+3.14"],
+                _ => &["+1.414"],
             };
             for value in values {
                 out.push(AsciiValue::new(value).unwrap()).ok();
@@ -2579,6 +2653,126 @@ mod tests {
         }
     }
 
+    struct OverrunAsciiSensor {
+        retained: bool,
+    }
+
+    impl SensorHandler for OverrunAsciiSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "OVRUN1",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: 1,
+            })
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            out.push(AsciiValue::new("+1").unwrap()).unwrap();
+            out.push(AsciiValue::new("+2").unwrap()).unwrap();
+            Ok(())
+        }
+
+        fn read_all_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<bool, Self::Error> {
+            if !self.retained {
+                return Ok(false);
+            }
+            out.push(AsciiValue::new("+1").unwrap()).unwrap();
+            out.push(AsciiValue::new("+2").unwrap()).unwrap();
+            Ok(true)
+        }
+    }
+
+    struct ReservedExtendedSensor;
+
+    impl SensorHandler for ReservedExtendedSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "RSVEXT",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan::unavailable(MeasurementCountWidth::One))
+        }
+
+        fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn allow_reserved_extended_command(&self, body: &str) -> bool {
+            body == "MEASURE"
+        }
+
+        fn extended_command<const N: usize>(
+            &mut self,
+            body: &str,
+            out: &mut String<N>,
+        ) -> core::result::Result<bool, Self::Error> {
+            if body != "MEASURE" {
+                return Ok(false);
+            }
+            out.push_str("0OK\r\n").unwrap();
+            Ok(true)
+        }
+    }
+
     #[derive(Default)]
     struct RetainedSensor {
         generation: u8,
@@ -2796,6 +2990,30 @@ mod tests {
                 .iter()
                 .all(|value| value.as_str() == "+1000000")
         );
+    }
+
+    #[test]
+    fn responder_rejects_ascii_fragment_exceeding_advertised_count() {
+        let mut responder = Responder::new(OverrunAsciiSensor { retained: false });
+        let (_, response) = responder.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+        let error = responder.handle_command::<64, 64>(b"0D0!").unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
+    }
+
+    #[test]
+    fn responder_rejects_retained_ascii_values_exceeding_advertised_count() {
+        let mut responder = Responder::new(OverrunAsciiSensor { retained: true });
+        let (_, response) = responder.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+        let error = responder
+            .handle_command_with_value_capacity::<64, 64, 4>(b"0D0!")
+            .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
     }
 
     #[test]
@@ -3039,6 +3257,26 @@ mod tests {
     }
 
     #[test]
+    fn reserved_letter_extended_commands_are_strict_by_default() {
+        let mut responder = Responder::new(MockSensor::new());
+
+        let error = responder
+            .handle_command::<64, 64>(b"0MEASURE!")
+            .unwrap_err();
+
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
+    }
+
+    #[test]
+    fn reserved_letter_extended_commands_route_with_handler_opt_in() {
+        let mut responder = Responder::new(ReservedExtendedSensor);
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0MEASURE!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0OK\r\n"));
+    }
+
+    #[test]
     fn binary_high_volume_packet_round_trip() {
         let mut responder = Responder::new(MockSensor::new());
         responder.handle_command::<64, 64>(b"0HB!").unwrap();
@@ -3141,7 +3379,7 @@ mod tests {
         responder.handle_command::<64, 64>(b"0M!").unwrap();
         responder.on_break().unwrap();
         let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
-        assert_eq!(response.as_ascii(), Some("0+3.14+2.718\r\n"));
+        assert_eq!(response.as_ascii(), Some("0+3.14\r\n"));
     }
 
     #[test]
@@ -3396,16 +3634,73 @@ mod tests {
                 Ok(())
             }
 
+            fn allow_reserved_extended_command(&self, body: &str) -> bool {
+                body == "MEASURE"
+            }
+
             async fn extended_command<const N: usize>(
                 &mut self,
                 body: &str,
                 out: &mut String<N>,
             ) -> core::result::Result<bool, Self::Error> {
+                if body == "MEASURE" {
+                    out.push_str("0AOK\r\n").ok();
+                    return Ok(true);
+                }
                 if body != "XASYNC" {
                     return Ok(false);
                 }
                 out.push_str("0ASYNC\r\n").ok();
                 Ok(true)
+            }
+        }
+
+        #[cfg(feature = "async")]
+        struct AsyncOverrunSensor;
+
+        #[cfg(feature = "async")]
+        impl AsyncSensorHandler for AsyncOverrunSensor {
+            type Error = core::convert::Infallible;
+
+            fn address(&self) -> Address {
+                Address::zero()
+            }
+
+            async fn identification(&self) -> IdentificationParts<'_> {
+                IdentificationParts {
+                    compatibility: Version::new(1, 4),
+                    vendor: "RUSTSDI ",
+                    model: "AOVRUN",
+                    sensor_version: "0.1",
+                    extra: "",
+                }
+            }
+
+            async fn identify_measurement(
+                &mut self,
+                _kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                Ok(MeasurementPlan {
+                    seconds: 0,
+                    count: 1,
+                })
+            }
+
+            async fn start_measurement(
+                &mut self,
+                kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                self.identify_measurement(kind).await
+            }
+
+            async fn read_ascii_data<const N: usize>(
+                &mut self,
+                _request: DataRequest,
+                out: &mut Vec<AsciiValue, N>,
+            ) -> core::result::Result<(), Self::Error> {
+                out.push(AsciiValue::new("+1").unwrap()).unwrap();
+                out.push(AsciiValue::new("+2").unwrap()).unwrap();
+                Ok(())
             }
         }
 
@@ -3561,7 +3856,7 @@ mod tests {
                     action: ResponseAction::Responded
                 }
             );
-            assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14+2.718\r\n");
+            assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14\r\n");
             assert!(
                 bus.writes()
                     .contains(&WriteOp::Read(IDLE_BEFORE_BREAK_REQUIRED))
@@ -3590,7 +3885,7 @@ mod tests {
                     action: ResponseAction::Responded
                 }
             );
-            assert_eq!(bus.written_bytes(), b"00011\r\n0\r\n0+3.14+2.718\r\n");
+            assert_eq!(bus.written_bytes(), b"00011\r\n0\r\n0+3.14\r\n");
         }
 
         #[test]
@@ -3712,7 +4007,7 @@ mod tests {
                     action: ResponseAction::Responded
                 }
             );
-            assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14+2.718\r\n");
+            assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14\r\n");
         }
 
         #[cfg(feature = "async")]
@@ -3811,6 +4106,28 @@ mod tests {
             let (_, response) = block_on(responder.handle_command::<64, 64>(b"0XASYNC!")).unwrap();
             assert_eq!(response.as_ascii(), Some("0ASYNC\r\n"));
             assert_eq!(responder.handler_mut().start_calls, 1);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_reserved_letter_extended_commands_route_with_handler_opt_in() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0MEASURE!")).unwrap();
+
+            assert_eq!(response.as_ascii(), Some("0AOK\r\n"));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_rejects_ascii_fragment_exceeding_advertised_count() {
+            let mut responder = AsyncResponder::new(AsyncOverrunSensor);
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+            let error = block_on(responder.handle_command::<64, 64>(b"0D0!")).unwrap_err();
+
+            assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
         }
 
         #[cfg(feature = "async")]
