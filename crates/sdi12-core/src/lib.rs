@@ -471,7 +471,7 @@ impl<'a> Command<'a> {
                     return Err(Error::InvalidCommand);
                 }
                 if let Some(parameter) = parameter {
-                    if parameter > MAX_METADATA_PARAMETER {
+                    if !(MIN_METADATA_PARAMETER..=MAX_METADATA_PARAMETER).contains(&parameter) {
                         return Err(Error::InvalidNumber);
                     }
                 } else if identify && matches!(kind, MeasurementKind::Continuous { .. }) {
@@ -673,6 +673,11 @@ fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>>
             Some((base, parameter)) => (base, Some(parse_fixed_u16(parameter, 3)?)),
             None => (rest, None),
         };
+        if let Some(parameter) = parameter {
+            if !(MIN_METADATA_PARAMETER..=MAX_METADATA_PARAMETER).contains(&parameter) {
+                return Err(Error::InvalidNumber);
+            }
+        }
         let kind = match parse_measurement_kind(base, true) {
             Ok(kind) => kind,
             Err(_) if is_reserved_command_body(base) || base.is_empty() => {
@@ -708,6 +713,9 @@ fn parse_extended_command_parts(parts: CommandParts<'_>) -> Result<Command<'_>> 
         return Err(Error::InvalidCommand);
     }
     if parts.body.is_empty() {
+        return Err(Error::InvalidCommand);
+    }
+    if parts.body.as_bytes().contains(&b'!') {
         return Err(Error::InvalidCommand);
     }
     Ok(Command::Extended {
@@ -1793,7 +1801,13 @@ pub fn decode_crc_ascii(bytes: &[u8]) -> Result<u16> {
     if bytes.len() != 3 {
         return Err(Error::InvalidLength);
     }
-    if bytes[0] < 0x40 || bytes[0] > 0x4f || bytes[1] < 0x40 || bytes[2] < 0x40 {
+    if bytes[0] < 0x40
+        || bytes[0] > 0x4f
+        || bytes[1] < 0x40
+        || bytes[1] > 0x7f
+        || bytes[2] < 0x40
+        || bytes[2] > 0x7f
+    {
         return Err(Error::InvalidCrc);
     }
     Ok((u16::from(bytes[0] & 0x0f) << 12)
@@ -1948,14 +1962,14 @@ fn push_fixed_digits<const N: usize>(out: &mut String<N>, value: u16, digits: us
     if digits == 0 || digits > 5 {
         return Err(Error::InvalidLength);
     }
-    let mut divisor = 1u16;
+    let mut divisor = 1u32;
     for _ in 1..digits {
         divisor *= 10;
     }
-    if value >= divisor * 10 {
+    if u32::from(value) >= divisor * 10 {
         return Err(Error::InvalidNumber);
     }
-    let mut remaining = value;
+    let mut remaining = u32::from(value);
     while divisor > 0 {
         let digit = remaining / divisor;
         push_digit(out, digit as u8)?;
@@ -2246,6 +2260,14 @@ mod tests {
                 identify: false,
                 parameter: Some(1),
             },
+            Command::metadata_parameter(
+                zero,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                0,
+            ),
             Command::send_data(zero, 1000),
             Command::extended(zero, ""),
             Command::extended(zero, "X!BAD"),
@@ -2263,6 +2285,14 @@ mod tests {
         for command in [b"?I!".as_slice(), b"?M!".as_slice(), b"?XHELP!".as_slice()] {
             assert_eq!(parse_command(command).unwrap_err(), Error::InvalidCommand);
         }
+    }
+
+    #[test]
+    fn rejects_invalid_metadata_and_extended_command_forms() {
+        assert_eq!(parse_command(b"0IM_000!"), Err(Error::InvalidNumber));
+        assert!(parse_command(b"0IM_1000!").is_err());
+        assert_eq!(parse_command(b"0X!Y!"), Err(Error::InvalidCommand));
+        assert_eq!(parse_extended_command(b"0X!Y!"), Err(Error::InvalidCommand));
     }
 
     #[test]
@@ -2419,6 +2449,18 @@ mod tests {
 
         let crc = crc16(b"1+1.23+2.34+345+4.4678");
         assert_eq!(encode_crc_ascii(crc), *b"KoO");
+    }
+
+    #[test]
+    fn rejects_high_bit_ascii_crc_characters() {
+        assert_eq!(
+            decode_crc_ascii(&[b'@', 0x80, b'@']),
+            Err(Error::InvalidCrc)
+        );
+        assert_eq!(
+            decode_crc_ascii(&[b'@', b'@', 0x80]),
+            Err(Error::InvalidCrc)
+        );
     }
 
     #[test]
