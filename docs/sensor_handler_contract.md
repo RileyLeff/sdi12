@@ -4,7 +4,24 @@
 measurements, calibration, nonvolatile settings, and metadata. The responder can
 parse commands, check addresses, encode responses, apply basic abort rules, and
 track pending transfers, but a complete sensor still depends on the
-`SensorHandler` implementation honoring these contracts.
+`SensorHandler` or `AsyncSensorHandler` implementation honoring these
+contracts.
+
+## Blocking And Async Handlers
+
+Use `SensorHandler` with `Responder` when handler callbacks can complete
+without awaiting peripheral work. This is a good fit for polling state machines,
+pre-buffered measurements, and simple blocking HAL code.
+
+With the `async` feature enabled, use `AsyncSensorHandler` with
+`AsyncResponder` when a callback needs to await work such as an Embassy ADC,
+I2C, SPI, flash, or synchronization primitive. `Responder::serve_one_async`
+remains available for the common "async bus, synchronous handler" case;
+`AsyncResponder::serve_one` is the "async bus, async handler" path.
+
+Both handler traits follow the same protocol contract. The async version only
+changes when callback work may suspend; it does not change SDI-12 timing,
+retained-data, CRC, metadata, or service-request obligations.
 
 ## Basic Commands
 
@@ -111,9 +128,11 @@ deadline. The untimed `service_request()` helper is for runtimes that already
 enforce the deadline externally.
 
 Blocking runtimes with a monotonic clock can call `serve_service_request_since`
-with the captured measurement start time. It computes elapsed time, writes the
-service request only when ready and before `ttt`, and reports whether it sent,
-is pending, expired, or was not required.
+with the captured measurement start time. Async runtimes can call the matching
+`serve_service_request_since_async` on `Responder` or
+`serve_service_request_since` on `AsyncResponder`. These helpers compute elapsed
+time, write the service request only when ready and before `ttt`, and report
+whether it sent, is pending, expired, or was not required.
 
 Concurrent and high-volume measurements must not issue service requests. The
 recorder side polls them after their reported processing interval.

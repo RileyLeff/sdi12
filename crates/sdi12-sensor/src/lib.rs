@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
+#![allow(async_fn_in_trait)]
 
 pub use sdi12_bus as bus;
 pub use sdi12_core as protocol;
@@ -174,6 +175,92 @@ pub trait SensorHandler {
     }
 
     fn extended_text_lines<'a, const N: usize>(
+        &'a mut self,
+        _body: &str,
+        _out: &mut Vec<&'a str, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(false)
+    }
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncSensorHandler {
+    type Error;
+
+    fn address(&self) -> Address;
+
+    async fn set_address(
+        &mut self,
+        _new_address: Address,
+    ) -> core::result::Result<Address, Self::Error> {
+        Ok(self.address())
+    }
+
+    fn address_change_quiet_period(&self, _address: Address) -> Option<Duration> {
+        None
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_>;
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> core::result::Result<MeasurementPlan, Self::Error>;
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> core::result::Result<MeasurementPlan, Self::Error>;
+
+    async fn measurement_ready(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut Vec<AsciiValue, N>,
+    ) -> core::result::Result<(), Self::Error>;
+
+    async fn read_all_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        _out: &mut Vec<AsciiValue, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        _index: u16,
+        _out: &mut Vec<u8, N>,
+    ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::InvalidRequest,
+        })
+    }
+
+    async fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        _kind: MeasurementKind,
+        _parameter: u16,
+        _out: &mut Vec<&'a str, N>,
+    ) -> core::result::Result<(), Self::Error> {
+        Ok(())
+    }
+
+    async fn extended_command<const N: usize>(
+        &mut self,
+        _body: &str,
+        _out: &mut String<N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    async fn extended_text_lines<'a, const N: usize>(
         &'a mut self,
         _body: &str,
         _out: &mut Vec<&'a str, N>,
@@ -1067,6 +1154,732 @@ where
         let mut fields: Vec<&str, 16> = Vec::new();
         self.handler
             .metadata_fields(kind, parameter, &mut fields)
+            .map_err(Error::Handler)?;
+        let mut out = String::new();
+        if fields.is_empty() {
+            sdi12_core::write_metadata_invalid_parameter_response(
+                address,
+                kind.expects_data_crc(),
+                &mut out,
+            )?;
+        } else {
+            sdi12_core::write_metadata_response(
+                address,
+                fields.as_slice(),
+                kind.expects_data_crc(),
+                &mut out,
+            )?;
+        }
+        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+    }
+}
+
+#[cfg(feature = "async")]
+pub struct AsyncResponder<H> {
+    inner: Responder<H>,
+}
+
+#[cfg(feature = "async")]
+impl<H> AsyncResponder<H> {
+    pub fn new(handler: H) -> Self {
+        Self {
+            inner: Responder::new(handler),
+        }
+    }
+
+    pub fn from_responder(responder: Responder<H>) -> Self {
+        Self { inner: responder }
+    }
+
+    pub fn into_responder(self) -> Responder<H> {
+        self.inner
+    }
+
+    pub fn into_inner(self) -> H {
+        self.inner.into_inner()
+    }
+
+    pub fn handler_mut(&mut self) -> &mut H {
+        self.inner.handler_mut()
+    }
+
+    pub fn address_change_quiet_until(&self) -> Option<Duration> {
+        self.inner.address_change_quiet_until()
+    }
+}
+
+#[cfg(feature = "async")]
+impl<H> AsyncResponder<H>
+where
+    H: AsyncSensorHandler,
+{
+    pub async fn on_break(&mut self) -> Result<(), H::Error> {
+        self.apply_break_to_pending(None).await
+    }
+
+    pub async fn on_break_after_elapsed(
+        &mut self,
+        elapsed_since_measurement_start: Duration,
+    ) -> Result<(), H::Error> {
+        self.apply_break_to_pending(Some(elapsed_since_measurement_start))
+            .await
+    }
+
+    pub async fn service_request<const ASCII: usize>(
+        &mut self,
+    ) -> Result<Option<String<ASCII>>, H::Error> {
+        match self.service_request_outcome::<ASCII>(None).await? {
+            ServiceRequestOutcome::Ready(response) => Ok(Some(response)),
+            ServiceRequestOutcome::NotRequired
+            | ServiceRequestOutcome::Pending
+            | ServiceRequestOutcome::Expired => Ok(None),
+        }
+    }
+
+    pub async fn service_request_after_elapsed<const ASCII: usize>(
+        &mut self,
+        elapsed_since_measurement_start: Duration,
+    ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
+        self.service_request_outcome(Some(elapsed_since_measurement_start))
+            .await
+    }
+
+    async fn service_request_outcome<const ASCII: usize>(
+        &mut self,
+        elapsed_since_measurement_start: Option<Duration>,
+    ) -> Result<ServiceRequestOutcome<ASCII>, H::Error> {
+        let Some(kind) = self.inner.pending.and_then(|pending| {
+            if pending.service_request_required
+                && !pending.service_request_closed
+                && !pending.aborted
+            {
+                Some(pending.kind)
+            } else {
+                None
+            }
+        }) else {
+            return Ok(ServiceRequestOutcome::NotRequired);
+        };
+
+        if let Some(elapsed) = elapsed_since_measurement_start {
+            if self
+                .inner
+                .pending
+                .is_some_and(|pending| elapsed >= pending.processing_time)
+            {
+                if let Some(pending) = &mut self.inner.pending {
+                    pending.service_request_closed = true;
+                }
+                return Ok(ServiceRequestOutcome::Expired);
+            }
+        }
+
+        if !self
+            .inner
+            .handler
+            .measurement_ready(kind)
+            .await
+            .map_err(Error::Handler)?
+        {
+            return Ok(ServiceRequestOutcome::Pending);
+        }
+        let mut out = String::new();
+        sdi12_core::write_ack_response(self.inner.handler.address(), &mut out)?;
+        if let Some(pending) = &mut self.inner.pending {
+            pending.service_request_closed = true;
+        }
+        Ok(ServiceRequestOutcome::Ready(out))
+    }
+
+    pub async fn handle_command<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        command: &[u8],
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let command = sdi12_core::parse_command(command)?;
+        self.handle_parsed_command(command).await
+    }
+
+    pub async fn serve_one<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let Some(break_duration) =
+            sdi12_bus::AsyncDetectBreak::wait_for_break(bus, SENSOR_WAKE_MAX)
+                .await
+                .map_err(RuntimeError::Bus)?
+        else {
+            return Ok(ServeOutcome::NoBreak);
+        };
+        if break_duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+            return Ok(ServeOutcome::IgnoredBreak {
+                duration: break_duration,
+            });
+        }
+
+        let break_seen_at = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(break_seen_at) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+
+        let elapsed_since_start = self.inner.pending.and_then(|pending| {
+            pending
+                .started_at
+                .map(|started_at| break_seen_at.saturating_sub(started_at))
+        });
+        self.apply_break_to_pending(elapsed_since_start)
+            .await
+            .map_err(RuntimeError::Sensor)?;
+
+        let mark_duration = sdi12_bus::AsyncDetectIdle::wait_for_idle(bus, MARK_BEFORE_COMMAND)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        let Some(mark_duration) = mark_duration else {
+            return Ok(ServeOutcome::MissingMark {
+                duration: mark_duration,
+            });
+        };
+        let mut timeout = match Self::command_start_timeout(mark_duration) {
+            Some(timeout) if mark_duration >= MARK_BEFORE_COMMAND => timeout,
+            Some(_) => {
+                return Ok(ServeOutcome::MissingMark {
+                    duration: Some(mark_duration),
+                });
+            }
+            None => {
+                return Ok(ServeOutcome::LowPowerIdle {
+                    duration: mark_duration,
+                });
+            }
+        };
+
+        let mut command: Vec<u8, CMD> = Vec::new();
+        loop {
+            let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
+                .await
+                .map_err(RuntimeError::Bus)?
+            else {
+                return Ok(if command.is_empty() {
+                    ServeOutcome::NoCommand
+                } else {
+                    ServeOutcome::CommandTimeout
+                });
+            };
+            command
+                .push(byte)
+                .map_err(|_| RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong)))?;
+            if byte == b'!' {
+                break;
+            }
+            timeout = INTER_CHARACTER_MAX;
+        }
+
+        let command = match sdi12_core::parse_command(command.as_slice()) {
+            Ok(command) => command,
+            Err(error) => return Ok(ServeOutcome::InvalidCommand(error)),
+        };
+        if !self.is_addressed(command.target()) {
+            return Ok(ServeOutcome::IgnoredCommand);
+        }
+
+        let (action, response) = self
+            .handle_parsed_command::<ASCII, BINARY>(command)
+            .await
+            .map_err(RuntimeError::Sensor)?;
+        let outcome = match response {
+            WireResponse::None => return Ok(ServeOutcome::IgnoredCommand),
+            WireResponse::Ascii(response) => {
+                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())
+                    .await?;
+                ServeOutcome::Responded { action }
+            }
+            WireResponse::Binary(response) => {
+                self.write_runtime_response(bus, FrameMode::Binary8N1, response.as_slice())
+                    .await?;
+                ServeOutcome::Responded { action }
+            }
+        };
+        let completed_at = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        self.mark_runtime_action_completed(action, completed_at);
+        Ok(outcome)
+    }
+
+    pub async fn serve_service_request<B, const ASCII: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<bool, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus,
+    {
+        let Some(response) = self
+            .service_request::<ASCII>()
+            .await
+            .map_err(RuntimeError::Sensor)?
+        else {
+            return Ok(false);
+        };
+        self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())
+            .await?;
+        Ok(true)
+    }
+
+    pub async fn serve_service_request_since<B, const ASCII: usize>(
+        &mut self,
+        bus: &mut B,
+        measurement_started_at: Duration,
+    ) -> core::result::Result<ServiceRequestRuntimeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let now = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        let elapsed = now.saturating_sub(measurement_started_at);
+        match self
+            .service_request_after_elapsed::<ASCII>(elapsed)
+            .await
+            .map_err(RuntimeError::Sensor)?
+        {
+            ServiceRequestOutcome::NotRequired => Ok(ServiceRequestRuntimeOutcome::NotRequired),
+            ServiceRequestOutcome::Pending => Ok(ServiceRequestRuntimeOutcome::Pending),
+            ServiceRequestOutcome::Expired => Ok(ServiceRequestRuntimeOutcome::Expired),
+            ServiceRequestOutcome::Ready(response) => {
+                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())
+                    .await?;
+                Ok(ServiceRequestRuntimeOutcome::Sent)
+            }
+        }
+    }
+
+    async fn handle_parsed_command<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        command: Command<'_>,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        if !self.is_addressed(command.target()) {
+            return Ok((ResponseAction::Ignored, WireResponse::None));
+        }
+
+        self.apply_concurrent_abort_rule(command).await?;
+
+        match command {
+            Command::AddressQuery | Command::Acknowledge { .. } => {
+                let mut out = String::new();
+                sdi12_core::write_ack_response(self.inner.handler.address(), &mut out)?;
+                Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+            }
+            Command::SendIdentification { .. } => {
+                let id = self.inner.handler.identification().await;
+                let mut out = String::new();
+                sdi12_core::write_identification_response(
+                    self.inner.handler.address(),
+                    id.compatibility,
+                    id.vendor,
+                    id.model,
+                    id.sensor_version,
+                    id.extra,
+                    &mut out,
+                )?;
+                Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+            }
+            Command::ChangeAddress { new_address, .. } => {
+                let address = self
+                    .inner
+                    .handler
+                    .set_address(new_address)
+                    .await
+                    .map_err(Error::Handler)?;
+                let quiet_period = self.inner.handler.address_change_quiet_period(address);
+                self.inner.pending = None;
+                let mut out = String::new();
+                sdi12_core::write_ack_response(address, &mut out)?;
+                Ok((
+                    ResponseAction::AddressChanged { quiet_period },
+                    WireResponse::Ascii(out),
+                ))
+            }
+            Command::StartMeasurement {
+                kind,
+                identify,
+                parameter,
+                ..
+            } => {
+                if let Some(parameter) = parameter {
+                    self.respond_metadata::<ASCII, BINARY>(kind, parameter)
+                        .await
+                } else if identify {
+                    self.respond_measurement_plan::<ASCII, BINARY>(kind, false)
+                        .await
+                } else if matches!(kind, MeasurementKind::Continuous { .. }) {
+                    self.respond_continuous::<ASCII, BINARY>(kind).await
+                } else {
+                    self.respond_measurement_plan::<ASCII, BINARY>(kind, true)
+                        .await
+                }
+            }
+            Command::SendData {
+                index,
+                binary: true,
+                ..
+            } => self.respond_binary_data::<ASCII, BINARY>(index).await,
+            Command::SendData {
+                index,
+                binary: false,
+                ..
+            } => self.respond_ascii_data::<ASCII, BINARY>(index).await,
+            Command::Extended { body, .. } => {
+                let mut out = String::new();
+                let handled = self
+                    .inner
+                    .handler
+                    .extended_command(body, &mut out)
+                    .await
+                    .map_err(Error::Handler)?;
+                if handled {
+                    Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+                } else {
+                    let address = self.inner.handler.address();
+                    let mut lines: Vec<&str, 16> = Vec::new();
+                    let handled = self
+                        .inner
+                        .handler
+                        .extended_text_lines(body, &mut lines)
+                        .await
+                        .map_err(Error::Handler)?;
+                    if handled {
+                        let mut out = String::new();
+                        sdi12_core::write_extended_text_response(
+                            address,
+                            lines.as_slice(),
+                            &mut out,
+                        )?;
+                        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+                    } else {
+                        Ok((ResponseAction::Ignored, WireResponse::None))
+                    }
+                }
+            }
+        }
+    }
+
+    async fn write_runtime_response<B>(
+        &mut self,
+        bus: &mut B,
+        mode: FrameMode,
+        bytes: &[u8],
+    ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus,
+    {
+        sdi12_bus::AsyncBus::mark_before_response(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        sdi12_bus::AsyncBus::write_all(bus, mode, bytes)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        sdi12_bus::AsyncReleaseLine::release_line(bus)
+            .await
+            .map_err(RuntimeError::Bus)
+    }
+
+    fn is_addressed(&self, target: Target) -> bool {
+        matches!(target, Target::Query) || target.address() == Some(self.inner.handler.address())
+    }
+
+    async fn apply_concurrent_abort_rule(&mut self, command: Command<'_>) -> Result<(), H::Error> {
+        let Some(pending) = self.inner.pending else {
+            return Ok(());
+        };
+        if !pending.kind.is_concurrent() || pending.aborted {
+            return Ok(());
+        }
+
+        if let Command::SendData { binary, .. } = command {
+            let wants_binary = matches!(pending.kind, MeasurementKind::HighVolumeBinary);
+            if binary == wants_binary
+                && self
+                    .inner
+                    .handler
+                    .measurement_ready(pending.kind)
+                    .await
+                    .map_err(Error::Handler)?
+            {
+                return Ok(());
+            }
+        }
+
+        self.inner.pending = Some(PendingTransfer {
+            aborted: true,
+            ..pending
+        });
+        Ok(())
+    }
+
+    async fn apply_break_to_pending(
+        &mut self,
+        elapsed_since_measurement_start: Option<Duration>,
+    ) -> Result<(), H::Error> {
+        let Some(pending) = self.inner.pending else {
+            return Ok(());
+        };
+        if pending.kind.is_concurrent() || pending.aborted {
+            return Ok(());
+        }
+
+        let still_processing = match elapsed_since_measurement_start {
+            Some(elapsed) if elapsed >= pending.processing_time => false,
+            Some(_) => !self
+                .inner
+                .handler
+                .measurement_ready(pending.kind)
+                .await
+                .map_err(Error::Handler)?,
+            None if pending.processing_time == Duration::zero() => false,
+            None => !self
+                .inner
+                .handler
+                .measurement_ready(pending.kind)
+                .await
+                .map_err(Error::Handler)?,
+        };
+        if still_processing {
+            self.abort_pending_measurement();
+        }
+        Ok(())
+    }
+
+    fn abort_pending_measurement(&mut self) {
+        if let Some(pending) = &mut self.inner.pending {
+            if !pending.kind.is_concurrent() {
+                pending.aborted = true;
+            }
+        }
+    }
+
+    fn active_address_change_quiet_until(&mut self, now: Duration) -> Option<Duration> {
+        let until = self.inner.address_change_quiet_until?;
+        if now < until {
+            Some(until)
+        } else {
+            self.inner.address_change_quiet_until = None;
+            None
+        }
+    }
+
+    fn mark_pending_started_at(&mut self, started_at: Duration) {
+        if let Some(pending) = &mut self.inner.pending {
+            pending.started_at = Some(started_at);
+        }
+    }
+
+    fn mark_runtime_action_completed(&mut self, action: ResponseAction, completed_at: Duration) {
+        match action {
+            ResponseAction::MeasurementStarted { .. } => self.mark_pending_started_at(completed_at),
+            ResponseAction::AddressChanged {
+                quiet_period: Some(period),
+            } => {
+                self.inner.address_change_quiet_until = Some(completed_at.saturating_add(period));
+            }
+            ResponseAction::AddressChanged { quiet_period: None } => {
+                self.inner.address_change_quiet_until = None;
+            }
+            ResponseAction::Ignored | ResponseAction::Responded => {}
+        }
+    }
+
+    fn command_start_timeout(mark_duration: Duration) -> Option<Duration> {
+        if mark_duration >= LOW_POWER_IDLE {
+            None
+        } else {
+            Some(SENSOR_WAKE_MAX.saturating_sub(mark_duration))
+        }
+    }
+
+    async fn respond_measurement_plan<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        kind: MeasurementKind,
+        start: bool,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let plan = if start {
+            self.inner
+                .handler
+                .start_measurement(kind)
+                .await
+                .map_err(Error::Handler)?
+        } else {
+            self.inner
+                .handler
+                .identify_measurement(kind)
+                .await
+                .map_err(Error::Handler)?
+        };
+        if start {
+            let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
+            self.inner.pending = Some(PendingTransfer {
+                kind,
+                crc: kind.expects_data_crc(),
+                aborted: false,
+                processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
+                started_at: None,
+                service_request_required,
+                service_request_closed: false,
+            });
+        }
+        let mut out = String::new();
+        sdi12_core::write_measurement_status_response(
+            self.inner.handler.address(),
+            plan.seconds,
+            plan.count,
+            kind.count_width(),
+            &mut out,
+        )?;
+        let action = if start {
+            ResponseAction::MeasurementStarted {
+                service_request_required: !kind.is_concurrent() && plan.seconds > 0,
+            }
+        } else {
+            ResponseAction::Responded
+        };
+        Ok((action, WireResponse::Ascii(out)))
+    }
+
+    async fn respond_continuous<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let MeasurementKind::Continuous { crc, .. } = kind else {
+            unreachable!();
+        };
+        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        self.inner
+            .handler
+            .read_ascii_data(
+                DataRequest {
+                    kind: Some(kind),
+                    index: 0,
+                    crc,
+                    aborted: false,
+                },
+                &mut values,
+            )
+            .await
+            .map_err(Error::Handler)?;
+        let mut out = String::new();
+        sdi12_core::write_data_response_limited(
+            self.inner.handler.address(),
+            values.as_slice(),
+            crc,
+            kind.values_field_limit(),
+            &mut out,
+        )?;
+        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+    }
+
+    async fn respond_ascii_data<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        index: u16,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let pending = self.inner.pending.unwrap_or(PendingTransfer {
+            kind: MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            crc: false,
+            aborted: true,
+            processing_time: Duration::zero(),
+            started_at: None,
+            service_request_required: false,
+            service_request_closed: false,
+        });
+        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        if !pending.aborted {
+            let request = DataRequest {
+                kind: Some(pending.kind),
+                index,
+                crc: pending.crc,
+                aborted: false,
+            };
+            let mut all_values: Vec<AsciiValue, 40> = Vec::new();
+            if self
+                .inner
+                .handler
+                .read_all_ascii_data(request, &mut all_values)
+                .await
+                .map_err(Error::Handler)?
+            {
+                let fragment = sdi12_core::ascii_values_fragment(
+                    all_values.as_slice(),
+                    pending.kind.values_field_limit(),
+                    index,
+                )?;
+                values
+                    .extend_from_slice(fragment)
+                    .map_err(|_| Error::Protocol(ProtocolError::TooManyValues))?;
+            } else {
+                self.inner
+                    .handler
+                    .read_ascii_data(request, &mut values)
+                    .await
+                    .map_err(Error::Handler)?;
+            }
+        }
+        let mut out = String::new();
+        sdi12_core::write_data_response_limited(
+            self.inner.handler.address(),
+            values.as_slice(),
+            pending.crc,
+            pending.kind.values_field_limit(),
+            &mut out,
+        )?;
+        Ok((ResponseAction::Responded, WireResponse::Ascii(out)))
+    }
+
+    async fn respond_binary_data<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        index: u16,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let mut payload: Vec<u8, BINARY> = Vec::new();
+        let info = match self.inner.pending {
+            Some(pending)
+                if !pending.aborted
+                    && matches!(pending.kind, MeasurementKind::HighVolumeBinary) =>
+            {
+                self.inner
+                    .handler
+                    .read_binary_data(index, &mut payload)
+                    .await
+                    .map_err(Error::Handler)?
+            }
+            _ => BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            },
+        };
+        let mut out = Vec::new();
+        sdi12_core::write_binary_packet(
+            self.inner.handler.address(),
+            info.data_type,
+            payload.as_slice(),
+            &mut out,
+        )?;
+        Ok((ResponseAction::Responded, WireResponse::Binary(out)))
+    }
+
+    async fn respond_metadata<const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        kind: MeasurementKind,
+        parameter: u16,
+    ) -> Result<(ResponseAction, WireResponse<ASCII, BINARY>), H::Error> {
+        let address = self.inner.handler.address();
+        let mut fields: Vec<&str, 16> = Vec::new();
+        self.inner
+            .handler
+            .metadata_fields(kind, parameter, &mut fields)
+            .await
             .map_err(Error::Handler)?;
         let mut out = String::new();
         if fields.is_empty() {
@@ -2054,6 +2867,125 @@ mod tests {
             }
         }
 
+        #[cfg(feature = "async")]
+        struct AsyncMockSensor {
+            address: Address,
+            measurement_seconds: u16,
+            ready_calls: u8,
+            ready_after: u8,
+            start_calls: u8,
+        }
+
+        #[cfg(feature = "async")]
+        impl AsyncMockSensor {
+            fn immediate() -> Self {
+                Self {
+                    address: Address::zero(),
+                    measurement_seconds: 0,
+                    ready_calls: 0,
+                    ready_after: 1,
+                    start_calls: 0,
+                }
+            }
+
+            fn delayed() -> Self {
+                Self {
+                    address: Address::zero(),
+                    measurement_seconds: 1,
+                    ready_calls: 0,
+                    ready_after: 2,
+                    start_calls: 0,
+                }
+            }
+        }
+
+        #[cfg(feature = "async")]
+        impl AsyncSensorHandler for AsyncMockSensor {
+            type Error = core::convert::Infallible;
+
+            fn address(&self) -> Address {
+                self.address
+            }
+
+            async fn set_address(
+                &mut self,
+                new_address: Address,
+            ) -> core::result::Result<Address, Self::Error> {
+                self.address = new_address;
+                Ok(new_address)
+            }
+
+            async fn identification(&self) -> IdentificationParts<'_> {
+                IdentificationParts {
+                    compatibility: Version::new(1, 4),
+                    vendor: "RUSTSDI ",
+                    model: "ASYNC1",
+                    sensor_version: "0.1",
+                    extra: "",
+                }
+            }
+
+            async fn identify_measurement(
+                &mut self,
+                _kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                Ok(MeasurementPlan {
+                    seconds: self.measurement_seconds,
+                    count: 1,
+                })
+            }
+
+            async fn start_measurement(
+                &mut self,
+                kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                self.start_calls += 1;
+                self.identify_measurement(kind).await
+            }
+
+            async fn measurement_ready(
+                &mut self,
+                _kind: MeasurementKind,
+            ) -> core::result::Result<bool, Self::Error> {
+                self.ready_calls += 1;
+                Ok(self.ready_calls >= self.ready_after)
+            }
+
+            async fn read_ascii_data<const N: usize>(
+                &mut self,
+                _request: DataRequest,
+                out: &mut Vec<AsciiValue, N>,
+            ) -> core::result::Result<(), Self::Error> {
+                out.push(AsciiValue::new("+42").unwrap()).ok();
+                Ok(())
+            }
+
+            async fn metadata_fields<'a, const N: usize>(
+                &'a mut self,
+                _kind: MeasurementKind,
+                parameter: u16,
+                out: &mut Vec<&'a str, N>,
+            ) -> core::result::Result<(), Self::Error> {
+                if parameter == 1 {
+                    out.push("TEMP").ok();
+                    out.push("degC").ok();
+                }
+                Ok(())
+            }
+
+            async fn extended_command<const N: usize>(
+                &mut self,
+                body: &str,
+                out: &mut String<N>,
+            ) -> core::result::Result<bool, Self::Error> {
+                if body != "XASYNC" {
+                    return Ok(false);
+                }
+                out.push_str("0ASYNC\r\n").ok();
+                Ok(true)
+            }
+        }
+
         #[test]
         fn serve_one_ignores_short_breaks() {
             let mut responder = Responder::new(MockSensor::new());
@@ -2339,6 +3271,71 @@ mod tests {
             );
             assert!(quiet_bus.written_bytes().is_empty());
             assert!(quiet_bus.writes().is_empty());
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_routes_async_handler_callbacks() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0I!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("014RUSTSDI ASYNC10.1\r\n"));
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("00001\r\n"));
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0D0!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("0+42\r\n"));
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0IM_001!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("0,TEMP,degC;\r\n"));
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0XASYNC!")).unwrap();
+            assert_eq!(response.as_ascii(), Some("0ASYNC\r\n"));
+            assert_eq!(responder.handler_mut().start_calls, 1);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_service_request_uses_async_readiness() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::delayed());
+            block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap();
+
+            assert_eq!(
+                block_on(responder.service_request_after_elapsed::<8>(Duration::from_millis(250)))
+                    .unwrap(),
+                ServiceRequestOutcome::Pending
+            );
+            match block_on(responder.service_request_after_elapsed::<8>(Duration::from_millis(500)))
+                .unwrap()
+            {
+                ServiceRequestOutcome::Ready(response) => assert_eq!(response.as_str(), "0\r\n"),
+                outcome => panic!("unexpected service request outcome: {outcome:?}"),
+            }
+            assert_eq!(responder.handler_mut().ready_calls, 2);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_serve_one_uses_async_handler_and_bus() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0M!");
+
+            let outcome = block_on(responder.serve_one::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: false
+                    }
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"00001\r\n");
+            assert_eq!(responder.handler_mut().start_calls, 1);
         }
 
         #[test]

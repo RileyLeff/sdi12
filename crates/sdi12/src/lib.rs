@@ -10,8 +10,9 @@
 //! Enable `recorder` to re-export logger/controller workflows, and `sensor` to
 //! re-export responder-device workflows. Enable `async` together with
 //! `recorder` for [`AsyncRecorder`], and together with `sensor` for async
-//! responder runtime methods on [`Responder`]. Optional ecosystem features such
-//! as `std`, `serde`, `defmt`, `async`, and adapter features such as
+//! responder runtime methods on [`Responder`] plus [`AsyncResponder`] for
+//! handlers that need to await peripheral work. Optional ecosystem features
+//! such as `std`, `serde`, `defmt`, `async`, and adapter features such as
 //! `packed-uart`, `bitbang`, `linux-gpio`, `rppal`, and `serialport` are
 //! forwarded to the lower-level crates without becoming defaults.
 
@@ -53,3 +54,6 @@ pub use recorder::AsyncRecorder;
 
 #[cfg(feature = "sensor")]
 pub use sensor::Responder;
+
+#[cfg(all(feature = "sensor", feature = "async"))]
+pub use sensor::{AsyncResponder, AsyncSensorHandler};
