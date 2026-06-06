@@ -24,6 +24,23 @@ Gemini reported clean. Claude reported clean-for-hardware with minor
 API/maintainability findings. Codex found two major software/spec issues and
 one minor retry issue.
 
+Resolution: fixed in `bcec96a` (`Fix round 6 protocol review findings`).
+
+- Sensor measurement status responses now validate/build before pending transfer
+  state is committed, with sync and async regression tests.
+- Sensor and recorder semantic layers now reject zero-count base `M!` and `C!`
+  statuses while preserving zero-count unsupported indexed/additional and
+  high-volume paths.
+- Recorder high-volume binary packet reads retry wrong-address packets in both
+  blocking and async modes.
+- Removed always-false public request `aborted` fields, simplified
+  `MeasurementPlan::unavailable()`, and replaced retained-value buffer magic
+  numbers with a named constant.
+- Post-fix validation passed:
+  `env -u RUSTC_WRAPPER cargo test --workspace --all-features`,
+  `env -u RUSTC_WRAPPER cargo check --workspace --no-default-features`, and
+  `env -u RUSTC_WRAPPER cargo clippy --workspace --all-targets --all-features -- -D warnings`.
+
 ## Major
 
 ### 1. Sensor pending state is committed before status response validation
