@@ -9,9 +9,11 @@ description = "Byte-stream SDI-12 adapter over embedded-io traits"
 [features]
 default = []
 std = ["embedded-io/std", "sdi12-bus/std"]
+async = ["dep:embedded-io-async", "sdi12-bus/async"]
 
 [dependencies]
 embedded-io.workspace = true
+embedded-io-async = { workspace = true, optional = true }
 sdi12-bus.workspace = true
 
 [dev-dependencies]

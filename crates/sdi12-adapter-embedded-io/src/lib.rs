@@ -86,6 +86,51 @@ where
     }
 }
 
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncSetFrameMode for EmbeddedIoBus<T>
+where
+    T: embedded_io_async::ErrorType,
+{
+    async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+        self.mode = mode;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncReadByte for EmbeddedIoBus<T>
+where
+    T: embedded_io_async::Read,
+{
+    async fn read_byte(&mut self, _timeout: Duration) -> Result<Option<u8>, Self::Error> {
+        let mut byte = [0u8; 1];
+        match self.inner.read(&mut byte).await? {
+            0 => Ok(None),
+            _ => Ok(Some(byte[0])),
+        }
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncWriteByte for EmbeddedIoBus<T>
+where
+    T: embedded_io_async::Write,
+{
+    async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+        self.inner.write_all(&[byte]).await
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncFlush for EmbeddedIoBus<T>
+where
+    T: embedded_io_async::Write,
+{
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.inner.flush().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +186,48 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "async")]
+    impl embedded_io_async::Read for MemoryStream {
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+            Read::read(self, buf)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl embedded_io_async::Write for MemoryStream {
+        async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+            Write::write(self, buf)
+        }
+
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            Write::flush(self)
+        }
+    }
+
+    #[cfg(all(feature = "async", feature = "std"))]
+    struct NoopWaker;
+
+    #[cfg(all(feature = "async", feature = "std"))]
+    impl std::task::Wake for NoopWaker {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+
+    #[cfg(all(feature = "async", feature = "std"))]
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+        let mut context = std::task::Context::from_waker(&waker);
+        let mut future = std::boxed::Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                std::task::Poll::Ready(output) => return output,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
     #[test]
     fn reads_and_writes_bytes_over_embedded_io() {
         let inner = MemoryStream::with_reads(b"ab");
@@ -166,5 +253,49 @@ mod tests {
         assert_eq!(bus.frame_mode(), FrameMode::Ascii7E1);
         bus.set_frame_mode(FrameMode::Binary8N1).unwrap();
         assert_eq!(bus.frame_mode(), FrameMode::Binary8N1);
+    }
+
+    #[cfg(all(feature = "async", feature = "std"))]
+    #[test]
+    fn async_reads_and_writes_bytes_over_embedded_io() {
+        let inner = MemoryStream::with_reads(b"ab");
+        let mut bus = EmbeddedIoBus::new(inner);
+
+        block_on(async {
+            assert_eq!(
+                sdi12_bus::AsyncReadByte::read_byte(&mut bus, Duration::from_millis(1))
+                    .await
+                    .unwrap(),
+                Some(b'a')
+            );
+            assert_eq!(
+                sdi12_bus::AsyncReadByte::read_byte(&mut bus, Duration::from_millis(1))
+                    .await
+                    .unwrap(),
+                Some(b'b')
+            );
+            assert_eq!(
+                sdi12_bus::AsyncReadByte::read_byte(&mut bus, Duration::from_millis(1))
+                    .await
+                    .unwrap(),
+                None
+            );
+
+            sdi12_bus::AsyncSetFrameMode::set_frame_mode(
+                &mut bus,
+                FrameMode::PackedAscii7E1Over8N1,
+            )
+            .await
+            .unwrap();
+            sdi12_bus::AsyncWriteByte::write_byte(&mut bus, b'0')
+                .await
+                .unwrap();
+            sdi12_bus::AsyncFlush::flush(&mut bus).await.unwrap();
+        });
+
+        assert_eq!(bus.frame_mode(), FrameMode::PackedAscii7E1Over8N1);
+        let inner = bus.into_inner();
+        assert_eq!(inner.writes.as_slice(), b"0");
+        assert!(inner.flushed);
     }
 }

@@ -1155,7 +1155,7 @@ where
                 };
             }
             MeasurementReadiness::WaitingForProcessingTime => {
-                sdi12_bus::AsyncBus::delay(
+                sdi12_bus::AsyncDelay::delay(
                     &mut self.bus,
                     Duration::from_millis(u64::from(session.status.seconds) * 1_000),
                 )
@@ -1472,7 +1472,7 @@ where
             while inner_remaining > 0 {
                 self.send_command_bytes(command.as_bytes()).await?;
                 let command_stop = self.now().await?;
-                sdi12_bus::AsyncBus::set_frame_mode(&mut self.bus, FrameMode::Binary8N1)
+                sdi12_bus::AsyncSetFrameMode::set_frame_mode(&mut self.bus, FrameMode::Binary8N1)
                     .await
                     .map_err(Error::Bus)?;
                 match self.read_binary_response(buf).await {
@@ -1739,7 +1739,7 @@ where
         let earliest_retry = command_stop.saturating_add(RETRY_RESPONSE_WAIT_MIN);
         let now = self.now().await?;
         if now < earliest_retry {
-            sdi12_bus::AsyncBus::delay(&mut self.bus, earliest_retry.saturating_sub(now))
+            sdi12_bus::AsyncDelay::delay(&mut self.bus, earliest_retry.saturating_sub(now))
                 .await
                 .map_err(Error::Bus)?;
         }
@@ -1756,7 +1756,7 @@ where
         sdi12_bus::AsyncBus::write_all(&mut self.bus, FrameMode::Ascii7E1, command)
             .await
             .map_err(Error::Bus)?;
-        sdi12_bus::AsyncBus::release_line(&mut self.bus)
+        sdi12_bus::AsyncReleaseLine::release_line(&mut self.bus)
             .await
             .map_err(Error::Bus)
     }
@@ -1889,7 +1889,7 @@ where
     }
 
     async fn read_response_byte(&mut self, timeout: Duration) -> Result<u8, B::Error> {
-        match sdi12_bus::AsyncBus::read_event(&mut self.bus, timeout)
+        match sdi12_bus::AsyncReadByte::read_event(&mut self.bus, timeout)
             .await
             .map_err(Error::Bus)?
         {

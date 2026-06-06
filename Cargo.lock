@@ -527,6 +527,7 @@ name = "sdi12-adapter-embedded-io"
 version = "0.1.0"
 dependencies = [
  "embedded-io",
+ "embedded-io-async",
  "heapless",
  "sdi12-bus",
 ]

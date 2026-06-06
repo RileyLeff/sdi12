@@ -182,17 +182,199 @@ where
     }
 }
 
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncSetFrameMode for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncSetFrameMode,
+{
+    async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+        self.mode = mode;
+        let inner_mode = match mode {
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                FrameMode::PackedAscii7E1Over8N1
+            }
+            FrameMode::Binary8N1 => FrameMode::Binary8N1,
+        };
+        sdi12_bus::AsyncSetFrameMode::set_frame_mode(&mut self.inner, inner_mode)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncWriteByte for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncWriteByte,
+{
+    async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+        let raw = match self.mode {
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                sdi12_core::pack_7e1_as_8n1(byte)?
+            }
+            FrameMode::Binary8N1 => byte,
+        };
+        sdi12_bus::AsyncWriteByte::write_byte(&mut self.inner, raw)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncReadByte for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncReadByte,
+{
+    async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+        let Some(raw) = sdi12_bus::AsyncReadByte::read_byte(&mut self.inner, timeout)
+            .await
+            .map_err(Error::Bus)?
+        else {
+            return Ok(None);
+        };
+        let byte = match self.mode {
+            FrameMode::Ascii7E1 | FrameMode::PackedAscii7E1Over8N1 => {
+                sdi12_core::unpack_7e1_from_8n1(raw)?
+            }
+            FrameMode::Binary8N1 => raw,
+        };
+        Ok(Some(byte))
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncDriveLine for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncDriveLine,
+{
+    async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+        sdi12_bus::AsyncDriveLine::drive_line(&mut self.inner, state)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncReleaseLine for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncReleaseLine,
+{
+    async fn release_line(&mut self) -> Result<(), Self::Error> {
+        sdi12_bus::AsyncReleaseLine::release_line(&mut self.inner)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncDelay for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncDelay,
+{
+    async fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+        sdi12_bus::AsyncDelay::delay(&mut self.inner, duration)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncFlush for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncFlush,
+{
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        sdi12_bus::AsyncFlush::flush(&mut self.inner)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncWaitForEvent for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncWaitForEvent,
+{
+    async fn wait_for_event(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<sdi12_bus::BusEvent, Self::Error> {
+        sdi12_bus::AsyncWaitForEvent::wait_for_event(&mut self.inner, timeout)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncDetectBreak for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncDetectBreak,
+{
+    async fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+        sdi12_bus::AsyncDetectBreak::wait_for_break(&mut self.inner, timeout)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncDetectIdle for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncDetectIdle,
+{
+    async fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+        sdi12_bus::AsyncDetectIdle::wait_for_idle(&mut self.inner, timeout)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
+#[cfg(feature = "async")]
+impl<T> sdi12_bus::AsyncMonotonicClock for PackedUartBus<T>
+where
+    T: ErrorType + sdi12_bus::AsyncMonotonicClock,
+{
+    async fn now(&mut self) -> Result<Duration, Self::Error> {
+        sdi12_bus::AsyncMonotonicClock::now(&mut self.inner)
+            .await
+            .map_err(Error::Bus)
+    }
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use sdi12_bus::BlockingBus;
     use sdi12_bus::fake::FakeBus;
 
+    #[cfg(feature = "async")]
+    struct NoopWaker;
+
+    #[cfg(feature = "async")]
+    impl std::task::Wake for NoopWaker {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+
+    #[cfg(feature = "async")]
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+        let mut context = std::task::Context::from_waker(&waker);
+        let mut future = std::boxed::Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                std::task::Poll::Ready(output) => return output,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
     #[test]
     fn packs_ascii_writes_into_raw_8n1_bytes() {
         let inner = FakeBus::new();
         let mut bus = PackedUartBus::new(inner);
-        bus.write_all(FrameMode::Ascii7E1, b"10").unwrap();
+        BlockingBus::write_all(&mut bus, FrameMode::Ascii7E1, b"10").unwrap();
         let inner = bus.into_inner();
         assert_eq!(
             inner.current_frame_mode(),
@@ -224,8 +406,7 @@ mod tests {
     fn accepts_packed_ascii_frame_mode_directly() {
         let inner = FakeBus::new();
         let mut bus = PackedUartBus::new(inner);
-        bus.write_all(FrameMode::PackedAscii7E1Over8N1, b"A")
-            .unwrap();
+        BlockingBus::write_all(&mut bus, FrameMode::PackedAscii7E1Over8N1, b"A").unwrap();
         let inner = bus.into_inner();
         assert_eq!(
             inner.current_frame_mode(),
@@ -234,6 +415,29 @@ mod tests {
         assert_eq!(
             inner.written_bytes().as_slice(),
             &[sdi12_core::pack_7e1_as_8n1(b'A').unwrap()]
+        );
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_packs_ascii_writes_and_passes_binary_through() {
+        let inner = FakeBus::new();
+        let mut bus = PackedUartBus::new(inner);
+
+        block_on(async {
+            sdi12_bus::AsyncBus::write_all(&mut bus, FrameMode::Ascii7E1, b"A")
+                .await
+                .unwrap();
+            sdi12_bus::AsyncBus::write_all(&mut bus, FrameMode::Binary8N1, &[0xff])
+                .await
+                .unwrap();
+        });
+
+        let inner = bus.into_inner();
+        assert_eq!(inner.current_frame_mode(), Some(FrameMode::Binary8N1));
+        assert_eq!(
+            inner.written_bytes().as_slice(),
+            &[sdi12_core::pack_7e1_as_8n1(b'A').unwrap(), 0xff]
         );
     }
 }

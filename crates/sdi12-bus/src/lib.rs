@@ -208,14 +208,33 @@ pub trait PollingResponderBus: PollingBus {
 }
 
 #[cfg(feature = "async")]
-pub trait AsyncBus: ErrorType {
+pub trait AsyncSetFrameMode: ErrorType {
     async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncDriveLine: ErrorType {
     async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncReleaseLine: ErrorType {
     async fn release_line(&mut self) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncDelay: ErrorType {
     async fn delay(&mut self, duration: Duration) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncWriteByte: ErrorType {
     async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncReadByte: ErrorType {
     async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error>;
-    async fn flush(&mut self) -> Result<(), Self::Error>;
 
     async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
         Ok(match self.read_byte(timeout).await? {
@@ -223,7 +242,23 @@ pub trait AsyncBus: ErrorType {
             None => BusEvent::Timeout,
         })
     }
+}
 
+#[cfg(feature = "async")]
+pub trait AsyncFlush: ErrorType {
+    async fn flush(&mut self) -> Result<(), Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncBus:
+    AsyncSetFrameMode
+    + AsyncDriveLine
+    + AsyncReleaseLine
+    + AsyncDelay
+    + AsyncWriteByte
+    + AsyncReadByte
+    + AsyncFlush
+{
     async fn send_break(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Spacing).await?;
         self.delay(RECORDER_FLOWCHART_BREAK).await?;
@@ -250,15 +285,47 @@ pub trait AsyncBus: ErrorType {
 }
 
 #[cfg(feature = "async")]
+impl<T> AsyncBus for T where
+    T: AsyncSetFrameMode
+        + AsyncDriveLine
+        + AsyncReleaseLine
+        + AsyncDelay
+        + AsyncWriteByte
+        + AsyncReadByte
+        + AsyncFlush
+{
+}
+
+#[cfg(feature = "async")]
 pub trait AsyncMonotonicClock: ErrorType {
     async fn now(&mut self) -> Result<Duration, Self::Error>;
 }
 
 #[cfg(feature = "async")]
-pub trait AsyncResponderBus: AsyncBus {
+pub trait AsyncWaitForEvent: ErrorType {
     async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncDetectBreak: ErrorType {
     async fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncDetectIdle: ErrorType {
     async fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
+}
+
+#[cfg(feature = "async")]
+pub trait AsyncResponderBus:
+    AsyncBus + AsyncWaitForEvent + AsyncDetectBreak + AsyncDetectIdle
+{
+}
+
+#[cfg(feature = "async")]
+impl<T> AsyncResponderBus for T where
+    T: AsyncBus + AsyncWaitForEvent + AsyncDetectBreak + AsyncDetectIdle
+{
 }
 
 pub trait SerialLike {
@@ -483,37 +550,55 @@ pub mod fake {
     }
 
     #[cfg(feature = "async")]
-    impl AsyncBus for FakeBus {
+    impl AsyncSetFrameMode for FakeBus {
         async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
             SetFrameMode::set_frame_mode(self, mode)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncDriveLine for FakeBus {
         async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
             DriveLine::drive_line(self, state)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncReleaseLine for FakeBus {
         async fn release_line(&mut self) -> Result<(), Self::Error> {
             ReleaseLine::release_line(self)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncDelay for FakeBus {
         async fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
             Delay::delay(self, duration)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncWriteByte for FakeBus {
         async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
             WriteByte::write_byte(self, byte)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncReadByte for FakeBus {
         async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
             ReadByte::read_byte(self, timeout)
         }
 
-        async fn flush(&mut self) -> Result<(), Self::Error> {
-            Flush::flush(self)
-        }
-
         async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
             ReadByte::read_event(self, timeout)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl AsyncFlush for FakeBus {
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            Flush::flush(self)
         }
     }
 
@@ -525,18 +610,24 @@ pub mod fake {
     }
 
     #[cfg(feature = "async")]
-    impl AsyncResponderBus for FakeBus {
+    impl AsyncWaitForEvent for FakeBus {
         async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
             WaitForEvent::wait_for_event(self, timeout)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncDetectBreak for FakeBus {
         async fn wait_for_break(
             &mut self,
             timeout: Duration,
         ) -> Result<Option<Duration>, Self::Error> {
             DetectBreak::wait_for_break(self, timeout)
         }
+    }
 
+    #[cfg(feature = "async")]
+    impl AsyncDetectIdle for FakeBus {
         async fn wait_for_idle(
             &mut self,
             timeout: Duration,
@@ -729,19 +820,19 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                AsyncBus::read_event(&mut bus, RESPONSE_START_MAX)
+                AsyncReadByte::read_event(&mut bus, RESPONSE_START_MAX)
                     .await
                     .unwrap(),
                 BusEvent::ParityError
             );
             assert_eq!(
-                AsyncResponderBus::wait_for_break(&mut bus, SENSOR_WAKE_MAX)
+                AsyncDetectBreak::wait_for_break(&mut bus, SENSOR_WAKE_MAX)
                     .await
                     .unwrap(),
                 Some(BREAK_MIN)
             );
             assert_eq!(
-                AsyncResponderBus::wait_for_idle(&mut bus, SENSOR_WAKE_MAX)
+                AsyncDetectIdle::wait_for_idle(&mut bus, SENSOR_WAKE_MAX)
                     .await
                     .unwrap(),
                 Some(LOW_POWER_IDLE)

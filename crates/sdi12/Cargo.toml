@@ -22,7 +22,13 @@ std = [
 ]
 defmt = ["sdi12-core/defmt"]
 serde = ["sdi12-core/serde"]
-async = ["sdi12-bus/async", "sdi12-recorder?/async", "sdi12-sensor?/async"]
+async = [
+    "sdi12-bus/async",
+    "sdi12-recorder?/async",
+    "sdi12-sensor?/async",
+    "sdi12-adapter-embedded-io?/async",
+    "sdi12-adapter-packed-uart?/async",
+]
 recorder = ["dep:sdi12-recorder"]
 sensor = ["dep:sdi12-sensor"]
 bitbang = ["dep:sdi12-adapter-bitbang"]

@@ -488,7 +488,7 @@ where
         B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
     {
         let Some(break_duration) =
-            sdi12_bus::AsyncResponderBus::wait_for_break(bus, SENSOR_WAKE_MAX)
+            sdi12_bus::AsyncDetectBreak::wait_for_break(bus, SENSOR_WAKE_MAX)
                 .await
                 .map_err(RuntimeError::Bus)?
         else {
@@ -511,7 +511,7 @@ where
         self.apply_break_to_pending(elapsed_since_start)
             .map_err(RuntimeError::Sensor)?;
 
-        let mark_duration = sdi12_bus::AsyncResponderBus::wait_for_idle(bus, MARK_BEFORE_COMMAND)
+        let mark_duration = sdi12_bus::AsyncDetectIdle::wait_for_idle(bus, MARK_BEFORE_COMMAND)
             .await
             .map_err(RuntimeError::Bus)?;
         match mark_duration {
@@ -522,7 +522,7 @@ where
         let mut command: Vec<u8, CMD> = Vec::new();
         let mut timeout = SENSOR_WAKE_MAX;
         loop {
-            let Some(byte) = sdi12_bus::AsyncBus::read_byte(bus, timeout)
+            let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
                 .await
                 .map_err(RuntimeError::Bus)?
             else {
@@ -748,7 +748,7 @@ where
         sdi12_bus::AsyncBus::write_all(bus, mode, bytes)
             .await
             .map_err(RuntimeError::Bus)?;
-        sdi12_bus::AsyncBus::release_line(bus)
+        sdi12_bus::AsyncReleaseLine::release_line(bus)
             .await
             .map_err(RuntimeError::Bus)
     }
