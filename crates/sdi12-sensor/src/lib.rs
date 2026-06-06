@@ -479,6 +479,148 @@ where
         }
     }
 
+    #[cfg(feature = "async")]
+    pub async fn serve_one_async<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let Some(break_duration) =
+            sdi12_bus::AsyncResponderBus::wait_for_break(bus, SENSOR_WAKE_MAX)
+                .await
+                .map_err(RuntimeError::Bus)?
+        else {
+            return Ok(ServeOutcome::NoBreak);
+        };
+        if break_duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+            return Ok(ServeOutcome::IgnoredBreak {
+                duration: break_duration,
+            });
+        }
+
+        let break_seen_at = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        let elapsed_since_start = self.pending.and_then(|pending| {
+            pending
+                .started_at
+                .map(|started_at| break_seen_at.saturating_sub(started_at))
+        });
+        self.apply_break_to_pending(elapsed_since_start)
+            .map_err(RuntimeError::Sensor)?;
+
+        let mark_duration = sdi12_bus::AsyncResponderBus::wait_for_idle(bus, MARK_BEFORE_COMMAND)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        match mark_duration {
+            Some(duration) if duration >= MARK_BEFORE_COMMAND => {}
+            duration => return Ok(ServeOutcome::MissingMark { duration }),
+        }
+
+        let mut command: Vec<u8, CMD> = Vec::new();
+        let mut timeout = SENSOR_WAKE_MAX;
+        loop {
+            let Some(byte) = sdi12_bus::AsyncBus::read_byte(bus, timeout)
+                .await
+                .map_err(RuntimeError::Bus)?
+            else {
+                return Ok(if command.is_empty() {
+                    ServeOutcome::NoCommand
+                } else {
+                    ServeOutcome::CommandTimeout
+                });
+            };
+            command
+                .push(byte)
+                .map_err(|_| RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong)))?;
+            if byte == b'!' {
+                break;
+            }
+            timeout = INTER_CHARACTER_MAX;
+        }
+
+        let command = match sdi12_core::parse_command(command.as_slice()) {
+            Ok(command) => command,
+            Err(error) => return Ok(ServeOutcome::InvalidCommand(error)),
+        };
+        if !self.is_addressed(command.target()) {
+            return Ok(ServeOutcome::IgnoredCommand);
+        }
+
+        let (action, response) = self
+            .handle_parsed_command::<ASCII, BINARY>(command)
+            .map_err(RuntimeError::Sensor)?;
+        let outcome = match response {
+            WireResponse::None => return Ok(ServeOutcome::IgnoredCommand),
+            WireResponse::Ascii(response) => {
+                self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes())
+                    .await?;
+                ServeOutcome::Responded { action }
+            }
+            WireResponse::Binary(response) => {
+                self.write_runtime_response_async(bus, FrameMode::Binary8N1, response.as_slice())
+                    .await?;
+                ServeOutcome::Responded { action }
+            }
+        };
+        if matches!(action, ResponseAction::MeasurementStarted { .. }) {
+            let started_at = sdi12_bus::AsyncMonotonicClock::now(bus)
+                .await
+                .map_err(RuntimeError::Bus)?;
+            self.mark_pending_started_at(started_at);
+        }
+        Ok(outcome)
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_service_request_async<B, const ASCII: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<bool, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus,
+    {
+        let Some(response) = self
+            .service_request::<ASCII>()
+            .map_err(RuntimeError::Sensor)?
+        else {
+            return Ok(false);
+        };
+        self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes())
+            .await?;
+        Ok(true)
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_service_request_since_async<B, const ASCII: usize>(
+        &mut self,
+        bus: &mut B,
+        measurement_started_at: Duration,
+    ) -> core::result::Result<ServiceRequestRuntimeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let now = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        let elapsed = now.saturating_sub(measurement_started_at);
+        match self
+            .service_request_after_elapsed::<ASCII>(elapsed)
+            .map_err(RuntimeError::Sensor)?
+        {
+            ServiceRequestOutcome::NotRequired => Ok(ServiceRequestRuntimeOutcome::NotRequired),
+            ServiceRequestOutcome::Pending => Ok(ServiceRequestRuntimeOutcome::Pending),
+            ServiceRequestOutcome::Expired => Ok(ServiceRequestRuntimeOutcome::Expired),
+            ServiceRequestOutcome::Ready(response) => {
+                self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes())
+                    .await?;
+                Ok(ServiceRequestRuntimeOutcome::Sent)
+            }
+        }
+    }
+
     fn handle_parsed_command<const ASCII: usize, const BINARY: usize>(
         &mut self,
         command: Command<'_>,
@@ -588,6 +730,27 @@ where
         bus.mark_before_response().map_err(RuntimeError::Bus)?;
         bus.write_all(mode, bytes).map_err(RuntimeError::Bus)?;
         bus.release_line().map_err(RuntimeError::Bus)
+    }
+
+    #[cfg(feature = "async")]
+    async fn write_runtime_response_async<B>(
+        &mut self,
+        bus: &mut B,
+        mode: FrameMode,
+        bytes: &[u8],
+    ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus,
+    {
+        sdi12_bus::AsyncBus::mark_before_response(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        sdi12_bus::AsyncBus::write_all(bus, mode, bytes)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        sdi12_bus::AsyncBus::release_line(bus)
+            .await
+            .map_err(RuntimeError::Bus)
     }
 
     fn is_addressed(&self, target: Target) -> bool {
@@ -1755,6 +1918,30 @@ mod tests {
             fake::{FakeBus, WriteOp},
         };
 
+        #[cfg(feature = "async")]
+        struct NoopWaker;
+
+        #[cfg(feature = "async")]
+        impl std::task::Wake for NoopWaker {
+            fn wake(self: std::sync::Arc<Self>) {}
+        }
+
+        #[cfg(feature = "async")]
+        fn block_on<F>(future: F) -> F::Output
+        where
+            F: std::future::Future,
+        {
+            let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+            let mut context = std::task::Context::from_waker(&waker);
+            let mut future = std::boxed::Box::pin(future);
+            loop {
+                match future.as_mut().poll(&mut context) {
+                    std::task::Poll::Ready(output) => return output,
+                    std::task::Poll::Pending => std::thread::yield_now(),
+                }
+            }
+        }
+
         #[test]
         fn serve_one_ignores_short_breaks() {
             let mut responder = Responder::new(MockSensor::new());
@@ -1816,6 +2003,32 @@ mod tests {
             bus.push_bytes(b"0!");
 
             let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n");
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Drive(sdi12_bus::LineState::Marking))
+            );
+            assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
+            assert!(bus.writes().contains(&WriteOp::Release));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_async_writes_response_after_valid_break_and_mark() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
 
             assert_eq!(
                 outcome,
@@ -1957,6 +2170,34 @@ mod tests {
             assert_eq!(
                 responder
                     .serve_service_request_since::<_, 8>(&mut bus, started_at)
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Sent
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n");
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_service_request_since_async_uses_fake_time_deadline() {
+            let mut responder = Responder::new(ReadyLaterSensor {
+                ready_calls: 0,
+                ready_after: 2,
+            });
+            let mut bus = FakeBus::new();
+            responder.handle_command::<64, 64>(b"0M!").unwrap();
+            let started_at = bus.current_time();
+
+            bus.advance_time(Duration::from_millis(250));
+            assert_eq!(
+                block_on(responder.serve_service_request_since_async::<_, 8>(&mut bus, started_at))
+                    .unwrap(),
+                ServiceRequestRuntimeOutcome::Pending
+            );
+            assert!(bus.written_bytes().is_empty());
+
+            bus.advance_time(Duration::from_millis(500));
+            assert_eq!(
+                block_on(responder.serve_service_request_since_async::<_, 8>(&mut bus, started_at))
                     .unwrap(),
                 ServiceRequestRuntimeOutcome::Sent
             );
