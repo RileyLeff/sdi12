@@ -2025,7 +2025,8 @@ mod tests {
     mod runtime_tests {
         use super::*;
         use sdi12_bus::{
-            BREAK_MIN, LOW_POWER_IDLE, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX,
+            BREAK_MIN, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
+            MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX,
             fake::{FakeBus, WriteOp},
         };
 
@@ -2141,6 +2142,21 @@ mod tests {
             assert!(bus.writes().contains(&WriteOp::Read(
                 SENSOR_WAKE_MAX.saturating_sub(MARK_BEFORE_COMMAND)
             )));
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
+        fn serve_one_times_out_between_command_characters() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(outcome, ServeOutcome::CommandTimeout);
+            assert!(bus.writes().contains(&WriteOp::Read(INTER_CHARACTER_MAX)));
             assert!(bus.written_bytes().is_empty());
         }
 
@@ -2267,6 +2283,22 @@ mod tests {
                 }
             );
             assert!(bus.writes().is_empty());
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_async_times_out_between_command_characters() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0");
+
+            let outcome = block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(outcome, ServeOutcome::CommandTimeout);
+            assert!(bus.writes().contains(&WriteOp::Read(INTER_CHARACTER_MAX)));
             assert!(bus.written_bytes().is_empty());
         }
 
