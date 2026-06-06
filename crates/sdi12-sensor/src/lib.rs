@@ -19,8 +19,8 @@ use sdi12_bus::{
     MARK_BEFORE_RESPONSE, MonotonicClock, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{
-    Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementCountWidth,
-    MeasurementKind, Target, Version,
+    Address, AsciiValue, BinaryDataType, Command, Error as ProtocolError, MeasurementKind, Target,
+    Version,
 };
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -43,8 +43,7 @@ impl MeasurementPlan {
         Self { seconds: 0, count }
     }
 
-    pub const fn unavailable(width: MeasurementCountWidth) -> Self {
-        let _ = width;
+    pub const fn unavailable() -> Self {
         Self {
             seconds: 0,
             count: 0,
@@ -58,7 +57,6 @@ pub struct DataRequest {
     pub index: u16,
     pub crc: bool,
     pub advertised_count: Option<u16>,
-    pub aborted: bool,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -66,7 +64,6 @@ pub struct BinaryDataRequest {
     pub kind: Option<MeasurementKind>,
     pub index: u16,
     pub advertised_count: Option<u16>,
-    pub aborted: bool,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -91,6 +88,7 @@ pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 pub const ADDRESS_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(1_000);
 pub const DEFAULT_RETAINED_ASCII_VALUES: usize = 40;
+const RESPONSE_ASCII_VALUES: usize = DEFAULT_RETAINED_ASCII_VALUES;
 const SERVICE_REQUEST_RESPONSE_BYTES: usize = 3;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -362,6 +360,42 @@ fn pending_allows_ascii_data(kind: MeasurementKind, index: u16) -> bool {
         MeasurementKind::HighVolumeBinary => false,
         _ => index <= 9,
     }
+}
+
+fn status_count_must_be_nonzero(kind: MeasurementKind) -> bool {
+    matches!(
+        kind,
+        MeasurementKind::Measurement { index: 0, .. }
+            | MeasurementKind::Concurrent { index: 0, .. }
+    )
+}
+
+fn validate_measurement_plan<E>(kind: MeasurementKind, plan: MeasurementPlan) -> Result<(), E> {
+    if status_count_must_be_nonzero(kind) && plan.count == 0 {
+        Err(Error::Protocol(ProtocolError::InvalidNumber))
+    } else {
+        Ok(())
+    }
+}
+
+fn pending_from_measurement_plan(
+    kind: MeasurementKind,
+    plan: MeasurementPlan,
+) -> Option<PendingTransfer> {
+    if plan.count == 0 {
+        return None;
+    }
+    let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
+    Some(PendingTransfer {
+        kind,
+        crc: kind.expects_data_crc(),
+        count: plan.count,
+        aborted: false,
+        processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
+        started_at: None,
+        service_request_required,
+        service_request_closed: false,
+    })
 }
 
 fn enforce_advertised_count<E>(values_len: usize, count: u16) -> Result<(), E> {
@@ -1190,23 +1224,7 @@ where
                 .identify_measurement(kind)
                 .map_err(Error::Handler)?
         };
-        if start {
-            if plan.count == 0 {
-                self.pending = None;
-            } else {
-                let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
-                self.pending = Some(PendingTransfer {
-                    kind,
-                    crc: kind.expects_data_crc(),
-                    count: plan.count,
-                    aborted: false,
-                    processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
-                    started_at: None,
-                    service_request_required,
-                    service_request_closed: false,
-                });
-            }
-        }
+        validate_measurement_plan(kind, plan)?;
         let mut out = String::new();
         sdi12_core::write_measurement_status_response(
             self.handler.address(),
@@ -1215,6 +1233,9 @@ where
             kind.count_width(),
             &mut out,
         )?;
+        if start {
+            self.pending = pending_from_measurement_plan(kind, plan);
+        }
         let action = if start {
             ResponseAction::MeasurementStarted {
                 service_request_required: !kind.is_concurrent() && plan.seconds > 0,
@@ -1232,7 +1253,7 @@ where
         let MeasurementKind::Continuous { crc, .. } = kind else {
             unreachable!();
         };
-        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        let mut values: Vec<AsciiValue, RESPONSE_ASCII_VALUES> = Vec::new();
         self.handler
             .read_ascii_data(
                 DataRequest {
@@ -1240,7 +1261,6 @@ where
                     index: 0,
                     crc,
                     advertised_count: None,
-                    aborted: false,
                 },
                 &mut values,
             )
@@ -1273,14 +1293,13 @@ where
             service_request_required: false,
             service_request_closed: false,
         });
-        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        let mut values: Vec<AsciiValue, RESPONSE_ASCII_VALUES> = Vec::new();
         if !pending.aborted && pending_allows_ascii_data(pending.kind, index) {
             let request = DataRequest {
                 kind: Some(pending.kind),
                 index,
                 crc: pending.crc,
                 advertised_count: Some(pending.count),
-                aborted: false,
             };
             let mut all_values: Vec<AsciiValue, VALUES> = Vec::new();
             if self
@@ -1329,7 +1348,6 @@ where
                     kind: Some(pending.kind),
                     index,
                     advertised_count: Some(pending.count),
-                    aborted: false,
                 };
                 self.handler
                     .read_binary_data(request, &mut payload)
@@ -2027,23 +2045,7 @@ where
                 .await
                 .map_err(Error::Handler)?
         };
-        if start {
-            if plan.count == 0 {
-                self.inner.pending = None;
-            } else {
-                let service_request_required = !kind.is_concurrent() && plan.seconds > 0;
-                self.inner.pending = Some(PendingTransfer {
-                    kind,
-                    crc: kind.expects_data_crc(),
-                    count: plan.count,
-                    aborted: false,
-                    processing_time: Duration::from_millis(u64::from(plan.seconds) * 1_000),
-                    started_at: None,
-                    service_request_required,
-                    service_request_closed: false,
-                });
-            }
-        }
+        validate_measurement_plan(kind, plan)?;
         let mut out = String::new();
         sdi12_core::write_measurement_status_response(
             self.inner.handler.address(),
@@ -2052,6 +2054,9 @@ where
             kind.count_width(),
             &mut out,
         )?;
+        if start {
+            self.inner.pending = pending_from_measurement_plan(kind, plan);
+        }
         let action = if start {
             ResponseAction::MeasurementStarted {
                 service_request_required: !kind.is_concurrent() && plan.seconds > 0,
@@ -2069,7 +2074,7 @@ where
         let MeasurementKind::Continuous { crc, .. } = kind else {
             unreachable!();
         };
-        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        let mut values: Vec<AsciiValue, RESPONSE_ASCII_VALUES> = Vec::new();
         self.inner
             .handler
             .read_ascii_data(
@@ -2078,7 +2083,6 @@ where
                     index: 0,
                     crc,
                     advertised_count: None,
-                    aborted: false,
                 },
                 &mut values,
             )
@@ -2112,14 +2116,13 @@ where
             service_request_required: false,
             service_request_closed: false,
         });
-        let mut values: Vec<AsciiValue, 40> = Vec::new();
+        let mut values: Vec<AsciiValue, RESPONSE_ASCII_VALUES> = Vec::new();
         if !pending.aborted && pending_allows_ascii_data(pending.kind, index) {
             let request = DataRequest {
                 kind: Some(pending.kind),
                 index,
                 crc: pending.crc,
                 advertised_count: Some(pending.count),
-                aborted: false,
             };
             let mut all_values: Vec<AsciiValue, VALUES> = Vec::new();
             if self
@@ -2172,7 +2175,6 @@ where
                     kind: Some(pending.kind),
                     index,
                     advertised_count: Some(pending.count),
-                    aborted: false,
                 };
                 self.inner
                     .handler
@@ -2333,9 +2335,6 @@ mod tests {
             request: DataRequest,
             out: &mut Vec<AsciiValue, N>,
         ) -> core::result::Result<(), Self::Error> {
-            if request.aborted {
-                return Ok(());
-            }
             let values: &[&str] = match (request.kind, request.index) {
                 (
                     Some(
@@ -2424,9 +2423,9 @@ mod tests {
 
         fn identify_measurement(
             &mut self,
-            kind: MeasurementKind,
+            _kind: MeasurementKind,
         ) -> core::result::Result<MeasurementPlan, Self::Error> {
-            Ok(MeasurementPlan::unavailable(kind.count_width()))
+            Ok(MeasurementPlan::unavailable())
         }
 
         fn start_measurement(
@@ -2469,9 +2468,58 @@ mod tests {
 
         fn identify_measurement(
             &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan::unavailable())
+        }
+
+        fn start_measurement(
+            &mut self,
             kind: MeasurementKind,
         ) -> core::result::Result<MeasurementPlan, Self::Error> {
-            Ok(MeasurementPlan::unavailable(kind.count_width()))
+            self.identify_measurement(kind)
+        }
+
+        fn read_ascii_data<const N: usize>(
+            &mut self,
+            _request: DataRequest,
+            _out: &mut Vec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            self.data_calls = self.data_calls.saturating_add(1);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct InvalidStatusSensor {
+        data_calls: u8,
+    }
+
+    impl SensorHandler for InvalidStatusSensor {
+        type Error = core::convert::Infallible;
+
+        fn address(&self) -> Address {
+            Address::zero()
+        }
+
+        fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "RUSTSDI ",
+                model: "BADSTS",
+                sensor_version: "0.1",
+                extra: "",
+            }
+        }
+
+        fn identify_measurement(
+            &mut self,
+            _kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(MeasurementPlan {
+                seconds: 0,
+                count: 10,
+            })
         }
 
         fn start_measurement(
@@ -2843,7 +2891,6 @@ mod tests {
             assert_eq!(request.kind, Some(MeasurementKind::HighVolumeBinary));
             assert_eq!(request.index, 0);
             assert_eq!(request.advertised_count, Some(1));
-            assert!(!request.aborted);
             out.extend_from_slice(&1_i16.to_le_bytes()).ok();
             out.extend_from_slice(&2_i16.to_le_bytes()).ok();
             Ok(BinaryDataInfo {
@@ -2875,7 +2922,7 @@ mod tests {
             &mut self,
             _kind: MeasurementKind,
         ) -> core::result::Result<MeasurementPlan, Self::Error> {
-            Ok(MeasurementPlan::unavailable(MeasurementCountWidth::One))
+            Ok(MeasurementPlan::unavailable())
         }
 
         fn start_measurement(
@@ -3504,6 +3551,35 @@ mod tests {
     }
 
     #[test]
+    fn base_measurement_zero_count_is_invalid_and_does_not_create_data_transfer() {
+        let mut responder = Responder::new(ZeroCountSensor::default());
+
+        let error = responder.handle_command::<64, 64>(b"0M!").unwrap_err();
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidNumber));
+
+        let error = responder.handle_command::<64, 64>(b"0C!").unwrap_err();
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidNumber));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+        assert_eq!(responder.into_inner().data_calls, 0);
+    }
+
+    #[test]
+    fn invalid_measurement_status_does_not_create_data_transfer() {
+        let mut responder = Responder::new(InvalidStatusSensor::default());
+
+        let error = responder.handle_command::<64, 64>(b"0M!").unwrap_err();
+        assert_eq!(error, Error::Protocol(ProtocolError::InvalidNumber));
+
+        let (_, response) = responder.handle_command::<64, 64>(b"0D0!").unwrap();
+
+        assert_eq!(response.as_ascii(), Some("0\r\n"));
+        assert_eq!(responder.into_inner().data_calls, 0);
+    }
+
+    #[test]
     fn unsupported_indexed_measurement_commands_return_zero_count_status() {
         let mut responder = Responder::new(UnsupportedSensor);
 
@@ -3920,12 +3996,62 @@ mod tests {
                 assert_eq!(request.kind, Some(MeasurementKind::HighVolumeBinary));
                 assert_eq!(request.index, 0);
                 assert_eq!(request.advertised_count, Some(1));
-                assert!(!request.aborted);
                 out.extend_from_slice(&1_i16.to_le_bytes()).ok();
                 out.extend_from_slice(&2_i16.to_le_bytes()).ok();
                 Ok(BinaryDataInfo {
                     data_type: BinaryDataType::I16,
                 })
+            }
+        }
+
+        #[cfg(feature = "async")]
+        #[derive(Default)]
+        struct AsyncInvalidStatusSensor {
+            data_calls: u8,
+        }
+
+        #[cfg(feature = "async")]
+        impl AsyncSensorHandler for AsyncInvalidStatusSensor {
+            type Error = core::convert::Infallible;
+
+            fn address(&self) -> Address {
+                Address::zero()
+            }
+
+            async fn identification(&self) -> IdentificationParts<'_> {
+                IdentificationParts {
+                    compatibility: Version::new(1, 4),
+                    vendor: "RUSTSDI ",
+                    model: "ABADST",
+                    sensor_version: "0.1",
+                    extra: "",
+                }
+            }
+
+            async fn identify_measurement(
+                &mut self,
+                _kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                Ok(MeasurementPlan {
+                    seconds: 0,
+                    count: 10,
+                })
+            }
+
+            async fn start_measurement(
+                &mut self,
+                kind: MeasurementKind,
+            ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                self.identify_measurement(kind).await
+            }
+
+            async fn read_ascii_data<const N: usize>(
+                &mut self,
+                _request: DataRequest,
+                _out: &mut Vec<AsciiValue, N>,
+            ) -> core::result::Result<(), Self::Error> {
+                self.data_calls = self.data_calls.saturating_add(1);
+                Ok(())
             }
         }
 
@@ -4365,6 +4491,20 @@ mod tests {
             let error = block_on(responder.handle_command::<64, 64>(b"0DB0!")).unwrap_err();
 
             assert_eq!(error, Error::Protocol(ProtocolError::TooManyValues));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_invalid_measurement_status_does_not_create_data_transfer() {
+            let mut responder = AsyncResponder::new(AsyncInvalidStatusSensor::default());
+
+            let error = block_on(responder.handle_command::<64, 64>(b"0M!")).unwrap_err();
+            assert_eq!(error, Error::Protocol(ProtocolError::InvalidNumber));
+
+            let (_, response) = block_on(responder.handle_command::<64, 64>(b"0D0!")).unwrap();
+
+            assert_eq!(response.as_ascii(), Some("0\r\n"));
+            assert_eq!(responder.handler_mut().data_calls, 0);
         }
 
         #[cfg(feature = "async")]

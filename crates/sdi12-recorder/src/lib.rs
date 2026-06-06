@@ -475,7 +475,6 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<MeasurementStatus, B::Error> {
         validate_measurement_status_kind(kind)?;
-        let width = kind.count_width();
         self.transact_command(
             Command::StartMeasurement {
                 address,
@@ -485,11 +484,11 @@ where
             },
             buf,
             |line| {
-                sdi12_core::parse_measurement_status_response(line, width)
+                parse_measurement_status_response_for_kind(line, kind)
                     .map(|status| status.address == address)
             },
         )?;
-        let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
+        let status = parse_measurement_status_response_for_kind(buf.as_slice(), kind)?;
         self.expect_address(address, status.address)?;
         Ok(status)
     }
@@ -581,7 +580,6 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<MeasurementStatus, B::Error> {
-        let width = kind.count_width();
         self.transact_command(
             Command::StartMeasurement {
                 address,
@@ -591,11 +589,11 @@ where
             },
             buf,
             |line| {
-                sdi12_core::parse_measurement_status_response(line, width)
+                parse_measurement_status_response_for_kind(line, kind)
                     .map(|status| status.address == address)
             },
         )?;
-        let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
+        let status = parse_measurement_status_response_for_kind(buf.as_slice(), kind)?;
         self.expect_address(address, status.address)?;
         Ok(status)
     }
@@ -878,10 +876,8 @@ where
                 .map_err(Error::Bus)?;
             match recorder.read_binary_response(buf) {
                 Ok(()) => match sdi12_core::parse_binary_packet(buf.as_slice()) {
-                    Ok(packet) => {
-                        recorder.expect_address(address, packet.address)?;
-                        Ok(None)
-                    }
+                    Ok(packet) if packet.address == address => Ok(None),
+                    Ok(_) => Ok(Some(command_stop)),
                     Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
                     Err(error) => Err(Error::Protocol(error)),
                 },
@@ -1426,7 +1422,6 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<MeasurementStatus, B::Error> {
         validate_measurement_status_kind(kind)?;
-        let width = kind.count_width();
         self.transact_command(
             Command::StartMeasurement {
                 address,
@@ -1436,12 +1431,12 @@ where
             },
             buf,
             |line| {
-                sdi12_core::parse_measurement_status_response(line, width)
+                parse_measurement_status_response_for_kind(line, kind)
                     .map(|status| status.address == address)
             },
         )
         .await?;
-        let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
+        let status = parse_measurement_status_response_for_kind(buf.as_slice(), kind)?;
         self.expect_address(address, status.address)?;
         Ok(status)
     }
@@ -1537,7 +1532,6 @@ where
         kind: MeasurementKind,
         buf: &mut Vec<u8, BUF>,
     ) -> Result<MeasurementStatus, B::Error> {
-        let width = kind.count_width();
         self.transact_command(
             Command::StartMeasurement {
                 address,
@@ -1547,12 +1541,12 @@ where
             },
             buf,
             |line| {
-                sdi12_core::parse_measurement_status_response(line, width)
+                parse_measurement_status_response_for_kind(line, kind)
                     .map(|status| status.address == address)
             },
         )
         .await?;
-        let status = sdi12_core::parse_measurement_status_response(buf.as_slice(), width)?;
+        let status = parse_measurement_status_response_for_kind(buf.as_slice(), kind)?;
         self.expect_address(address, status.address)?;
         Ok(status)
     }
@@ -1858,11 +1852,11 @@ where
                     .map_err(Error::Bus)?;
                 match self.read_binary_response(buf).await {
                     Ok(()) => match sdi12_core::parse_binary_packet(buf.as_slice()) {
-                        Ok(packet) => {
-                            self.expect_address(address, packet.address)?;
+                        Ok(packet) if packet.address == address => {
                             succeeded = true;
                             break 'retry;
                         }
+                        Ok(_) => {}
                         Err(error) if is_retryable_protocol_error(error) => {}
                         Err(error) => return Err(Error::Protocol(error)),
                     },
@@ -2341,6 +2335,34 @@ fn validate_measurement_status_kind(kind: MeasurementKind) -> ProtocolResult<()>
     } else {
         Ok(())
     }
+}
+
+fn measurement_status_count_must_be_nonzero(kind: MeasurementKind) -> bool {
+    matches!(
+        kind,
+        MeasurementKind::Measurement { index: 0, .. }
+            | MeasurementKind::Concurrent { index: 0, .. }
+    )
+}
+
+fn validate_measurement_status_count(
+    kind: MeasurementKind,
+    status: MeasurementStatus,
+) -> ProtocolResult<()> {
+    if measurement_status_count_must_be_nonzero(kind) && status.count == 0 {
+        Err(ProtocolError::InvalidNumber)
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_measurement_status_response_for_kind(
+    line: &[u8],
+    kind: MeasurementKind,
+) -> ProtocolResult<MeasurementStatus> {
+    let status = sdi12_core::parse_measurement_status_response(line, kind.count_width())?;
+    validate_measurement_status_count(kind, status)?;
+    Ok(status)
 }
 
 fn validate_ascii_collection_kind(kind: MeasurementKind) -> ProtocolResult<()> {
@@ -2918,6 +2940,56 @@ mod tests {
     }
 
     #[test]
+    fn start_measurement_retries_base_measurement_zero_count_status() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00000\r\n");
+        bus.push_bytes(b"00001\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let status = recorder
+            .start_measurement(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(status.count, 1);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0M!0M!");
+    }
+
+    #[test]
+    fn start_measurement_retries_base_concurrent_zero_count_status() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"000000\r\n");
+        bus.push_bytes(b"000001\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let status = recorder
+            .start_measurement(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        assert_eq!(status.count, 1);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0C!0C!");
+    }
+
+    #[test]
     fn collect_ascii_rejects_high_volume_binary_without_writing() {
         let address = Address::zero();
         let bus = FakeBus::new();
@@ -3033,6 +3105,31 @@ mod tests {
         assert_eq!(error, Error::Protocol(ProtocolError::InvalidCommand));
         let bus = recorder.into_inner();
         assert!(bus.written_bytes().is_empty());
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_start_measurement_retries_base_zero_count_status() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00000\r\n");
+        bus.push_bytes(b"00001\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let status = block_on(recorder.start_measurement(
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap();
+
+        assert_eq!(status.count, 1);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0M!0M!");
     }
 
     #[cfg(feature = "async")]
@@ -3938,6 +4035,40 @@ mod tests {
         assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
     }
 
+    #[test]
+    fn retries_binary_packet_after_wrong_address() {
+        let address = Address::new(b'1').unwrap();
+        let wrong_address = Address::new(b'2').unwrap();
+        let mut bus = FakeBus::new();
+        let mut wrong_packet: Vec<u8, 32> = Vec::new();
+        let mut good_packet: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_packet(
+            wrong_address,
+            BinaryDataType::I16,
+            &[0xff, 0xff, 0x01, 0x00],
+            &mut wrong_packet,
+        )
+        .unwrap();
+        sdi12_core::write_binary_packet(
+            address,
+            BinaryDataType::I16,
+            &[0xff, 0xff, 0x01, 0x00],
+            &mut good_packet,
+        )
+        .unwrap();
+        bus.push_bytes(wrong_packet.as_slice());
+        bus.push_bytes(good_packet.as_slice());
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = recorder.read_binary_packet(address, 0, &mut buf).unwrap();
+
+        assert_eq!(packet.address, address);
+        assert_eq!(packet.data_type, BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
     #[cfg(feature = "async")]
     #[test]
     fn async_recorder_retries_binary_packet_after_crc_error() {
@@ -3974,6 +4105,41 @@ mod tests {
         let packet = block_on(recorder.read_binary_packet(address, 0, &mut buf)).unwrap();
 
         assert_eq!(packet.data_type, sdi12_core::BinaryDataType::I16);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_recorder_retries_binary_packet_after_wrong_address() {
+        let address = Address::new(b'1').unwrap();
+        let wrong_address = Address::new(b'2').unwrap();
+        let mut bus = FakeBus::new();
+        let mut wrong_packet: Vec<u8, 32> = Vec::new();
+        let mut good_packet: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_packet(
+            wrong_address,
+            BinaryDataType::I16,
+            &[0xff, 0xff, 0x01, 0x00],
+            &mut wrong_packet,
+        )
+        .unwrap();
+        sdi12_core::write_binary_packet(
+            address,
+            BinaryDataType::I16,
+            &[0xff, 0xff, 0x01, 0x00],
+            &mut good_packet,
+        )
+        .unwrap();
+        bus.push_bytes(wrong_packet.as_slice());
+        bus.push_bytes(good_packet.as_slice());
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let packet = block_on(recorder.read_binary_packet(address, 0, &mut buf)).unwrap();
+
+        assert_eq!(packet.address, address);
+        assert_eq!(packet.data_type, BinaryDataType::I16);
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"1DB0!1DB0!");
     }
