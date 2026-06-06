@@ -33,7 +33,8 @@ Defaults are intentionally empty. Common facade features:
 - `std`: host conveniences and lower-crate `std` support.
 - `recorder`: re-export recorder/logger APIs.
 - `sensor`: re-export sensor/responder APIs.
-- `async`: forward async bus trait support.
+- `async`: forward async bus traits, `AsyncRecorder`, and async responder
+  runtime methods when combined with `recorder` or `sensor`.
 - `serde`, `defmt`: forward optional ecosystem integrations.
 - `bitbang`, `embedded-io`, `packed-uart`, `serialport`: opt-in adapter
   re-exports.
@@ -60,6 +61,11 @@ least the SDI-12 minimum after a command, stay inside the 87 ms no-break retry
 window, keep retrying across the sensor wake window, and repeat the outer
 sequence with a fresh break when needed.
 
+The opt-in `async` feature provides `AsyncRecorder` with the same recorder
+workflow surface over `AsyncBus` and `AsyncMonotonicClock`. The sensor crate
+also exposes async bus-driving methods such as `serve_one_async` while keeping
+the application `SensorHandler` contract synchronous for now.
+
 ## Validation
 
 Current baseline:
@@ -85,4 +91,6 @@ checkpoints for Linux, Raspberry Pi, Embassy, and ESP adapters.
 ```sh
 cargo run -p sdi12 --example fake_recorder --features std,recorder
 cargo run -p sdi12 --example fake_sensor --features std,sensor
+cargo run -p sdi12 --example fake_async_recorder --features std,recorder,async
+cargo run -p sdi12 --example fake_async_sensor --features std,sensor,async
 ```
