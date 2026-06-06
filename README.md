@@ -55,6 +55,11 @@ Applications with their own schedulers can call `start_measurement_session`,
 inspect readiness/lockout state, call `wait_for_measurement_ready`, and then
 collect ASCII or high-volume binary data from the ready session.
 
+Recorder transactions use a clock-backed Appendix B retry loop: retries wait at
+least the SDI-12 minimum after a command, stay inside the 87 ms no-break retry
+window, keep retrying across the sensor wake window, and repeat the outer
+sequence with a fresh break when needed.
+
 ## Validation
 
 Current baseline:

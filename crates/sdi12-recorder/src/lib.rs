@@ -13,9 +13,11 @@ pub use sdi12_bus as bus;
 pub use sdi12_core as protocol;
 
 use heapless::{String, Vec};
+use sdi12_bus::MonotonicClock;
 use sdi12_bus::{
     BlockingBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode,
-    IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
+    IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW,
+    RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, BinaryPacket, BinaryValue, Command, DataResponse,
@@ -154,7 +156,7 @@ impl<B> Recorder<B> {
 
 impl<B> Recorder<B>
 where
-    B: BlockingBus,
+    B: BlockingBus + MonotonicClock,
 {
     pub fn acknowledge(&mut self, address: Address) -> Result<(), B::Error> {
         let mut buf: Vec<u8, 8> = Vec::new();
@@ -586,37 +588,33 @@ where
         }
         .write_to(&mut command)?;
 
-        for outer in 0..self.retries.outer_attempts {
-            self.bus.send_break().map_err(Error::Bus)?;
-            for inner in 0..self.retries.inner_attempts {
-                if outer != 0 || inner != 0 {
-                    self.bus
-                        .delay(RETRY_RESPONSE_WAIT_MIN)
-                        .map_err(Error::Bus)?;
+        self.retry_command_sequence(true, |recorder| {
+            recorder.send_command_bytes(command.as_bytes())?;
+            let command_stop = recorder.bus.now().map_err(Error::Bus)?;
+            recorder
+                .bus
+                .set_frame_mode(FrameMode::Binary8N1)
+                .map_err(Error::Bus)?;
+            match recorder.read_binary_response(buf) {
+                Ok(()) => {
+                    let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
+                    recorder.expect_address(address, packet.address)?;
+                    Ok(None)
                 }
-                self.send_command_bytes(command.as_bytes())?;
-                self.bus
-                    .set_frame_mode(FrameMode::Binary8N1)
-                    .map_err(Error::Bus)?;
-                match self.read_binary_response(buf) {
-                    Ok(()) => {
-                        let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
-                        self.expect_address(address, packet.address)?;
-                        return Ok(packet);
-                    }
-                    Err(
-                        Error::NoResponse
-                        | Error::Timeout
-                        | Error::ParityError
-                        | Error::FramingError
-                        | Error::BusContention
-                        | Error::Protocol(_),
-                    ) => {}
-                    Err(error) => return Err(error),
-                }
+                Err(
+                    Error::NoResponse
+                    | Error::Timeout
+                    | Error::ParityError
+                    | Error::FramingError
+                    | Error::BusContention
+                    | Error::Protocol(_),
+                ) => Ok(Some(command_stop)),
+                Err(error) => Err(error),
             }
-        }
-        Err(Error::NoResponse)
+        })?;
+        let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
+        self.expect_address(address, packet.address)?;
+        Ok(packet)
     }
 
     pub fn collect_binary<const TOTAL: usize, const PACKET_VALUES: usize, const BUF: usize>(
@@ -758,33 +756,23 @@ where
     where
         F: FnMut(&[u8]) -> bool,
     {
-        for outer in 0..self.retries.outer_attempts {
-            if initial_break || outer != 0 {
-                self.bus.send_break().map_err(Error::Bus)?;
+        self.retry_command_sequence(initial_break, |recorder| {
+            recorder.send_command_bytes(command)?;
+            let command_stop = recorder.bus.now().map_err(Error::Bus)?;
+            match recorder.read_line(buf) {
+                Ok(()) if accept(buf.as_slice()) => Ok(None),
+                Ok(())
+                | Err(
+                    Error::NoResponse
+                    | Error::Timeout
+                    | Error::ParityError
+                    | Error::FramingError
+                    | Error::BusContention
+                    | Error::Protocol(_),
+                ) => Ok(Some(command_stop)),
+                Err(error) => Err(error),
             }
-            for inner in 0..self.retries.inner_attempts {
-                if outer != 0 || inner != 0 {
-                    self.bus
-                        .delay(RETRY_RESPONSE_WAIT_MIN)
-                        .map_err(Error::Bus)?;
-                }
-                self.send_command_bytes(command)?;
-                match self.read_line(buf) {
-                    Ok(()) if accept(buf.as_slice()) => return Ok(()),
-                    Ok(())
-                    | Err(
-                        Error::NoResponse
-                        | Error::Timeout
-                        | Error::ParityError
-                        | Error::FramingError
-                        | Error::BusContention
-                        | Error::Protocol(_),
-                    ) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        Err(Error::NoResponse)
+        })
     }
 
     fn transact_extended_text<const BUF: usize, F>(
@@ -796,31 +784,77 @@ where
     where
         F: FnMut(&[u8]) -> bool,
     {
+        self.retry_command_sequence(true, |recorder| {
+            recorder.send_command_bytes(command)?;
+            let command_stop = recorder.bus.now().map_err(Error::Bus)?;
+            match recorder.read_extended_text_response(buf) {
+                Ok(()) if accept(buf.as_slice()) => Ok(None),
+                Ok(())
+                | Err(
+                    Error::NoResponse
+                    | Error::Timeout
+                    | Error::ParityError
+                    | Error::FramingError
+                    | Error::BusContention
+                    | Error::Protocol(_),
+                ) => Ok(Some(command_stop)),
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn retry_command_sequence<F>(
+        &mut self,
+        initial_break: bool,
+        mut attempt: F,
+    ) -> Result<(), B::Error>
+    where
+        F: FnMut(&mut Self) -> Result<Option<Duration>, B::Error>,
+    {
         for outer in 0..self.retries.outer_attempts {
-            self.bus.send_break().map_err(Error::Bus)?;
-            for inner in 0..self.retries.inner_attempts {
-                if outer != 0 || inner != 0 {
-                    self.bus
-                        .delay(RETRY_RESPONSE_WAIT_MIN)
-                        .map_err(Error::Bus)?;
-                }
-                self.send_command_bytes(command)?;
-                match self.read_extended_text_response(buf) {
-                    Ok(()) if accept(buf.as_slice()) => return Ok(()),
-                    Ok(())
-                    | Err(
-                        Error::NoResponse
-                        | Error::Timeout
-                        | Error::ParityError
-                        | Error::FramingError
-                        | Error::BusContention
-                        | Error::Protocol(_),
-                    ) => {}
-                    Err(error) => return Err(error),
+            let retry_deadline = if initial_break || outer != 0 {
+                Some(self.start_retry_window()?)
+            } else {
+                None
+            };
+            let mut inner_remaining = self.retries.inner_attempts;
+            while inner_remaining > 0 {
+                match attempt(self)? {
+                    None => return Ok(()),
+                    Some(command_stop) => {
+                        self.wait_until_retry_allowed(command_stop)?;
+                        if self.retry_timer_expired(retry_deadline)? {
+                            inner_remaining -= 1;
+                        }
+                    }
                 }
             }
         }
         Err(Error::NoResponse)
+    }
+
+    fn start_retry_window(&mut self) -> Result<Duration, B::Error> {
+        let started = self.bus.now().map_err(Error::Bus)?;
+        self.bus.send_break().map_err(Error::Bus)?;
+        Ok(started.saturating_add(RECORDER_FLOWCHART_RETRY_WINDOW))
+    }
+
+    fn wait_until_retry_allowed(&mut self, command_stop: Duration) -> Result<(), B::Error> {
+        let earliest_retry = command_stop.saturating_add(RETRY_RESPONSE_WAIT_MIN);
+        let now = self.bus.now().map_err(Error::Bus)?;
+        if now < earliest_retry {
+            self.bus
+                .delay(earliest_retry.saturating_sub(now))
+                .map_err(Error::Bus)?;
+        }
+        Ok(())
+    }
+
+    fn retry_timer_expired(&mut self, retry_deadline: Option<Duration>) -> Result<bool, B::Error> {
+        let Some(deadline) = retry_deadline else {
+            return Ok(true);
+        };
+        Ok(self.bus.now().map_err(Error::Bus)? >= deadline)
     }
 
     fn send_command_bytes(&mut self, command: &[u8]) -> Result<(), B::Error> {
@@ -1110,6 +1144,95 @@ mod tests {
             assert!(retry_gap >= RETRY_RESPONSE_WAIT_MIN.as_micros());
             assert!(retry_gap <= IDLE_BEFORE_BREAK_REQUIRED.as_micros());
         }
+    }
+
+    #[test]
+    fn retry_window_keeps_trying_until_sensor_wake_window_passes() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = Recorder::with_retries(
+            bus,
+            RetryPolicy {
+                outer_attempts: 1,
+                inner_attempts: 1,
+            },
+        );
+
+        let error = recorder.acknowledge(address).unwrap_err();
+
+        assert_eq!(error, Error::NoResponse);
+        let bus = recorder.into_inner();
+        let break_start = bus
+            .write_records()
+            .iter()
+            .find_map(|record| match &record.op {
+                WriteOp::Drive(LineState::Spacing) => Some(record.at),
+                _ => None,
+            })
+            .unwrap();
+        let command_starts: std::vec::Vec<_> = bus
+            .write_records()
+            .iter()
+            .filter_map(|record| match &record.op {
+                WriteOp::Byte(_, byte) if *byte == b'0' => Some(record.at),
+                _ => None,
+            })
+            .collect();
+
+        assert!(command_starts.len() >= 3);
+        assert!(command_starts.last().unwrap().saturating_sub(break_start) > SENSOR_WAKE_MAX);
+    }
+
+    #[test]
+    fn breakless_d0_retry_repeats_outer_sequence_with_break() {
+        let address = Address::zero();
+        let bus = FakeBus::new();
+        let mut recorder = Recorder::with_retries(
+            bus,
+            RetryPolicy {
+                outer_attempts: 2,
+                inner_attempts: 1,
+            },
+        );
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        let error = recorder
+            .read_data_fragment_after_service_request::<4, 32>(
+                address,
+                0,
+                false,
+                ValuesFieldLimit::Standard,
+                Duration::from_millis(1),
+                &mut buf,
+            )
+            .unwrap_err();
+
+        assert_eq!(error, Error::NoResponse);
+        let bus = recorder.into_inner();
+        let first_break = bus
+            .write_records()
+            .iter()
+            .find_map(|record| match &record.op {
+                WriteOp::Drive(LineState::Spacing) => Some(record.at),
+                _ => None,
+            })
+            .unwrap();
+        let first_command = bus
+            .write_records()
+            .iter()
+            .find_map(|record| match &record.op {
+                WriteOp::Byte(_, byte) if *byte == b'0' => Some(record.at),
+                _ => None,
+            })
+            .unwrap();
+        let breaks = bus
+            .writes()
+            .iter()
+            .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+            .count();
+
+        assert!(first_command < first_break);
+        assert_eq!(breaks, 1);
     }
 
     #[test]
