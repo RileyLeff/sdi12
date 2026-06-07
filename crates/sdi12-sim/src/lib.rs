@@ -1093,16 +1093,191 @@ impl AsyncDetectIdle for SimEndpoint {
     }
 }
 
-#[derive(Debug)]
-pub struct SimulationBuilder<H> {
-    sensors: std::vec::Vec<H>,
+trait PendingSensor {
+    fn attach(
+        self: Box<Self>,
+        inner: &mut Inner,
+        shared: Rc<RefCell<Inner>>,
+    ) -> Result<Box<dyn SensorTask>, SimError>;
+}
+
+struct PendingAsyncSensor<H> {
+    sensor: H,
+}
+
+impl<H> PendingSensor for PendingAsyncSensor<H>
+where
+    H: AsyncSensorHandler + 'static,
+    H::Error: Into<SimError> + 'static,
+{
+    fn attach(
+        self: Box<Self>,
+        inner: &mut Inner,
+        shared: Rc<RefCell<Inner>>,
+    ) -> Result<Box<dyn SensorTask>, SimError> {
+        let endpoint_id = inner.attach_endpoint(Some(self.sensor.address()))?;
+        Ok(Box::new(AsyncSensorSlot {
+            responder: AsyncResponder::new(self.sensor),
+            endpoint: SimEndpoint::new(endpoint_id, shared),
+        }))
+    }
+}
+
+trait SensorTask {
+    fn drive(&mut self) -> ResponderFuture<'_>;
+}
+
+struct AsyncSensorSlot<H> {
+    responder: AsyncResponder<H>,
+    endpoint: SimEndpoint,
+}
+
+impl<H> SensorTask for AsyncSensorSlot<H>
+where
+    H: AsyncSensorHandler + 'static,
+    H::Error: Into<SimError> + 'static,
+{
+    fn drive(&mut self) -> ResponderFuture<'_> {
+        Box::pin(drive_responder(&mut self.responder, self.endpoint.clone()))
+    }
+}
+
+struct ErrorMappedAsyncSensor<H, F> {
+    inner: H,
+    map: F,
+}
+
+impl<H, F, E> AsyncSensorHandler for ErrorMappedAsyncSensor<H, F>
+where
+    H: AsyncSensorHandler<Error = E>,
+    F: Fn(E) -> SimError,
+{
+    type Error = SimError;
+
+    fn address(&self) -> Address {
+        self.inner.address()
+    }
+
+    async fn set_address(
+        &mut self,
+        new_address: Address,
+    ) -> core::result::Result<Address, Self::Error> {
+        self.inner.set_address(new_address).await.map_err(&self.map)
+    }
+
+    fn address_change_quiet_period(&self, address: Address) -> Option<Duration> {
+        self.inner.address_change_quiet_period(address)
+    }
+
+    async fn identification(&self) -> sdi12_sensor::IdentificationParts<'_> {
+        self.inner.identification().await
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: sdi12_core::MeasurementKind,
+    ) -> core::result::Result<sdi12_sensor::MeasurementPlan, Self::Error> {
+        self.inner
+            .identify_measurement(kind)
+            .await
+            .map_err(&self.map)
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: sdi12_core::MeasurementKind,
+    ) -> core::result::Result<sdi12_sensor::MeasurementPlan, Self::Error> {
+        self.inner.start_measurement(kind).await.map_err(&self.map)
+    }
+
+    async fn measurement_ready(
+        &mut self,
+        kind: sdi12_core::MeasurementKind,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner.measurement_ready(kind).await.map_err(&self.map)
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: sdi12_sensor::DataRequest,
+        out: &mut heapless::Vec<sdi12_core::AsciiValue, N>,
+    ) -> core::result::Result<(), Self::Error> {
+        self.inner
+            .read_ascii_data(request, out)
+            .await
+            .map_err(&self.map)
+    }
+
+    async fn read_all_ascii_data<const N: usize>(
+        &mut self,
+        request: sdi12_sensor::DataRequest,
+        out: &mut heapless::Vec<sdi12_core::AsciiValue, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner
+            .read_all_ascii_data(request, out)
+            .await
+            .map_err(&self.map)
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        request: sdi12_sensor::BinaryDataRequest,
+        out: &mut heapless::Vec<u8, N>,
+    ) -> core::result::Result<sdi12_sensor::BinaryDataInfo, Self::Error> {
+        self.inner
+            .read_binary_data(request, out)
+            .await
+            .map_err(&self.map)
+    }
+
+    async fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        kind: sdi12_core::MeasurementKind,
+        parameter: u16,
+        out: &mut heapless::Vec<&'a str, N>,
+    ) -> core::result::Result<(), Self::Error> {
+        self.inner
+            .metadata_fields(kind, parameter, out)
+            .await
+            .map_err(&self.map)
+    }
+
+    fn allow_reserved_extended_command(&self, body: &str) -> bool {
+        self.inner.allow_reserved_extended_command(body)
+    }
+
+    async fn extended_command<const N: usize>(
+        &mut self,
+        body: &str,
+        out: &mut heapless::String<N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner
+            .extended_command(body, out)
+            .await
+            .map_err(&self.map)
+    }
+
+    async fn extended_text_lines<'a, const N: usize>(
+        &'a mut self,
+        body: &str,
+        out: &mut heapless::Vec<&'a str, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner
+            .extended_text_lines(body, out)
+            .await
+            .map_err(&self.map)
+    }
+}
+
+pub struct SimulationBuilder {
+    sensors: std::vec::Vec<Box<dyn PendingSensor>>,
     trace: Trace,
     limits: RunLimits,
     faults: FaultPlan,
     self_echo: SelfEchoMode,
 }
 
-impl<H> Default for SimulationBuilder<H> {
+impl Default for SimulationBuilder {
     fn default() -> Self {
         Self {
             sensors: std::vec::Vec::new(),
@@ -1114,13 +1289,29 @@ impl<H> Default for SimulationBuilder<H> {
     }
 }
 
-impl<H> SimulationBuilder<H> {
+impl SimulationBuilder {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn sensor(mut self, sensor: H) -> Self {
-        self.sensors.push(sensor);
+    pub fn sensor<H>(mut self, sensor: H) -> Self
+    where
+        H: AsyncSensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
+        self.sensors.push(Box::new(PendingAsyncSensor { sensor }));
+        self
+    }
+
+    pub fn sensor_with_error_map<H, F, E>(mut self, sensor: H, map: F) -> Self
+    where
+        H: AsyncSensorHandler<Error = E> + 'static,
+        F: Fn(E) -> SimError + 'static,
+        E: 'static,
+    {
+        self.sensors.push(Box::new(PendingAsyncSensor {
+            sensor: ErrorMappedAsyncSensor { inner: sensor, map },
+        }));
         self
     }
 
@@ -1144,11 +1335,7 @@ impl<H> SimulationBuilder<H> {
         self
     }
 
-    pub fn try_build(self) -> Result<Simulation<H>, SimError>
-    where
-        H: AsyncSensorHandler,
-        H::Error: Into<SimError>,
-    {
+    pub fn try_build(self) -> Result<Simulation, SimError> {
         Simulation::new(
             self.sensors,
             self.trace,
@@ -1158,35 +1345,26 @@ impl<H> SimulationBuilder<H> {
         )
     }
 
-    pub fn build(self) -> Simulation<H>
-    where
-        H: AsyncSensorHandler,
-        H::Error: Into<SimError>,
-    {
+    pub fn build(self) -> Simulation {
         self.try_build()
             .expect("simulation construction should not fail with the configured trace")
     }
 }
 
-pub struct Simulation<H> {
+pub struct Simulation {
     shared: Rc<RefCell<Inner>>,
     recorder_endpoint: SimEndpoint,
-    sensor_endpoints: std::vec::Vec<SimEndpoint>,
-    responders: std::vec::Vec<AsyncResponder<H>>,
+    sensors: std::vec::Vec<Box<dyn SensorTask>>,
     limits: RunLimits,
 }
 
-impl<H> Simulation<H>
-where
-    H: AsyncSensorHandler,
-    H::Error: Into<SimError>,
-{
-    pub fn builder() -> SimulationBuilder<H> {
+impl Simulation {
+    pub fn builder() -> SimulationBuilder {
         SimulationBuilder::default()
     }
 
     fn new(
-        sensors: std::vec::Vec<H>,
+        pending_sensors: std::vec::Vec<Box<dyn PendingSensor>>,
         trace: Trace,
         limits: RunLimits,
         faults: FaultPlan,
@@ -1198,18 +1376,14 @@ where
             at: Duration::zero(),
         })?;
         let recorder_id = inner.attach_endpoint(None)?;
-        let mut sensor_endpoints = std::vec::Vec::with_capacity(sensors.len());
-        let mut responders = std::vec::Vec::with_capacity(sensors.len());
-        for sensor in sensors {
-            let sensor_id = inner.attach_endpoint(Some(sensor.address()))?;
-            sensor_endpoints.push(SimEndpoint::new(sensor_id, Rc::clone(&shared)));
-            responders.push(AsyncResponder::new(sensor));
+        let mut sensors = std::vec::Vec::with_capacity(pending_sensors.len());
+        for pending_sensor in pending_sensors {
+            sensors.push(pending_sensor.attach(&mut inner, Rc::clone(&shared))?);
         }
         drop(inner);
         Ok(Self {
             recorder_endpoint: SimEndpoint::new(recorder_id, Rc::clone(&shared)),
-            sensor_endpoints,
-            responders,
+            sensors,
             shared,
             limits,
         })
@@ -1233,12 +1407,9 @@ where
         let recorder_future = operation(&mut recorder);
         let mut recorder_future = std::pin::pin!(recorder_future);
         let mut responder_futures: std::vec::Vec<ResponderFuture<'_>> = self
-            .responders
+            .sensors
             .iter_mut()
-            .zip(self.sensor_endpoints.iter().cloned())
-            .map(|(responder, endpoint)| {
-                Box::pin(drive_responder(responder, endpoint)) as ResponderFuture<'_>
-            })
+            .map(|sensor| sensor.drive())
             .collect();
         let waker = noop_waker();
         let mut context = Context::from_waker(&waker);

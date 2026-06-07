@@ -1,6 +1,115 @@
-use sdi12_core::{Address, MeasurementKind};
+use core::convert::Infallible;
+use heapless::Vec as HVec;
+use sdi12_core::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version};
+use sdi12_sensor::{
+    AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
+    MeasurementPlan,
+};
 use sdi12_sim::scaffold::StaticSensor;
 use sdi12_sim::{Fault, FaultPlan, SemanticFault, SemanticTraceEvent, SimError, Simulation, Trace};
+
+struct OtherSensor {
+    address: Address,
+}
+
+impl AsyncSensorHandler for OtherSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "OTHERDEV",
+            model: "OTH001",
+            sensor_version: "002",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan::unavailable())
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        _request: BinaryDataRequest,
+        _out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::InvalidRequest,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AppSensorError;
+
+struct FailingSensor {
+    address: Address,
+}
+
+impl AsyncSensorHandler for FailingSensor {
+    type Error = AppSensorError;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "FAILDEV ",
+            model: "FAIL01",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Err(AppSensorError)
+    }
+
+    async fn start_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Err(AppSensorError)
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+}
 
 #[test]
 fn public_api_identifies_multiple_sensors() {
@@ -25,6 +134,57 @@ fn public_api_identifies_multiple_sensors() {
         vendors.unwrap(),
         ("SDI12SIM".to_owned(), "SDI12SIM".to_owned())
     );
+}
+
+#[test]
+fn public_api_accepts_heterogeneous_sensor_handlers() {
+    let zero = Address::zero();
+    let one = Address::new(b'1').unwrap();
+    let mut first_buf = heapless::Vec::<u8, 64>::new();
+    let mut second_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(zero))
+        .sensor(OtherSensor { address: one })
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendors: Result<(String, String), SimError> = sim.run(async |recorder| {
+        let first = recorder.identify(zero, &mut first_buf).await?;
+        let first_vendor = first.vendor.to_owned();
+        let second = recorder.identify(one, &mut second_buf).await?;
+        Ok::<_, SimError>((first_vendor, second.vendor.to_owned()))
+    });
+
+    assert_eq!(
+        vendors.unwrap(),
+        ("SDI12SIM".to_owned(), "OTHERDEV".to_owned())
+    );
+}
+
+#[test]
+fn public_api_maps_arbitrary_sensor_errors() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor_with_error_map(FailingSensor { address }, |_error| SimError::SensorTooLong)
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        recorder
+            .start_measurement(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(matches!(result, Err(SimError::SensorTooLong)));
 }
 
 #[test]
