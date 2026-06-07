@@ -1,5 +1,6 @@
 use core::convert::Infallible;
 use heapless::Vec as HVec;
+use sdi12_bus::FrameMode;
 use sdi12_core::{Address, AsciiValue, BinaryDataType, BinaryValue, MeasurementKind, Version};
 use sdi12_sensor::{
     AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
@@ -571,6 +572,60 @@ fn public_api_records_deterministic_faults() {
     assert!(sim.trace().semantic().events.iter().any(|event| matches!(
         event,
         SemanticTraceEvent::Fault(1, 3, SemanticFault::ParityError)
+    )));
+}
+
+#[test]
+fn public_fault_plan_matches_byte_predicates() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'0', Fault::ParityError))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ParityError)
+    )));
+}
+
+#[test]
+fn public_fault_plan_matches_frame_modes() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(HighVolumeSensor::new(address))
+        .faults(FaultPlan::new().on_frame_mode_from(1, FrameMode::Binary8N1, Fault::ParityError))
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<BinaryValue>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_binary::<8, 8, 128>(address, &mut buf)
+            .await?;
+        Ok::<_, SimError>(data.values.into_iter().collect())
+    });
+
+    assert_eq!(
+        values.unwrap(),
+        vec![
+            BinaryValue::I16(-1),
+            BinaryValue::I16(1),
+            BinaryValue::I16(2),
+            BinaryValue::I16(3)
+        ]
+    );
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ParityError)
     )));
 }
 

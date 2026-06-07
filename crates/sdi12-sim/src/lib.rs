@@ -408,7 +408,7 @@ pub enum SemanticTraceEvent {
     Fault(usize, u64, SemanticFault),
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub enum SemanticFrameMode {
     Ascii7E1,
@@ -416,7 +416,31 @@ pub enum SemanticFrameMode {
     Binary8N1,
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
+impl SemanticFrameMode {
+    fn matches(&self, mode: FrameMode) -> bool {
+        matches!(
+            (self, mode),
+            (Self::Ascii7E1, FrameMode::Ascii7E1)
+                | (
+                    Self::PackedAscii7E1Over8N1,
+                    FrameMode::PackedAscii7E1Over8N1
+                )
+                | (Self::Binary8N1, FrameMode::Binary8N1)
+        )
+    }
+}
+
+impl From<FrameMode> for SemanticFrameMode {
+    fn from(value: FrameMode) -> Self {
+        match value {
+            FrameMode::Ascii7E1 => Self::Ascii7E1,
+            FrameMode::PackedAscii7E1Over8N1 => Self::PackedAscii7E1Over8N1,
+            FrameMode::Binary8N1 => Self::Binary8N1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub enum SemanticLineState {
     Marking,
@@ -548,8 +572,11 @@ impl FaultPlan {
 
     pub fn on_byte(mut self, ordinal: u64, fault: Fault) -> Self {
         self.scheduled.push(ScheduledFault {
-            ordinal,
+            ordinal: Some(ordinal),
             endpoint: None,
+            at_or_after_micros: None,
+            frame_mode: None,
+            byte: None,
             fault,
         });
         self
@@ -557,8 +584,83 @@ impl FaultPlan {
 
     pub fn on_byte_from(mut self, endpoint: usize, ordinal: u64, fault: Fault) -> Self {
         self.scheduled.push(ScheduledFault {
-            ordinal,
+            ordinal: Some(ordinal),
             endpoint: Some(endpoint),
+            at_or_after_micros: None,
+            frame_mode: None,
+            byte: None,
+            fault,
+        });
+        self
+    }
+
+    pub fn at_or_after(mut self, at: Duration, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal: None,
+            endpoint: None,
+            at_or_after_micros: Some(at.as_micros()),
+            frame_mode: None,
+            byte: None,
+            fault,
+        });
+        self
+    }
+
+    pub fn at_or_after_from(mut self, endpoint: usize, at: Duration, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal: None,
+            endpoint: Some(endpoint),
+            at_or_after_micros: Some(at.as_micros()),
+            frame_mode: None,
+            byte: None,
+            fault,
+        });
+        self
+    }
+
+    pub fn on_byte_value(mut self, byte: u8, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal: None,
+            endpoint: None,
+            at_or_after_micros: None,
+            frame_mode: None,
+            byte: Some(byte),
+            fault,
+        });
+        self
+    }
+
+    pub fn on_byte_value_from(mut self, endpoint: usize, byte: u8, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal: None,
+            endpoint: Some(endpoint),
+            at_or_after_micros: None,
+            frame_mode: None,
+            byte: Some(byte),
+            fault,
+        });
+        self
+    }
+
+    pub fn on_frame_mode(mut self, mode: FrameMode, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal: None,
+            endpoint: None,
+            at_or_after_micros: None,
+            frame_mode: Some(SemanticFrameMode::from(mode)),
+            byte: None,
+            fault,
+        });
+        self
+    }
+
+    pub fn on_frame_mode_from(mut self, endpoint: usize, mode: FrameMode, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal: None,
+            endpoint: Some(endpoint),
+            at_or_after_micros: None,
+            frame_mode: Some(SemanticFrameMode::from(mode)),
+            byte: None,
             fault,
         });
         self
@@ -568,10 +670,18 @@ impl FaultPlan {
         &self.scheduled
     }
 
-    fn take_for_byte(&mut self, endpoint: usize, ordinal: u64) -> Option<Fault> {
-        let index = self.scheduled.iter().position(|scheduled| {
-            scheduled.ordinal == ordinal && scheduled.endpoint.is_none_or(|id| id == endpoint)
-        })?;
+    fn take_for_byte(
+        &mut self,
+        endpoint: usize,
+        ordinal: u64,
+        at: Duration,
+        mode: FrameMode,
+        byte: u8,
+    ) -> Option<Fault> {
+        let index = self
+            .scheduled
+            .iter()
+            .position(|scheduled| scheduled.matches(endpoint, ordinal, at, mode, byte))?;
         Some(self.scheduled.remove(index).fault)
     }
 }
@@ -585,9 +695,34 @@ impl Default for FaultPlan {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct ScheduledFault {
-    pub ordinal: u64,
+    pub ordinal: Option<u64>,
     pub endpoint: Option<usize>,
+    pub at_or_after_micros: Option<u64>,
+    pub frame_mode: Option<SemanticFrameMode>,
+    pub byte: Option<u8>,
     pub fault: Fault,
+}
+
+impl ScheduledFault {
+    fn matches(
+        &self,
+        endpoint: usize,
+        ordinal: u64,
+        at: Duration,
+        mode: FrameMode,
+        byte: u8,
+    ) -> bool {
+        self.ordinal.is_none_or(|expected| expected == ordinal)
+            && self.endpoint.is_none_or(|expected| expected == endpoint)
+            && self
+                .at_or_after_micros
+                .is_none_or(|expected| at.as_micros() >= expected)
+            && self
+                .frame_mode
+                .as_ref()
+                .is_none_or(|expected| expected.matches(mode))
+            && self.byte.is_none_or(|expected| expected == byte)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -712,10 +847,19 @@ impl Inner {
         }
     }
 
-    fn next_byte_fault(&mut self, endpoint: usize) -> (u64, Option<Fault>) {
+    fn next_byte_fault(
+        &mut self,
+        endpoint: usize,
+        mode: FrameMode,
+        byte: u8,
+    ) -> (u64, Option<Fault>) {
         let ordinal = self.next_wire_event_ordinal;
         self.next_wire_event_ordinal = self.next_wire_event_ordinal.saturating_add(1);
-        (ordinal, self.fault_plan.take_for_byte(endpoint, ordinal))
+        (
+            ordinal,
+            self.fault_plan
+                .take_for_byte(endpoint, ordinal, self.now, mode, byte),
+        )
     }
 
     fn deliver_line_event(&mut self, from: usize, event: BusEvent) {
@@ -950,7 +1094,7 @@ impl AsyncWriteByte for SimEndpoint {
                 }
                 mode = inner.endpoints[endpoint].frame_mode;
                 let completed_at = now.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
-                let (ordinal, fault) = inner.next_byte_fault(endpoint);
+                let (ordinal, fault) = inner.next_byte_fault(endpoint, mode, byte);
                 let delivered = match fault {
                     Some(Fault::DropByte | Fault::ForceTimeout) => None,
                     Some(Fault::ParityError) => Some(BusEvent::ParityError),
