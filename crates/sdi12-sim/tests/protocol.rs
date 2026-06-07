@@ -3,7 +3,7 @@ use heapless::Vec as HVec;
 use sdi12_core::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version};
 use sdi12_sensor::{
     AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
-    MeasurementPlan,
+    MeasurementPlan, SensorHandler,
 };
 use sdi12_sim::scaffold::StaticSensor;
 use sdi12_sim::{Fault, FaultPlan, SemanticFault, SemanticTraceEvent, SimError, Simulation, Trace};
@@ -111,6 +111,93 @@ impl AsyncSensorHandler for FailingSensor {
     }
 }
 
+struct BlockingOtherSensor {
+    address: Address,
+}
+
+impl SensorHandler for BlockingOtherSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "BLOCKDEV",
+            model: "BLK001",
+            sensor_version: "003",
+            extra: "",
+        }
+    }
+
+    fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan::unavailable())
+    }
+
+    fn start_measurement(&mut self, kind: MeasurementKind) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind)
+    }
+
+    fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+}
+
+struct BlockingFailingSensor {
+    address: Address,
+}
+
+impl SensorHandler for BlockingFailingSensor {
+    type Error = AppSensorError;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "BFAILDEV",
+            model: "BFAIL1",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Err(AppSensorError)
+    }
+
+    fn start_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Err(AppSensorError)
+    }
+
+    fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+}
+
 #[test]
 fn public_api_identifies_multiple_sensors() {
     let zero = Address::zero();
@@ -167,6 +254,51 @@ fn public_api_maps_arbitrary_sensor_errors() {
     let mut buf = heapless::Vec::<u8, 64>::new();
     let mut sim = Simulation::builder()
         .sensor_with_error_map(FailingSensor { address }, |_error| SimError::SensorTooLong)
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        recorder
+            .start_measurement(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(matches!(result, Err(SimError::SensorTooLong)));
+}
+
+#[test]
+fn public_api_accepts_blocking_sensor_handlers() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .blocking_sensor(BlockingOtherSensor { address })
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "BLOCKDEV");
+}
+
+#[test]
+fn public_api_maps_blocking_sensor_errors() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .blocking_sensor_with_error_map(BlockingFailingSensor { address }, |_error| {
+            SimError::SensorTooLong
+        })
         .trace(Trace::in_memory())
         .build();
 

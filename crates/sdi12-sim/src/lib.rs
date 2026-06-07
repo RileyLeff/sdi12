@@ -42,8 +42,8 @@ use sdi12_bus::{
 use sdi12_core::Address;
 use sdi12_recorder::AsyncRecorder;
 use sdi12_sensor::{
-    AsyncResponder, AsyncSensorHandler, PendingTransferInfo, ResponseAction, RuntimeError,
-    ServeOutcome, ServiceRequestRuntimeOutcome,
+    AsyncResponder, AsyncSensorHandler, PendingTransferInfo, Responder, ResponseAction,
+    RuntimeError, SensorHandler, ServeOutcome, ServiceRequestRuntimeOutcome,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -1105,6 +1105,10 @@ struct PendingAsyncSensor<H> {
     sensor: H,
 }
 
+struct PendingBlockingSensor<H> {
+    sensor: H,
+}
+
 impl<H> PendingSensor for PendingAsyncSensor<H>
 where
     H: AsyncSensorHandler + 'static,
@@ -1123,12 +1127,35 @@ where
     }
 }
 
+impl<H> PendingSensor for PendingBlockingSensor<H>
+where
+    H: SensorHandler + 'static,
+    H::Error: Into<SimError> + 'static,
+{
+    fn attach(
+        self: Box<Self>,
+        inner: &mut Inner,
+        shared: Rc<RefCell<Inner>>,
+    ) -> Result<Box<dyn SensorTask>, SimError> {
+        let endpoint_id = inner.attach_endpoint(Some(self.sensor.address()))?;
+        Ok(Box::new(BlockingSensorSlot {
+            responder: Responder::new(self.sensor),
+            endpoint: SimEndpoint::new(endpoint_id, shared),
+        }))
+    }
+}
+
 trait SensorTask {
     fn drive(&mut self) -> ResponderFuture<'_>;
 }
 
 struct AsyncSensorSlot<H> {
     responder: AsyncResponder<H>,
+    endpoint: SimEndpoint,
+}
+
+struct BlockingSensorSlot<H> {
+    responder: Responder<H>,
     endpoint: SimEndpoint,
 }
 
@@ -1139,6 +1166,19 @@ where
 {
     fn drive(&mut self) -> ResponderFuture<'_> {
         Box::pin(drive_responder(&mut self.responder, self.endpoint.clone()))
+    }
+}
+
+impl<H> SensorTask for BlockingSensorSlot<H>
+where
+    H: SensorHandler + 'static,
+    H::Error: Into<SimError> + 'static,
+{
+    fn drive(&mut self) -> ResponderFuture<'_> {
+        Box::pin(drive_blocking_responder(
+            &mut self.responder,
+            self.endpoint.clone(),
+        ))
     }
 }
 
@@ -1269,6 +1309,113 @@ where
     }
 }
 
+struct ErrorMappedSensor<H, F> {
+    inner: H,
+    map: F,
+}
+
+impl<H, F, E> SensorHandler for ErrorMappedSensor<H, F>
+where
+    H: SensorHandler<Error = E>,
+    F: Fn(E) -> SimError,
+{
+    type Error = SimError;
+
+    fn address(&self) -> Address {
+        self.inner.address()
+    }
+
+    fn set_address(&mut self, new_address: Address) -> core::result::Result<Address, Self::Error> {
+        self.inner.set_address(new_address).map_err(&self.map)
+    }
+
+    fn address_change_quiet_period(&self, address: Address) -> Option<Duration> {
+        self.inner.address_change_quiet_period(address)
+    }
+
+    fn identification(&self) -> sdi12_sensor::IdentificationParts<'_> {
+        self.inner.identification()
+    }
+
+    fn identify_measurement(
+        &mut self,
+        kind: sdi12_core::MeasurementKind,
+    ) -> core::result::Result<sdi12_sensor::MeasurementPlan, Self::Error> {
+        self.inner.identify_measurement(kind).map_err(&self.map)
+    }
+
+    fn start_measurement(
+        &mut self,
+        kind: sdi12_core::MeasurementKind,
+    ) -> core::result::Result<sdi12_sensor::MeasurementPlan, Self::Error> {
+        self.inner.start_measurement(kind).map_err(&self.map)
+    }
+
+    fn measurement_ready(
+        &mut self,
+        kind: sdi12_core::MeasurementKind,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner.measurement_ready(kind).map_err(&self.map)
+    }
+
+    fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: sdi12_sensor::DataRequest,
+        out: &mut heapless::Vec<sdi12_core::AsciiValue, N>,
+    ) -> core::result::Result<(), Self::Error> {
+        self.inner.read_ascii_data(request, out).map_err(&self.map)
+    }
+
+    fn read_all_ascii_data<const N: usize>(
+        &mut self,
+        request: sdi12_sensor::DataRequest,
+        out: &mut heapless::Vec<sdi12_core::AsciiValue, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner
+            .read_all_ascii_data(request, out)
+            .map_err(&self.map)
+    }
+
+    fn read_binary_data<const N: usize>(
+        &mut self,
+        request: sdi12_sensor::BinaryDataRequest,
+        out: &mut heapless::Vec<u8, N>,
+    ) -> core::result::Result<sdi12_sensor::BinaryDataInfo, Self::Error> {
+        self.inner.read_binary_data(request, out).map_err(&self.map)
+    }
+
+    fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        kind: sdi12_core::MeasurementKind,
+        parameter: u16,
+        out: &mut heapless::Vec<&'a str, N>,
+    ) -> core::result::Result<(), Self::Error> {
+        self.inner
+            .metadata_fields(kind, parameter, out)
+            .map_err(&self.map)
+    }
+
+    fn allow_reserved_extended_command(&self, body: &str) -> bool {
+        self.inner.allow_reserved_extended_command(body)
+    }
+
+    fn extended_command<const N: usize>(
+        &mut self,
+        body: &str,
+        out: &mut heapless::String<N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner.extended_command(body, out).map_err(&self.map)
+    }
+
+    fn extended_text_lines<'a, const N: usize>(
+        &'a mut self,
+        body: &str,
+        out: &mut heapless::Vec<&'a str, N>,
+    ) -> core::result::Result<bool, Self::Error> {
+        self.inner.extended_text_lines(body, out).map_err(&self.map)
+    }
+}
+
 pub struct SimulationBuilder {
     sensors: std::vec::Vec<Box<dyn PendingSensor>>,
     trace: Trace,
@@ -1311,6 +1458,28 @@ impl SimulationBuilder {
     {
         self.sensors.push(Box::new(PendingAsyncSensor {
             sensor: ErrorMappedAsyncSensor { inner: sensor, map },
+        }));
+        self
+    }
+
+    pub fn blocking_sensor<H>(mut self, sensor: H) -> Self
+    where
+        H: SensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
+        self.sensors
+            .push(Box::new(PendingBlockingSensor { sensor }));
+        self
+    }
+
+    pub fn blocking_sensor_with_error_map<H, F, E>(mut self, sensor: H, map: F) -> Self
+    where
+        H: SensorHandler<Error = E> + 'static,
+        F: Fn(E) -> SimError + 'static,
+        E: 'static,
+    {
+        self.sensors.push(Box::new(PendingBlockingSensor {
+            sensor: ErrorMappedSensor { inner: sensor, map },
         }));
         self
     }
@@ -1518,6 +1687,58 @@ where
                 };
                 let outcome = responder
                     .serve_service_request_since::<_, 128>(&mut endpoint, started_at)
+                    .await
+                    .map_err(runtime_error_into_sim)?;
+                allow_no_break = matches!(outcome, ServiceRequestRuntimeOutcome::Sent);
+            }
+            ResponderInput::IdleTimeout => {
+                allow_no_break = false;
+            }
+        }
+    }
+}
+
+async fn drive_blocking_responder<H>(
+    responder: &mut Responder<H>,
+    mut endpoint: SimEndpoint,
+) -> Result<Infallible, SimError>
+where
+    H: SensorHandler,
+    H::Error: Into<SimError>,
+{
+    let mut allow_no_break = false;
+    loop {
+        let service_request_at = responder
+            .pending_transfer()
+            .and_then(latest_service_request_start);
+        match endpoint
+            .wait_for_responder_input(allow_no_break, SENSOR_WAKE_MAX, service_request_at)
+            .await?
+        {
+            ResponderInput::Break => {
+                let outcome = responder
+                    .serve_one_async::<_, 64, 128, 128>(&mut endpoint)
+                    .await
+                    .map_err(runtime_error_into_sim)?;
+                allow_no_break = outcome_allows_no_break(outcome);
+            }
+            ResponderInput::NoBreakCommand => {
+                let outcome = responder
+                    .serve_one_without_break_async::<_, 64, 128, 128>(&mut endpoint)
+                    .await
+                    .map_err(runtime_error_into_sim)?;
+                allow_no_break = outcome_allows_no_break(outcome);
+            }
+            ResponderInput::ServiceRequest => {
+                let Some(started_at) = responder
+                    .pending_transfer()
+                    .and_then(|pending| pending.started_at)
+                else {
+                    allow_no_break = false;
+                    continue;
+                };
+                let outcome = responder
+                    .serve_service_request_since_async::<_, 128>(&mut endpoint, started_at)
                     .await
                     .map_err(runtime_error_into_sim)?;
                 allow_no_break = matches!(outcome, ServiceRequestRuntimeOutcome::Sent);
