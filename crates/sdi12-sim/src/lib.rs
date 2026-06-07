@@ -1,8 +1,30 @@
 //! Deterministic host-side SDI-12 simulation.
 //!
-//! This crate is intentionally a virtual bus and scheduler, not a second
-//! protocol implementation. Protocol bytes are produced by `sdi12-recorder`,
-//! `sdi12-sensor`, and `sdi12-core`.
+//! `sdi12-sim` lets recorder/logger logic and sensor handler logic communicate
+//! through virtual SDI-12 endpoints on a host computer or in CI. It is a virtual
+//! wire, scheduler, fault injector, and trace recorder; it is intentionally not
+//! a second SDI-12 protocol implementation.
+//!
+//! Protocol bytes are produced by the real `sdi12-recorder`,
+//! `sdi12-sensor`, and `sdi12-core` state machines. This crate mediates bus
+//! timing, byte visibility, break/mark delivery, contention/fault events, and
+//! deterministic virtual time.
+//!
+//! # What This Proves
+//!
+//! A green simulation can prove that the workspace's logical recorder and
+//! responder state machines interoperate through the `sdi12-bus` trait surface
+//! under deterministic virtual timing. It is useful for firmware development
+//! before hardware is available, regression tests, retry-policy tests, and
+//! semantic trace snapshots.
+//!
+//! # What This Does Not Prove
+//!
+//! This is not an electrical simulator. It does not model voltage thresholds,
+//! impedance, cable capacitance, slew rate, grounding, power supply behavior,
+//! interrupt latency, or a specific adapter's analog collision behavior. Passing
+//! simulation is a reason to proceed to hardware validation, not a replacement
+//! for it.
 
 #![deny(unsafe_code)]
 #![allow(async_fn_in_trait)]
@@ -230,6 +252,25 @@ impl Trace {
         out
     }
 
+    pub fn to_best_effort_sink<S>(&self, sink: &mut S)
+    where
+        S: TraceSink,
+    {
+        for event in &self.events {
+            let _ = sink.event(event);
+        }
+    }
+
+    pub fn to_fallible_sink<S>(&self, sink: &mut S) -> Result<(), S::Error>
+    where
+        S: TraceSink,
+    {
+        for event in &self.events {
+            sink.event(event)?;
+        }
+        Ok(())
+    }
+
     fn push(&mut self, event: TraceEvent) -> Result<(), SimError> {
         if let Some(limit) = self.limit {
             if self.events.len() >= limit {
@@ -244,6 +285,23 @@ impl Trace {
 impl Default for Trace {
     fn default() -> Self {
         Self::in_memory()
+    }
+}
+
+pub trait TraceSink {
+    type Error;
+
+    fn event(&mut self, event: &TraceEvent) -> Result<(), Self::Error>;
+}
+
+impl<F, E> TraceSink for F
+where
+    F: FnMut(&TraceEvent) -> Result<(), E>,
+{
+    type Error = E;
+
+    fn event(&mut self, event: &TraceEvent) -> Result<(), Self::Error> {
+        self(event)
     }
 }
 
@@ -502,6 +560,10 @@ impl FaultPlan {
             fault,
         });
         self
+    }
+
+    pub fn scheduled(&self) -> &[ScheduledFault] {
+        &self.scheduled
     }
 
     fn take_for_byte(&mut self, endpoint: usize, ordinal: u64) -> Option<Fault> {
@@ -1213,6 +1275,18 @@ where
             limit: self.limits.max_steps,
         }))
     }
+
+    pub fn run_for<F, T, E>(&mut self, limits: RunLimits, operation: F) -> Result<T, E>
+    where
+        F: for<'a> AsyncFnOnce(&'a mut AsyncRecorder<SimEndpoint>) -> Result<T, E>,
+        E: From<SimError> + From<sdi12_recorder::Error<SimError>>,
+    {
+        let previous = self.limits;
+        self.limits = limits;
+        let result = self.run(operation);
+        self.limits = previous;
+        result
+    }
 }
 
 async fn drive_responder<H>(
@@ -1540,6 +1614,67 @@ mod tests {
             event,
             SemanticTraceEvent::Fault(1, 3, SemanticFault::ParityError)
         )));
+    }
+
+    #[test]
+    fn trace_replays_to_best_effort_and_fallible_sinks() {
+        let address = Address::zero();
+        let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(address))
+            .trace(Trace::in_memory())
+            .build();
+
+        let _: Result<String, SimError> = sim.run(async |recorder| {
+            let identification = recorder.identify(address, &mut ident_buf).await?;
+            Ok::<_, SimError>(identification.vendor.to_owned())
+        });
+
+        let trace = sim.trace();
+        let mut best_effort_events = 0usize;
+        trace.to_best_effort_sink(&mut |_event: &TraceEvent| -> Result<(), SimError> {
+            best_effort_events += 1;
+            Ok(())
+        });
+        assert_eq!(best_effort_events, trace.events().len());
+
+        let mut fallible_events = 0usize;
+        trace
+            .to_fallible_sink(&mut |_event: &TraceEvent| -> Result<(), SimError> {
+                fallible_events += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fallible_events, trace.events().len());
+    }
+
+    #[test]
+    fn run_for_applies_temporary_limits() {
+        let address = Address::zero();
+        let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(address))
+            .trace(Trace::in_memory())
+            .build();
+
+        let limited: Result<String, SimError> = sim.run_for(
+            RunLimits {
+                max_steps: 1,
+                ..RunLimits::default()
+            },
+            async |recorder| {
+                let identification = recorder.identify(address, &mut ident_buf).await?;
+                Ok::<_, SimError>(identification.vendor.to_owned())
+            },
+        );
+        assert!(matches!(limited, Err(SimError::StepLimitExceeded { .. })));
+
+        ident_buf.clear();
+        let normal: Result<String, SimError> = sim.run(async |recorder| {
+            let identification = recorder.identify(address, &mut ident_buf).await?;
+            Ok::<_, SimError>(identification.vendor.to_owned())
+        });
+        assert_eq!(normal.unwrap(), "SDI12SIM");
     }
 
     #[test]
