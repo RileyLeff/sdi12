@@ -343,6 +343,18 @@ pub enum ServiceRequestRuntimeOutcome {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct PendingTransferInfo {
+    pub kind: MeasurementKind,
+    pub crc: bool,
+    pub count: u16,
+    pub aborted: bool,
+    pub processing_time: Duration,
+    pub started_at: Option<Duration>,
+    pub service_request_required: bool,
+    pub service_request_closed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct PendingTransfer {
     kind: MeasurementKind,
     crc: bool,
@@ -352,6 +364,21 @@ struct PendingTransfer {
     started_at: Option<Duration>,
     service_request_required: bool,
     service_request_closed: bool,
+}
+
+impl From<PendingTransfer> for PendingTransferInfo {
+    fn from(value: PendingTransfer) -> Self {
+        Self {
+            kind: value.kind,
+            crc: value.crc,
+            count: value.count,
+            aborted: value.aborted,
+            processing_time: value.processing_time,
+            started_at: value.started_at,
+            service_request_required: value.service_request_required,
+            service_request_closed: value.service_request_closed,
+        }
+    }
 }
 
 fn pending_allows_ascii_data(kind: MeasurementKind, index: u16) -> bool {
@@ -461,6 +488,10 @@ impl<H> Responder<H> {
 
     pub fn address_change_quiet_until(&self) -> Option<Duration> {
         self.address_change_quiet_until
+    }
+
+    pub fn pending_transfer(&self) -> Option<PendingTransferInfo> {
+        self.pending.map(PendingTransferInfo::from)
     }
 }
 
@@ -1433,6 +1464,10 @@ impl<H> AsyncResponder<H> {
 
     pub fn address_change_quiet_until(&self) -> Option<Duration> {
         self.inner.address_change_quiet_until()
+    }
+
+    pub fn pending_transfer(&self) -> Option<PendingTransferInfo> {
+        self.inner.pending_transfer()
     }
 }
 
@@ -3284,6 +3319,33 @@ mod tests {
             }
         );
         assert!(concurrent.service_request::<8>().unwrap().is_none());
+    }
+
+    #[test]
+    fn pending_transfer_accessor_reports_service_request_timing_inputs() {
+        let mut responder = Responder::new(MockSensor::delayed());
+        let (action, _) = responder.handle_command::<64, 64>(b"0M!").unwrap();
+        assert_eq!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: true
+            }
+        );
+
+        let pending = responder.pending_transfer().unwrap();
+        assert_eq!(
+            pending.kind,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false
+            }
+        );
+        assert_eq!(pending.count, 1);
+        assert_eq!(pending.processing_time, Duration::from_millis(1_000));
+        assert_eq!(pending.started_at, None);
+        assert!(pending.service_request_required);
+        assert!(!pending.service_request_closed);
+        assert!(!pending.aborted);
     }
 
     #[test]

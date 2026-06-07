@@ -36,12 +36,14 @@ use core::task::{Context, Poll, Waker};
 use sdi12_bus::{
     AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncFlush, AsyncMonotonicClock,
     AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent, AsyncWriteByte,
-    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, LineState, SENSOR_WAKE_MAX,
+    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, LineState, MARK_BEFORE_RESPONSE,
+    SENSOR_WAKE_MAX,
 };
 use sdi12_core::Address;
 use sdi12_recorder::AsyncRecorder;
 use sdi12_sensor::{
-    AsyncResponder, AsyncSensorHandler, ResponseAction, RuntimeError, ServeOutcome,
+    AsyncResponder, AsyncSensorHandler, PendingTransferInfo, ResponseAction, RuntimeError,
+    ServeOutcome, ServiceRequestRuntimeOutcome,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -598,6 +600,7 @@ pub enum SelfEchoMode {
 enum ResponderInput {
     Break,
     NoBreakCommand,
+    ServiceRequest,
     IdleTimeout,
 }
 
@@ -796,6 +799,7 @@ impl SimEndpoint {
         &mut self,
         allow_no_break: bool,
         timeout: Duration,
+        service_request_at: Option<Duration>,
     ) -> Result<ResponderInput, SimError> {
         let endpoint = self.endpoint;
         let shared = Rc::clone(&self.shared);
@@ -803,6 +807,9 @@ impl SimEndpoint {
         std::future::poll_fn(move |_context| {
             let mut inner = shared.borrow_mut();
             let now = inner.now;
+            if service_request_at.is_some_and(|at| now >= at) {
+                return Poll::Ready(Ok(ResponderInput::ServiceRequest));
+            }
             if inner.endpoints[endpoint]
                 .line_events
                 .iter()
@@ -818,7 +825,17 @@ impl SimEndpoint {
             {
                 return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
             }
-            let deadline_value = *deadline.get_or_insert_with(|| now.saturating_add(timeout));
+            let deadline_value = *deadline.get_or_insert_with(|| {
+                let input_deadline = now.saturating_add(timeout);
+                service_request_at
+                    .filter(|at| *at < input_deadline)
+                    .unwrap_or(input_deadline)
+            });
+            if service_request_at.is_some_and(|at| now >= at || deadline_value == at)
+                && now >= deadline_value
+            {
+                return Poll::Ready(Ok(ResponderInput::ServiceRequest));
+            }
             if now >= deadline_value {
                 return Poll::Ready(Ok(ResponderInput::IdleTimeout));
             }
@@ -1299,8 +1316,11 @@ where
 {
     let mut allow_no_break = false;
     loop {
+        let service_request_at = responder
+            .pending_transfer()
+            .and_then(latest_service_request_start);
         match endpoint
-            .wait_for_responder_input(allow_no_break, SENSOR_WAKE_MAX)
+            .wait_for_responder_input(allow_no_break, SENSOR_WAKE_MAX, service_request_at)
             .await?
         {
             ResponderInput::Break => {
@@ -1317,11 +1337,35 @@ where
                     .map_err(runtime_error_into_sim)?;
                 allow_no_break = outcome_allows_no_break(outcome);
             }
+            ResponderInput::ServiceRequest => {
+                let Some(started_at) = responder
+                    .pending_transfer()
+                    .and_then(|pending| pending.started_at)
+                else {
+                    allow_no_break = false;
+                    continue;
+                };
+                let outcome = responder
+                    .serve_service_request_since::<_, 128>(&mut endpoint, started_at)
+                    .await
+                    .map_err(runtime_error_into_sim)?;
+                allow_no_break = matches!(outcome, ServiceRequestRuntimeOutcome::Sent);
+            }
             ResponderInput::IdleTimeout => {
                 allow_no_break = false;
             }
         }
     }
+}
+
+fn latest_service_request_start(pending: PendingTransferInfo) -> Option<Duration> {
+    if !pending.service_request_required || pending.service_request_closed || pending.aborted {
+        return None;
+    }
+    let started_at = pending.started_at?;
+    let response_wire_time = Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(3));
+    let required_lead = MARK_BEFORE_RESPONSE.saturating_add(response_wire_time);
+    Some(started_at.saturating_add(pending.processing_time.saturating_sub(required_lead)))
 }
 
 fn outcome_allows_no_break(outcome: ServeOutcome) -> bool {
@@ -1361,6 +1405,7 @@ pub mod scaffold {
         sensor_version: &'static str,
         extra: &'static str,
         ascii_values: std::vec::Vec<AsciiValue>,
+        measurement_seconds: u16,
     }
 
     impl StaticSensor {
@@ -1373,6 +1418,7 @@ pub mod scaffold {
                 sensor_version: "001",
                 extra: "",
                 ascii_values: std::vec::Vec::new(),
+                measurement_seconds: 0,
             }
         }
 
@@ -1390,6 +1436,11 @@ pub mod scaffold {
                 self.ascii_values.push(AsciiValue::new(value)?);
             }
             Ok(self)
+        }
+
+        pub fn with_measurement_delay(mut self, seconds: u16) -> Self {
+            self.measurement_seconds = seconds;
+            self
         }
     }
 
@@ -1427,7 +1478,10 @@ pub mod scaffold {
                     MeasurementPlan::unavailable()
                 }
                 _ if self.ascii_values.is_empty() => MeasurementPlan::unavailable(),
-                _ => MeasurementPlan::immediate(self.ascii_values.len() as u16),
+                _ => MeasurementPlan {
+                    seconds: self.measurement_seconds,
+                    count: self.ascii_values.len() as u16,
+                },
             })
         }
 
