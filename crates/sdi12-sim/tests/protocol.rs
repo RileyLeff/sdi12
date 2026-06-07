@@ -13,8 +13,8 @@ use sdi12_sim::scaffold::{
     WeatherStation,
 };
 use sdi12_sim::{
-    Fault, FaultPlan, SelfEchoMode, SemanticBusEvent, SemanticFault, SemanticTraceEvent, SimError,
-    Simulation, Trace, TraceEvent,
+    Fault, FaultPlan, SelfEchoMode, SemanticBusEvent, SemanticFault, SemanticTraceEvent,
+    ServiceRequestReadiness, SimError, Simulation, Trace, TraceEvent,
 };
 
 struct OtherSensor {
@@ -469,7 +469,11 @@ impl SensorHandler for BlockingFailingSensor {
     }
 }
 
-fn late_service_request_lf_index(trace: &Trace) -> usize {
+fn service_request_lf_index_where(
+    trace: &Trace,
+    accepts_time: impl Fn(sdi12_bus::Duration) -> bool,
+    message: &str,
+) -> usize {
     let events = trace.events();
     events
         .iter()
@@ -497,14 +501,17 @@ fn late_service_request_lf_index(trace: &Trace) -> usize {
                     });
             let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
             let previous_address = previous_sensor_bytes.next() == Some(b'0');
-            (previous_address && previous_cr && at.as_micros() > 500_000).then_some(index)
+            (previous_address && previous_cr && accepts_time(*at)).then_some(index)
         })
-        .unwrap_or_else(|| {
-            panic!(
-                "delayed measurement should emit a late service request frame\n{}",
-                trace.pretty()
-            )
-        })
+        .unwrap_or_else(|| panic!("{message}\n{}", trace.pretty()))
+}
+
+fn late_service_request_lf_index(trace: &Trace) -> usize {
+    service_request_lf_index_where(
+        trace,
+        |at| at.as_micros() > 500_000,
+        "delayed measurement should emit a late service request frame",
+    )
 }
 
 #[test]
@@ -850,6 +857,56 @@ fn public_api_collects_delayed_measurement_after_service_request() {
 }
 
 #[test]
+fn public_api_service_request_readiness_can_emit_before_latest_safe_deadline() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+9.99"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor_with_service_request_readiness(
+            sensor,
+            ServiceRequestReadiness::ReadyAfter(sdi12_bus::Duration::from_millis(250)),
+        )
+        .trace(Trace::in_memory())
+        .build();
+
+    let collected: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(collected.unwrap(), vec!["+9.99".to_owned()]);
+
+    let trace = sim.trace();
+    let events = trace.events();
+    let service_request_lf = service_request_lf_index_where(
+        &trace,
+        |at| at.as_micros() < 500_000,
+        "explicit readiness should emit a service request before the latest-safe fallback",
+    );
+    let TraceEvent::ByteCompleted { at, .. } = events[service_request_lf] else {
+        unreachable!("helper returns a completed service-request LF");
+    };
+    assert!(at.as_micros() >= 250_000);
+}
+
+#[test]
 fn public_api_preserves_service_request_no_break_window_across_runs() {
     let address = Address::zero();
     let sensor = StaticSensor::minimal(address)
@@ -919,7 +976,8 @@ fn public_api_preserves_service_request_no_break_window_across_runs() {
         !events[service_request_lf + 1..data_response_start]
             .iter()
             .any(|event| matches!(event, TraceEvent::BreakDelivered { from: 0, .. })),
-        "split-run service-request D0 should preserve the no-break window"
+        "split-run service-request D0 should preserve the no-break window\n{}",
+        trace.pretty()
     );
 }
 

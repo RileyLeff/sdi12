@@ -104,7 +104,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Wake;
 
-type ResponderFuture<'a> = Pin<Box<dyn Future<Output = Result<Infallible, SimError>> + 'a>>;
+type ResponderFuture = Pin<Box<dyn Future<Output = Result<Infallible, SimError>>>>;
 
 const SIM_COMMAND_BYTES: usize = 256;
 const SIM_ASCII_RESPONSE_BYTES: usize = 16 * (sdi12_core::MAX_EXTENDED_TEXT_LINE_CHARS + 2) + 3;
@@ -887,6 +887,31 @@ pub enum SelfEchoMode {
     Echo,
 }
 
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum ServiceRequestReadiness {
+    #[default]
+    LatestSafe,
+    ReadyAfter(Duration),
+}
+
+impl ServiceRequestReadiness {
+    fn next_service_request_start(self, pending: PendingTransferInfo) -> Option<Duration> {
+        let latest_safe = latest_service_request_start(pending)?;
+        match self {
+            Self::LatestSafe => Some(latest_safe),
+            Self::ReadyAfter(delay) => {
+                let started_at = pending.started_at?;
+                let ready_at = started_at.saturating_add(delay);
+                Some(if ready_at <= latest_safe {
+                    ready_at
+                } else {
+                    latest_safe
+                })
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum ResponderInput {
     Break,
@@ -915,7 +940,6 @@ struct EndpointState {
     drive: Option<LineDrive>,
     transmitting_until: Option<Duration>,
     inbox: VecDeque<InboxEvent>,
-    line_events: VecDeque<BusEvent>,
 }
 
 impl EndpointState {
@@ -926,7 +950,6 @@ impl EndpointState {
             drive: None,
             transmitting_until: None,
             inbox: VecDeque::new(),
-            line_events: VecDeque::new(),
         }
     }
 }
@@ -1085,9 +1108,12 @@ impl Inner {
             }
             if matches!(event, BusEvent::Break(_)) {
                 state.inbox.clear();
-                state.line_events.clear();
             }
-            state.line_events.push_back(event);
+            state.inbox.push_back(InboxEvent {
+                event,
+                started_at: self.now,
+                completed_at: self.now,
+            });
         }
     }
 
@@ -1140,19 +1166,27 @@ impl SimEndpoint {
             let mut inner = shared.borrow_mut();
             let now = inner.now;
             let deadline_value = *deadline.get_or_insert_with(|| now.saturating_add(timeout));
-            let queue = &mut inner.endpoints[endpoint].line_events;
-            if let Some(index) = queue.iter().position(|event| {
-                matches!(
-                    (want_break, event),
-                    (true, BusEvent::Break(_)) | (false, BusEvent::Idle(_))
-                )
-            }) {
-                let event = queue.remove(index).expect("line event index is valid");
-                let duration = match event {
-                    BusEvent::Break(duration) | BusEvent::Idle(duration) => duration,
-                    _ => Duration::zero(),
-                };
-                return Poll::Ready(Ok(Some(duration)));
+            if let Some(event) = inner.endpoints[endpoint].inbox.front().copied() {
+                if event.completed_at <= now {
+                    let wanted = matches!(
+                        (want_break, event.event),
+                        (true, BusEvent::Break(_)) | (false, BusEvent::Idle(_))
+                    );
+                    if wanted {
+                        let event = inner.endpoints[endpoint]
+                            .inbox
+                            .pop_front()
+                            .expect("front event exists");
+                        let duration = match event.event {
+                            BusEvent::Break(duration) | BusEvent::Idle(duration) => duration,
+                            _ => Duration::zero(),
+                        };
+                        return Poll::Ready(Ok(Some(duration)));
+                    }
+                } else if event.started_at <= deadline_value {
+                    inner.register_deadline(event.completed_at);
+                    return Poll::Pending;
+                }
             }
             if now >= deadline_value {
                 return Poll::Ready(Ok(None));
@@ -1173,23 +1207,27 @@ impl SimEndpoint {
         std::future::poll_fn(move |_context| {
             let mut inner = shared.borrow_mut();
             let now = inner.now;
+            while let Some(event) = inner.endpoints[endpoint].inbox.front().copied() {
+                if event.completed_at <= now {
+                    if matches!(event.event, BusEvent::Idle(_)) {
+                        inner.endpoints[endpoint].inbox.pop_front();
+                        continue;
+                    }
+                    if matches!(event.event, BusEvent::Break(_)) {
+                        return Poll::Ready(Ok(ResponderInput::Break));
+                    }
+                    if no_break_until.is_some_and(|until| now < until)
+                        && command_event_can_start_without_break(event.event)
+                    {
+                        return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
+                    }
+                } else {
+                    inner.register_deadline(event.completed_at);
+                }
+                break;
+            }
             if service_request_at.is_some_and(|at| now >= at) {
                 return Poll::Ready(Ok(ResponderInput::ServiceRequest));
-            }
-            if inner.endpoints[endpoint]
-                .line_events
-                .iter()
-                .any(|event| matches!(event, BusEvent::Break(_)))
-            {
-                return Poll::Ready(Ok(ResponderInput::Break));
-            }
-            if no_break_until.is_some_and(|until| now < until)
-                && inner.endpoints[endpoint]
-                    .inbox
-                    .front()
-                    .is_some_and(|event| command_event_can_start_without_break(event.event))
-            {
-                return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
             }
             if no_break_until.is_some_and(|until| now >= until) {
                 return Poll::Ready(Ok(ResponderInput::IdleTimeout));
@@ -1415,12 +1453,15 @@ impl AsyncReadByte for SimEndpoint {
             let mut inner = shared.borrow_mut();
             let now = inner.now;
             let deadline_value = *deadline.get_or_insert_with(|| now.saturating_add(timeout));
-            if let Some(event) = inner.endpoints[endpoint].inbox.front().copied() {
+            while let Some(event) = inner.endpoints[endpoint].inbox.front().copied() {
                 if event.completed_at <= now {
                     let event = inner.endpoints[endpoint]
                         .inbox
                         .pop_front()
                         .expect("front event exists");
+                    if matches!(event.event, BusEvent::Idle(_)) {
+                        continue;
+                    }
                     let result = inner.push_trace(TraceEvent::ReadCompleted {
                         at: now,
                         endpoint,
@@ -1432,6 +1473,7 @@ impl AsyncReadByte for SimEndpoint {
                     inner.register_deadline(event.completed_at);
                     return Poll::Pending;
                 }
+                break;
             }
             if now >= deadline_value {
                 let result = inner.push_trace(TraceEvent::ReadCompleted {
@@ -1498,10 +1540,12 @@ trait PendingSensor {
 
 struct PendingAsyncSensor<H> {
     sensor: H,
+    readiness: ServiceRequestReadiness,
 }
 
 struct PendingBlockingSensor<H> {
     sensor: H,
+    readiness: ServiceRequestReadiness,
 }
 
 impl<H> PendingSensor for PendingAsyncSensor<H>
@@ -1516,9 +1560,11 @@ where
     ) -> Result<Box<dyn SensorTask>, SimError> {
         let endpoint_id = inner.attach_endpoint(Some(self.sensor.address()))?;
         Ok(Box::new(AsyncSensorSlot {
-            responder: AsyncResponder::new(self.sensor),
-            endpoint: SimEndpoint::new(endpoint_id, shared),
-            no_break_until: None,
+            future: Box::pin(drive_responder(
+                AsyncResponder::new(self.sensor),
+                SimEndpoint::new(endpoint_id, shared),
+                self.readiness,
+            )),
         }))
     }
 }
@@ -1535,54 +1581,36 @@ where
     ) -> Result<Box<dyn SensorTask>, SimError> {
         let endpoint_id = inner.attach_endpoint(Some(self.sensor.address()))?;
         Ok(Box::new(BlockingSensorSlot {
-            responder: Responder::new(self.sensor),
-            endpoint: SimEndpoint::new(endpoint_id, shared),
-            no_break_until: None,
+            future: Box::pin(drive_blocking_responder(
+                Responder::new(self.sensor),
+                SimEndpoint::new(endpoint_id, shared),
+                self.readiness,
+            )),
         }))
     }
 }
 
 trait SensorTask {
-    fn drive(&mut self) -> ResponderFuture<'_>;
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<Result<Infallible, SimError>>;
 }
 
-struct AsyncSensorSlot<H> {
-    responder: AsyncResponder<H>,
-    endpoint: SimEndpoint,
-    no_break_until: Option<Duration>,
+struct AsyncSensorSlot {
+    future: ResponderFuture,
 }
 
-struct BlockingSensorSlot<H> {
-    responder: Responder<H>,
-    endpoint: SimEndpoint,
-    no_break_until: Option<Duration>,
+struct BlockingSensorSlot {
+    future: ResponderFuture,
 }
 
-impl<H> SensorTask for AsyncSensorSlot<H>
-where
-    H: AsyncSensorHandler + 'static,
-    H::Error: Into<SimError> + 'static,
-{
-    fn drive(&mut self) -> ResponderFuture<'_> {
-        Box::pin(drive_responder(
-            &mut self.responder,
-            self.endpoint.clone(),
-            &mut self.no_break_until,
-        ))
+impl SensorTask for AsyncSensorSlot {
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<Result<Infallible, SimError>> {
+        self.future.as_mut().poll(context)
     }
 }
 
-impl<H> SensorTask for BlockingSensorSlot<H>
-where
-    H: SensorHandler + 'static,
-    H::Error: Into<SimError> + 'static,
-{
-    fn drive(&mut self) -> ResponderFuture<'_> {
-        Box::pin(drive_blocking_responder(
-            &mut self.responder,
-            self.endpoint.clone(),
-            &mut self.no_break_until,
-        ))
+impl SensorTask for BlockingSensorSlot {
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<Result<Infallible, SimError>> {
+        self.future.as_mut().poll(context)
     }
 }
 
@@ -1850,7 +1878,24 @@ impl SimulationBuilder {
         H: AsyncSensorHandler + 'static,
         H::Error: Into<SimError> + 'static,
     {
-        self.sensors.push(Box::new(PendingAsyncSensor { sensor }));
+        self.sensors.push(Box::new(PendingAsyncSensor {
+            sensor,
+            readiness: ServiceRequestReadiness::default(),
+        }));
+        self
+    }
+
+    pub fn sensor_with_service_request_readiness<H>(
+        mut self,
+        sensor: H,
+        readiness: ServiceRequestReadiness,
+    ) -> Self
+    where
+        H: AsyncSensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
+        self.sensors
+            .push(Box::new(PendingAsyncSensor { sensor, readiness }));
         self
     }
 
@@ -1862,6 +1907,7 @@ impl SimulationBuilder {
     {
         self.sensors.push(Box::new(PendingAsyncSensor {
             sensor: ErrorMappedAsyncSensor { inner: sensor, map },
+            readiness: ServiceRequestReadiness::default(),
         }));
         self
     }
@@ -1871,8 +1917,24 @@ impl SimulationBuilder {
         H: SensorHandler + 'static,
         H::Error: Into<SimError> + 'static,
     {
+        self.sensors.push(Box::new(PendingBlockingSensor {
+            sensor,
+            readiness: ServiceRequestReadiness::default(),
+        }));
+        self
+    }
+
+    pub fn blocking_sensor_with_service_request_readiness<H>(
+        mut self,
+        sensor: H,
+        readiness: ServiceRequestReadiness,
+    ) -> Self
+    where
+        H: SensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
         self.sensors
-            .push(Box::new(PendingBlockingSensor { sensor }));
+            .push(Box::new(PendingBlockingSensor { sensor, readiness }));
         self
     }
 
@@ -1884,6 +1946,7 @@ impl SimulationBuilder {
     {
         self.sensors.push(Box::new(PendingBlockingSensor {
             sensor: ErrorMappedSensor { inner: sensor, map },
+            readiness: ServiceRequestReadiness::default(),
         }));
         self
     }
@@ -1991,11 +2054,6 @@ impl Simulation {
         let mut recorder = AsyncRecorder::new(recorder_endpoint);
         let recorder_future = operation(&mut recorder);
         let mut recorder_future = std::pin::pin!(recorder_future);
-        let mut responder_futures: std::vec::Vec<ResponderFuture<'_>> = self
-            .sensors
-            .iter_mut()
-            .map(|sensor| sensor.drive())
-            .collect();
         let waker = noop_waker();
         let mut context = Context::from_waker(&waker);
         let mut recorder_result = None;
@@ -2008,8 +2066,8 @@ impl Simulation {
                     Poll::Pending => {}
                 }
             }
-            for responder_future in &mut responder_futures {
-                match responder_future.as_mut().poll(&mut context) {
+            for sensor in &mut self.sensors {
+                match sensor.poll(&mut context) {
                     Poll::Ready(Ok(done)) => match done {},
                     Poll::Ready(Err(error)) => return Err(E::from(error)),
                     Poll::Pending => {}
@@ -2030,7 +2088,6 @@ impl Simulation {
                 if let Err(error) = check_trace_limit(&shared_for_limits, trace_limit) {
                     return Err(E::from(error));
                 }
-                drop(responder_futures);
                 return result;
             }
             let Some(next_deadline) = self.shared.borrow().next_deadline() else {
@@ -2069,20 +2126,21 @@ impl Simulation {
 }
 
 async fn drive_responder<H>(
-    responder: &mut AsyncResponder<H>,
+    mut responder: AsyncResponder<H>,
     mut endpoint: SimEndpoint,
-    no_break_until: &mut Option<Duration>,
+    readiness: ServiceRequestReadiness,
 ) -> Result<Infallible, SimError>
 where
     H: AsyncSensorHandler,
     H::Error: Into<SimError>,
 {
+    let mut no_break_until = None;
     loop {
         let service_request_at = responder
             .pending_transfer()
-            .and_then(latest_service_request_start);
+            .and_then(|pending| readiness.next_service_request_start(pending));
         match endpoint
-            .wait_for_responder_input(*no_break_until, service_request_at)
+            .wait_for_responder_input(no_break_until, service_request_at)
             .await?
         {
             ResponderInput::Break => {
@@ -2095,7 +2153,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                *no_break_until = no_break_window_after_outcome(
+                no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2111,7 +2169,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                *no_break_until = no_break_window_after_outcome(
+                no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2122,7 +2180,7 @@ where
                     .pending_transfer()
                     .and_then(|pending| pending.started_at)
                 else {
-                    *no_break_until = None;
+                    no_break_until = None;
                     continue;
                 };
                 let outcome = responder
@@ -2132,34 +2190,35 @@ where
                     )
                     .await
                     .map_err(runtime_error_into_sim)?;
-                *no_break_until = no_break_window_after_service_request(
+                no_break_until = no_break_window_after_service_request(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
                 )?;
             }
             ResponderInput::IdleTimeout => {
-                *no_break_until = None;
+                no_break_until = None;
             }
         }
     }
 }
 
 async fn drive_blocking_responder<H>(
-    responder: &mut Responder<H>,
+    mut responder: Responder<H>,
     mut endpoint: SimEndpoint,
-    no_break_until: &mut Option<Duration>,
+    readiness: ServiceRequestReadiness,
 ) -> Result<Infallible, SimError>
 where
     H: SensorHandler,
     H::Error: Into<SimError>,
 {
+    let mut no_break_until = None;
     loop {
         let service_request_at = responder
             .pending_transfer()
-            .and_then(latest_service_request_start);
+            .and_then(|pending| readiness.next_service_request_start(pending));
         match endpoint
-            .wait_for_responder_input(*no_break_until, service_request_at)
+            .wait_for_responder_input(no_break_until, service_request_at)
             .await?
         {
             ResponderInput::Break => {
@@ -2172,7 +2231,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                *no_break_until = no_break_window_after_outcome(
+                no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2188,7 +2247,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                *no_break_until = no_break_window_after_outcome(
+                no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2199,7 +2258,7 @@ where
                     .pending_transfer()
                     .and_then(|pending| pending.started_at)
                 else {
-                    *no_break_until = None;
+                    no_break_until = None;
                     continue;
                 };
                 let outcome = responder
@@ -2209,14 +2268,14 @@ where
                     )
                     .await
                     .map_err(runtime_error_into_sim)?;
-                *no_break_until = no_break_window_after_service_request(
+                no_break_until = no_break_window_after_service_request(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
                 )?;
             }
             ResponderInput::IdleTimeout => {
-                *no_break_until = None;
+                no_break_until = None;
             }
         }
     }
