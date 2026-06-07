@@ -10,6 +10,7 @@ members = [
     "crates/sdi12-core",
     "crates/sdi12-bus",
     "crates/sdi12-recorder",
+    "crates/sdi12-sim",
     "crates/sdi12-sensor",
 ]
 resolver = "2"

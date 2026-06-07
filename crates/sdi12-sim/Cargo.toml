@@ -1,0 +1,20 @@
+[package]
+name = "sdi12-sim"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic host-side SDI-12 simulation"
+
+[features]
+default = ["scaffold"]
+scaffold = []
+serde = ["dep:serde", "sdi12-core/serde"]
+
+[dependencies]
+heapless.workspace = true
+sdi12-bus = { workspace = true, features = ["async"] }
+sdi12-core.workspace = true
+sdi12-recorder = { workspace = true, features = ["async"] }
+sdi12-sensor = { workspace = true, features = ["async"] }
+serde = { version = "1", features = ["derive"], optional = true }

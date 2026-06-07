@@ -656,6 +656,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdi12-sim"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "sdi12-bus",
+ "sdi12-core",
+ "sdi12-recorder",
+ "sdi12-sensor",
+ "serde",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
