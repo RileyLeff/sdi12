@@ -19,3 +19,6 @@ sdi12-core.workspace = true
 sdi12-recorder = { workspace = true, features = ["async"] }
 sdi12-sensor = { workspace = true, features = ["async"] }
 serde = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"

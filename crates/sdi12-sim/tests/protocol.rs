@@ -688,6 +688,39 @@ fn public_fault_plan_matches_frame_modes() {
     )));
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn serde_trace_projection_is_byte_stable_across_runs() {
+    fn projection() -> sdi12_sim::TraceProjection {
+        let address = Address::zero();
+        let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(StaticSensor::minimal(address))
+            .trace(Trace::in_memory())
+            .build();
+
+        let _: Result<String, SimError> = sim.run(async |recorder| {
+            let identification = recorder.identify(address, &mut ident_buf).await?;
+            Ok::<_, SimError>(identification.vendor.to_owned())
+        });
+
+        sim.trace().semantic()
+    }
+
+    let first_projection = projection();
+    let first_json = serde_json::to_string(&first_projection).unwrap();
+    let second_json = serde_json::to_string(&projection()).unwrap();
+    assert_eq!(first_json, second_json);
+
+    let decoded: sdi12_sim::TraceProjection = serde_json::from_str(&first_json).unwrap();
+    assert_eq!(decoded, first_projection);
+
+    let plan = FaultPlan::new().on_byte_from(1, 24, Fault::DelayByte { micros: 42 });
+    let encoded = serde_json::to_string(&plan).unwrap();
+    let decoded: FaultPlan = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, plan);
+}
+
 #[cfg(feature = "conformance")]
 #[test]
 fn conformance_report_passes_supported_static_sensor() {

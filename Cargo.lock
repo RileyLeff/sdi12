@@ -665,6 +665,7 @@ dependencies = [
  "sdi12-recorder",
  "sdi12-sensor",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
