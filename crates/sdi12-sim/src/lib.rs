@@ -544,6 +544,7 @@ pub enum SemanticBusEvent {
 pub enum SemanticFault {
     DropByte,
     DelayByte(u64),
+    ReplaceByte(u8),
     ParityError,
     FramingError,
     BusContention,
@@ -625,6 +626,7 @@ impl From<Fault> for SemanticFault {
         match value {
             Fault::DropByte => Self::DropByte,
             Fault::DelayByte { micros } => Self::DelayByte(micros),
+            Fault::ReplaceByte { byte } => Self::ReplaceByte(byte),
             Fault::ParityError => Self::ParityError,
             Fault::FramingError => Self::FramingError,
             Fault::BusContention => Self::BusContention,
@@ -639,6 +641,7 @@ impl From<Fault> for SemanticFault {
 pub enum Fault {
     DropByte,
     DelayByte { micros: u64 },
+    ReplaceByte { byte: u8 },
     ParityError,
     FramingError,
     BusContention,
@@ -909,10 +912,12 @@ impl ServiceRequestReadiness {
                 Some(if ready_at <= latest_safe {
                     ServiceRequestWake::Emit(ready_at)
                 } else {
-                    ServiceRequestWake::Close(latest_safe)
+                    ServiceRequestWake::Close(service_request_processing_deadline(pending)?)
                 })
             }
-            Self::Disabled => latest_service_request_start(pending).map(ServiceRequestWake::Close),
+            Self::Disabled => {
+                service_request_processing_deadline(pending).map(ServiceRequestWake::Close)
+            }
         }
     }
 }
@@ -1384,13 +1389,22 @@ impl AsyncWriteByte for SimEndpoint {
                     return Poll::Ready(Err(error));
                 }
                 mode = inner.endpoints[endpoint].frame_mode;
-                let completed_at = now.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
                 let contention = inner.byte_contention_active(endpoint);
+                let (ordinal, fault) = inner.next_byte_fault(endpoint, mode, byte);
+                let suppress_transmission =
+                    !contention && matches!(fault, Some(Fault::ForceTimeout));
+                let byte_time = if suppress_transmission {
+                    Duration::zero()
+                } else {
+                    Duration::from_micros(BYTE_TIME_7E1_US)
+                };
+                let completed_at = now.saturating_add(byte_time);
                 match inner.endpoint_mut(endpoint) {
-                    Ok(state) => state.transmitting_until = Some(completed_at),
+                    Ok(state) => {
+                        state.transmitting_until = (!suppress_transmission).then_some(completed_at);
+                    }
                     Err(error) => return Poll::Ready(Err(error)),
                 }
-                let (ordinal, fault) = inner.next_byte_fault(endpoint, mode, byte);
                 let delivered = if contention {
                     inner.mark_inflight_contention();
                     if let Err(error) =
@@ -1403,6 +1417,7 @@ impl AsyncWriteByte for SimEndpoint {
                     match fault {
                         Some(Fault::DropByte | Fault::ForceTimeout) => None,
                         Some(Fault::DelayByte { .. }) => Some(BusEvent::Byte(byte)),
+                        Some(Fault::ReplaceByte { byte }) => Some(BusEvent::Byte(byte)),
                         Some(Fault::ParityError) => Some(BusEvent::ParityError),
                         Some(Fault::FramingError) => Some(BusEvent::FramingError),
                         Some(Fault::BusContention) => Some(BusEvent::BusContention),
@@ -2332,6 +2347,15 @@ fn latest_service_request_start(pending: PendingTransferInfo) -> Option<Duration
         .saturating_add(first_byte_completion_lead)
         .saturating_add(SERVICE_REQUEST_SCHEDULE_MARGIN);
     Some(started_at.saturating_add(pending.processing_time.saturating_sub(required_lead)))
+}
+
+fn service_request_processing_deadline(pending: PendingTransferInfo) -> Option<Duration> {
+    if !pending.service_request_required || pending.service_request_closed || pending.aborted {
+        return None;
+    }
+    pending
+        .started_at
+        .map(|started_at| started_at.saturating_add(pending.processing_time))
 }
 
 fn command_event_can_start_without_break(event: BusEvent) -> bool {

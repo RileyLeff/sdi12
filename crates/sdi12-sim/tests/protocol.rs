@@ -1,6 +1,6 @@
 use core::convert::Infallible;
 use heapless::Vec as HVec;
-use sdi12_bus::FrameMode;
+use sdi12_bus::{AsyncBus, AsyncDelay, FrameMode};
 use sdi12_core::{Address, AsciiValue, BinaryDataType, BinaryValue, MeasurementKind, Version};
 use sdi12_sensor::{
     AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
@@ -518,6 +518,12 @@ fn late_service_request_lf_index(trace: &Trace) -> usize {
     )
 }
 
+fn force_first_sensor_response_timeout_faults() -> FaultPlan {
+    (3..=24).fold(FaultPlan::new(), |faults, ordinal| {
+        faults.on_byte_from(1, ordinal, Fault::ForceTimeout)
+    })
+}
+
 #[test]
 fn public_api_identifies_multiple_sensors() {
     let zero = Address::zero();
@@ -965,6 +971,49 @@ fn public_api_delayed_measurement_can_wait_ttt_without_service_request() {
 }
 
 #[test]
+fn public_api_disabled_service_request_break_before_ttt_aborts_after_latest_safe_deadline() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+9.99"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut status_buf = heapless::Vec::<u8, 96>::new();
+    let mut data_buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor_with_service_request_readiness(sensor, ServiceRequestReadiness::Disabled)
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut status_buf,
+            )
+            .await?;
+        AsyncDelay::delay(recorder.bus_mut(), sdi12_bus::Duration::from_millis(980)).await?;
+        AsyncBus::send_break(recorder.bus_mut()).await?;
+        recorder
+            .wait_for_measurement_ready(&mut session, &mut status_buf)
+            .await?;
+        recorder
+            .collect_ascii_from_session::<4, 4, 96>(&session, &mut data_buf)
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(
+        matches!(result, Err(SimError::RecorderMeasurementAborted)),
+        "pre-ttt break after latest-safe service-request time should abort retained data\n{result:?}\n{}",
+        sim.trace().pretty()
+    );
+}
+
+#[test]
 fn public_api_late_readiness_does_not_emit_service_request_before_ready() {
     let address = Address::zero();
     let sensor = StaticSensor::minimal(address)
@@ -1200,6 +1249,44 @@ fn public_api_queries_other_sensor_during_concurrent_measurement() {
 }
 
 #[test]
+fn public_api_same_sensor_command_aborts_active_concurrent_measurement() {
+    let address = Address::zero();
+    let mut status_buf = heapless::Vec::<u8, 96>::new();
+    let mut data_buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(NeverReadySensor { address })
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut status_buf,
+            )
+            .await?;
+        recorder.acknowledge(address).await?;
+        recorder
+            .wait_for_measurement_ready(&mut session, &mut status_buf)
+            .await?;
+        recorder
+            .collect_ascii_from_session::<4, 4, 96>(&session, &mut data_buf)
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(
+        matches!(result, Err(SimError::RecorderMeasurementAborted)),
+        "same-sensor command should abort active concurrent data\n{result:?}\n{}",
+        sim.trace().pretty()
+    );
+}
+
+#[test]
 fn public_api_break_aborts_pending_non_concurrent_measurement() {
     let address = Address::zero();
     let sensor = StaticSensor::minimal(address)
@@ -1401,6 +1488,39 @@ fn public_scaffold_weather_station_reports_metadata() {
 }
 
 #[test]
+fn public_scaffold_weather_station_reports_invalid_metadata_parameter() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(WeatherStation::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let fields: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let metadata = recorder
+            .metadata_parameter::<4, 128>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                99,
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            metadata
+                .fields
+                .iter()
+                .map(|field| (*field).to_owned())
+                .collect(),
+        )
+    });
+
+    assert!(fields.unwrap().is_empty());
+}
+
+#[test]
 fn public_scaffold_high_volume_sensor_covers_ascii_and_binary() {
     let address = Address::zero();
     let mut ascii_buf = heapless::Vec::<u8, 128>::new();
@@ -1554,6 +1674,75 @@ fn public_api_records_deterministic_faults() {
 }
 
 #[test]
+fn public_api_retries_after_virtual_no_response_fault() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(force_first_sensor_response_timeout_faults())
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(
+        vendor.unwrap_or_else(|error| panic!("{error:?}\n{}", sim.trace().pretty())),
+        "SDI12SIM"
+    );
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ForceTimeout)
+    )));
+}
+
+#[test]
+fn public_api_retries_after_virtual_framing_fault() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'\n', Fault::FramingError))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::FramingError)
+    )));
+}
+
+#[test]
+fn public_api_retries_after_virtual_contention_fault() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'\n', Fault::BusContention))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::BusContention)
+    )));
+}
+
+#[test]
 fn public_fault_plan_matches_byte_predicates() {
     let address = Address::zero();
     let mut ident_buf = heapless::Vec::<u8, 64>::new();
@@ -1594,6 +1783,81 @@ fn public_fault_plan_delays_byte_delivery() {
     assert!(sim.trace().semantic().events.iter().any(|event| matches!(
         event,
         SemanticTraceEvent::Fault(1, _, SemanticFault::DelayByte(100))
+    )));
+}
+
+#[test]
+fn public_api_retries_after_virtual_crc_corruption() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+1.23"])
+        .unwrap();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .faults(FaultPlan::new().on_byte_value_from(1, b'+', Fault::ReplaceByte { byte: b'-' }))
+        .trace(Trace::in_memory())
+        .build();
+
+    let collected: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: true,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(collected.unwrap(), vec!["+1.23".to_owned()]);
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ReplaceByte(b'-'))
+    )));
+}
+
+#[test]
+fn public_api_retries_after_virtual_wrong_address_binary_packet() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(HighVolumeSensor::new(address))
+        .faults(FaultPlan::new().on_frame_mode_from(
+            1,
+            FrameMode::Binary8N1,
+            Fault::ReplaceByte { byte: b'1' },
+        ))
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<BinaryValue>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_binary::<8, 8, 128>(address, &mut buf)
+            .await?;
+        Ok::<_, SimError>(data.values.into_iter().collect())
+    });
+
+    assert_eq!(
+        values.unwrap(),
+        vec![
+            BinaryValue::I16(-1),
+            BinaryValue::I16(1),
+            BinaryValue::I16(2),
+            BinaryValue::I16(3)
+        ]
+    );
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ReplaceByte(b'1'))
     )));
 }
 
