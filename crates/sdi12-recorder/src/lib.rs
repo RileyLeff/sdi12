@@ -1243,11 +1243,25 @@ where
         let Some(first_timeout) =
             service_request_byte_start_timeout(start, deadline, SERVICE_REQUEST_RESPONSE_BYTES)
         else {
+            let now = self.bus.now().map_err(Error::Bus)?;
+            if now < deadline {
+                self.bus
+                    .delay(deadline.saturating_sub(now))
+                    .map_err(Error::Bus)?;
+            }
             return Ok(false);
         };
         let first = match self.read_response_byte(first_timeout) {
             Ok(byte) => byte,
-            Err(Error::Timeout) => return Ok(false),
+            Err(Error::Timeout) => {
+                let now = self.bus.now().map_err(Error::Bus)?;
+                if now < deadline {
+                    self.bus
+                        .delay(deadline.saturating_sub(now))
+                        .map_err(Error::Bus)?;
+                }
+                return Ok(false);
+            }
             Err(error) => return Err(error),
         };
         buf.push(first)
@@ -2248,11 +2262,25 @@ where
         let Some(first_timeout) =
             service_request_byte_start_timeout(start, deadline, SERVICE_REQUEST_RESPONSE_BYTES)
         else {
+            let now = self.now().await?;
+            if now < deadline {
+                sdi12_bus::AsyncDelay::delay(&mut self.bus, deadline.saturating_sub(now))
+                    .await
+                    .map_err(Error::Bus)?;
+            }
             return Ok(false);
         };
         let first = match self.read_response_byte(first_timeout).await {
             Ok(byte) => byte,
-            Err(Error::Timeout) => return Ok(false),
+            Err(Error::Timeout) => {
+                let now = self.now().await?;
+                if now < deadline {
+                    sdi12_bus::AsyncDelay::delay(&mut self.bus, deadline.saturating_sub(now))
+                        .await
+                        .map_err(Error::Bus)?;
+                }
+                return Ok(false);
+            }
             Err(error) => return Err(error),
         };
         buf.push(first)
@@ -3361,6 +3389,7 @@ mod tests {
                 &mut buf,
             )
             .unwrap();
+        let processing_started_at = recorder.bus_mut().current_time();
 
         assert_eq!(
             session.readiness(),
@@ -3379,6 +3408,10 @@ mod tests {
         assert!(session.allows_other_sensor_traffic());
 
         let bus = recorder.into_inner();
+        assert!(
+            bus.current_time()
+                >= processing_started_at.saturating_add(Duration::from_millis(1_000))
+        );
         assert_eq!(bus.written_bytes(), b"0M!");
         assert!(
             bus.writes()
@@ -3406,6 +3439,7 @@ mod tests {
                 &mut buf,
             )
             .unwrap();
+        let processing_started_at = recorder.bus_mut().current_time();
 
         let readiness = recorder
             .wait_for_measurement_ready(&mut session, &mut buf)
@@ -3420,6 +3454,10 @@ mod tests {
         assert!(buf.is_empty());
 
         let bus = recorder.into_inner();
+        assert!(
+            bus.current_time()
+                >= processing_started_at.saturating_add(Duration::from_millis(1_000))
+        );
         assert!(
             bus.writes()
                 .contains(&WriteOp::Read(Duration::from_micros(975_000)))
@@ -3446,6 +3484,7 @@ mod tests {
             &mut buf,
         ))
         .unwrap();
+        let processing_started_at = recorder.bus_mut().current_time();
 
         let readiness =
             block_on(recorder.wait_for_measurement_ready(&mut session, &mut buf)).unwrap();
@@ -3459,6 +3498,10 @@ mod tests {
         assert!(buf.is_empty());
 
         let bus = recorder.into_inner();
+        assert!(
+            bus.current_time()
+                >= processing_started_at.saturating_add(Duration::from_millis(1_000))
+        );
         assert!(
             bus.writes()
                 .contains(&WriteOp::Read(Duration::from_micros(975_000)))
