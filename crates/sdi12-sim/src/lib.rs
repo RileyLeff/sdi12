@@ -366,6 +366,10 @@ pub enum TraceEvent {
         ordinal: u64,
         fault: Fault,
     },
+    Contention {
+        at: Duration,
+        endpoint: usize,
+    },
     ReadStarted {
         at: Duration,
         endpoint: usize,
@@ -406,6 +410,7 @@ pub enum SemanticTraceEvent {
     Byte(usize, u8),
     Read(usize, SemanticBusEvent),
     Fault(usize, u64, SemanticFault),
+    Contention(usize),
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -516,6 +521,7 @@ impl From<&TraceEvent> for SemanticTraceEvent {
                 fault,
                 ..
             } => Self::Fault(*endpoint, *ordinal, SemanticFault::from(*fault)),
+            TraceEvent::Contention { endpoint, .. } => Self::Contention(*endpoint),
         }
     }
 }
@@ -757,6 +763,7 @@ struct InboxEvent {
 struct EndpointState {
     frame_mode: FrameMode,
     drive: Option<LineDrive>,
+    transmitting_until: Option<Duration>,
     inbox: VecDeque<InboxEvent>,
     line_events: VecDeque<BusEvent>,
 }
@@ -767,6 +774,7 @@ impl EndpointState {
         Self {
             frame_mode: FrameMode::Ascii7E1,
             drive: None,
+            transmitting_until: None,
             inbox: VecDeque::new(),
             line_events: VecDeque::new(),
         }
@@ -823,6 +831,7 @@ impl Inner {
     fn advance_to(&mut self, to: Duration) -> Result<(), SimError> {
         let from = self.now;
         self.now = to;
+        self.clear_expired_transmissions();
         if from != to {
             self.push_trace(TraceEvent::TimeAdvanced { from, to })?;
         }
@@ -847,6 +856,40 @@ impl Inner {
         }
     }
 
+    fn clear_expired_transmissions(&mut self) {
+        for state in &mut self.endpoints {
+            if state
+                .transmitting_until
+                .is_some_and(|until| until <= self.now)
+            {
+                state.transmitting_until = None;
+            }
+        }
+    }
+
+    fn byte_contention_active(&mut self, endpoint: usize) -> bool {
+        self.clear_expired_transmissions();
+        self.endpoints.iter().enumerate().any(|(other, state)| {
+            other != endpoint
+                && state
+                    .transmitting_until
+                    .is_some_and(|until| until > self.now)
+        })
+    }
+
+    fn mark_existing_byte_contention(&mut self, from: usize) {
+        for (endpoint, state) in self.endpoints.iter_mut().enumerate() {
+            if endpoint == from && self.self_echo == SelfEchoMode::Suppress {
+                continue;
+            }
+            for event in &mut state.inbox {
+                if event.started_at <= self.now && event.completed_at > self.now {
+                    event.event = BusEvent::BusContention;
+                }
+            }
+        }
+    }
+
     fn next_byte_fault(
         &mut self,
         endpoint: usize,
@@ -866,6 +909,10 @@ impl Inner {
         for (endpoint, state) in self.endpoints.iter_mut().enumerate() {
             if endpoint == from && self.self_echo == SelfEchoMode::Suppress {
                 continue;
+            }
+            if matches!(event, BusEvent::Break(_)) {
+                state.inbox.clear();
+                state.line_events.clear();
             }
             state.line_events.push_back(event);
         }
@@ -1094,13 +1141,28 @@ impl AsyncWriteByte for SimEndpoint {
                 }
                 mode = inner.endpoints[endpoint].frame_mode;
                 let completed_at = now.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
+                let contention = inner.byte_contention_active(endpoint);
+                match inner.endpoint_mut(endpoint) {
+                    Ok(state) => state.transmitting_until = Some(completed_at),
+                    Err(error) => return Poll::Ready(Err(error)),
+                }
                 let (ordinal, fault) = inner.next_byte_fault(endpoint, mode, byte);
-                let delivered = match fault {
-                    Some(Fault::DropByte | Fault::ForceTimeout) => None,
-                    Some(Fault::ParityError) => Some(BusEvent::ParityError),
-                    Some(Fault::FramingError) => Some(BusEvent::FramingError),
-                    Some(Fault::BusContention) => Some(BusEvent::BusContention),
-                    None => Some(BusEvent::Byte(byte)),
+                let delivered = if contention {
+                    inner.mark_existing_byte_contention(endpoint);
+                    if let Err(error) =
+                        inner.push_trace(TraceEvent::Contention { at: now, endpoint })
+                    {
+                        return Poll::Ready(Err(error));
+                    }
+                    Some(BusEvent::BusContention)
+                } else {
+                    match fault {
+                        Some(Fault::DropByte | Fault::ForceTimeout) => None,
+                        Some(Fault::ParityError) => Some(BusEvent::ParityError),
+                        Some(Fault::FramingError) => Some(BusEvent::FramingError),
+                        Some(Fault::BusContention) => Some(BusEvent::BusContention),
+                        None => Some(BusEvent::Byte(byte)),
+                    }
                 };
                 if let Some(fault) = fault {
                     if let Err(error) = inner.push_trace(TraceEvent::FaultApplied {
@@ -1128,6 +1190,7 @@ impl AsyncWriteByte for SimEndpoint {
             }
             let deadline_value = deadline.expect("write byte deadline set after start");
             if now >= deadline_value {
+                inner.clear_expired_transmissions();
                 return Poll::Ready(inner.push_trace(TraceEvent::ByteCompleted {
                     at: now,
                     from: endpoint,
@@ -2743,9 +2806,10 @@ mod tests {
     fn recorder_retries_after_wire_level_parity_fault() {
         let address = Address::zero();
         let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        const IDENTIFICATION_LF_ORDINAL: u64 = 24;
         let mut sim = Simulation::builder()
             .sensor(scaffold::StaticSensor::minimal(address))
-            .faults(FaultPlan::new().on_byte_from(1, 3, Fault::ParityError))
+            .faults(FaultPlan::new().on_byte_from(1, IDENTIFICATION_LF_ORDINAL, Fault::ParityError))
             .trace(Trace::in_memory())
             .build();
 
@@ -2757,7 +2821,7 @@ mod tests {
         assert_eq!(vendor.unwrap(), "SDI12SIM");
         assert!(sim.trace().semantic().events.iter().any(|event| matches!(
             event,
-            SemanticTraceEvent::Fault(1, 3, SemanticFault::ParityError)
+            SemanticTraceEvent::Fault(1, IDENTIFICATION_LF_ORDINAL, SemanticFault::ParityError)
         )));
     }
 

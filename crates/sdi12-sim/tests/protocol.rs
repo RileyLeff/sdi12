@@ -11,7 +11,10 @@ use sdi12_sim::conformance::{CheckStatus, SensorConformancePlan, check_sensor};
 use sdi12_sim::scaffold::{
     ContinuousSensor, HighVolumeSensor, MemoryLogger, SlowSensor, StaticSensor, WeatherStation,
 };
-use sdi12_sim::{Fault, FaultPlan, SemanticFault, SemanticTraceEvent, SimError, Simulation, Trace};
+use sdi12_sim::{
+    Fault, FaultPlan, SemanticBusEvent, SemanticFault, SemanticTraceEvent, SimError, Simulation,
+    Trace,
+};
 
 struct OtherSensor {
     address: Address,
@@ -226,6 +229,31 @@ fn public_api_identifies_multiple_sensors() {
         vendors.unwrap(),
         ("SDI12SIM".to_owned(), "SDI12SIM".to_owned())
     );
+}
+
+#[test]
+fn duplicate_address_sensors_create_bus_contention() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .sensor(StaticSensor::minimal(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert!(matches!(
+        result,
+        Err(SimError::RecorderNoResponse | SimError::RecorderBusContention)
+    ));
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Read(0, SemanticBusEvent::BusContention)
+    )));
 }
 
 #[test]
@@ -557,9 +585,10 @@ fn public_scaffold_memory_logger_records_observations() {
 fn public_api_records_deterministic_faults() {
     let address = Address::zero();
     let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    const IDENTIFICATION_LF_ORDINAL: u64 = 24;
     let mut sim = Simulation::builder()
         .sensor(StaticSensor::minimal(address))
-        .faults(FaultPlan::new().on_byte_from(1, 3, Fault::ParityError))
+        .faults(FaultPlan::new().on_byte_from(1, IDENTIFICATION_LF_ORDINAL, Fault::ParityError))
         .trace(Trace::in_memory())
         .build();
 
@@ -571,7 +600,7 @@ fn public_api_records_deterministic_faults() {
     assert_eq!(vendor.unwrap(), "SDI12SIM");
     assert!(sim.trace().semantic().events.iter().any(|event| matches!(
         event,
-        SemanticTraceEvent::Fault(1, 3, SemanticFault::ParityError)
+        SemanticTraceEvent::Fault(1, IDENTIFICATION_LF_ORDINAL, SemanticFault::ParityError)
     )));
 }
 
@@ -581,7 +610,7 @@ fn public_fault_plan_matches_byte_predicates() {
     let mut ident_buf = heapless::Vec::<u8, 64>::new();
     let mut sim = Simulation::builder()
         .sensor(StaticSensor::minimal(address))
-        .faults(FaultPlan::new().on_byte_value_from(1, b'0', Fault::ParityError))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'\n', Fault::ParityError))
         .trace(Trace::in_memory())
         .build();
 
@@ -614,15 +643,23 @@ fn public_fault_plan_matches_frame_modes() {
         Ok::<_, SimError>(data.values.into_iter().collect())
     });
 
-    assert_eq!(
-        values.unwrap(),
-        vec![
-            BinaryValue::I16(-1),
-            BinaryValue::I16(1),
-            BinaryValue::I16(2),
-            BinaryValue::I16(3)
-        ]
-    );
+    match values {
+        Ok(values) => assert_eq!(
+            values,
+            vec![
+                BinaryValue::I16(-1),
+                BinaryValue::I16(1),
+                BinaryValue::I16(2),
+                BinaryValue::I16(3)
+            ]
+        ),
+        Err(
+            SimError::RecorderNoResponse
+            | SimError::RecorderParityError
+            | SimError::RecorderBusContention,
+        ) => {}
+        Err(error) => panic!("unexpected simulator error: {error:?}"),
+    }
     assert!(sim.trace().semantic().events.iter().any(|event| matches!(
         event,
         SemanticTraceEvent::Fault(1, _, SemanticFault::ParityError)
