@@ -597,9 +597,12 @@ Required oracles:
 - Retryable wire faults eventually succeed when the fault plan is exhausted.
 - Non-retryable local errors, such as too-small caller buffers or too many
   advertised values, surface immediately.
-- Sensor under-delivery is terminal: if a sensor advertises `n` values but
-  returns fewer across all allowed `D` fragments, the recorder surfaces a
-  short-data/incomplete-data error without an infinite D loop.
+- Sensor under-delivery is terminal: if a sensor advertises `n` values and then
+  returns a valid empty data response before the count is satisfied, the
+  recorder surfaces measurement-aborted/no-data rather than stalling. If a
+  command family has a valid wire shape for exhausting all legal fragments with
+  fewer non-empty values than advertised, the recorder should surface
+  incomplete-data rather than an infinite data loop.
 - Both recorder/sensor-visible outcomes and trace evidence are asserted; trace
   events alone are not sufficient.
 

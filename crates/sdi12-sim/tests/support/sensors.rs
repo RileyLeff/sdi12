@@ -228,6 +228,125 @@ impl AsyncSensorHandler for FragmentingMeasurementSensor {
 }
 
 #[derive(Debug, Clone)]
+pub struct EmptyDataAfterStatusSensor {
+    address: Address,
+}
+
+impl EmptyDataAfterStatusSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for EmptyDataAfterStatusSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "EMPTYDAT",
+            model: "ABORT1",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::Measurement { index: 0, .. }
+            | MeasurementKind::Concurrent { index: 0, .. } => MeasurementPlan::immediate(1),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UnderDeliveringMeasurementSensor {
+    address: Address,
+}
+
+impl UnderDeliveringMeasurementSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for UnderDeliveringMeasurementSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "SHORTDAT",
+            model: "MISS10",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::Measurement { index: 0, .. } => MeasurementPlan::immediate(2),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        if matches!(
+            request.kind,
+            Some(MeasurementKind::Measurement { index: 0, .. })
+        ) && request.index == 0
+        {
+            out.push(AsciiValue::new("+0").expect("fixture value is valid"))
+                .ok();
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct IndexedContinuousSensor {
     address: Address,
 }
@@ -838,6 +957,116 @@ impl AsyncSensorHandler for ContinuousMetadataSensor {
             }
             _ => {}
         }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FamilyMetadataSensor {
+    address: Address,
+}
+
+impl FamilyMetadataSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for FamilyMetadataSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "METAFAM ",
+            model: "ALL001",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::Measurement { index, .. }
+            | MeasurementKind::Concurrent { index, .. }
+            | MeasurementKind::Continuous { index, .. }
+                if index <= 9 =>
+            {
+                MeasurementPlan::immediate(1)
+            }
+            MeasurementKind::Verification
+            | MeasurementKind::HighVolumeAscii
+            | MeasurementKind::HighVolumeBinary => MeasurementPlan::immediate(1),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        if !matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) {
+            out.push(AsciiValue::new("+1.0").expect("fixture value is valid"))
+                .ok();
+        }
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        request: BinaryDataRequest,
+        out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        out.clear();
+        if matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) {
+            out.extend_from_slice(&1i16.to_le_bytes()).ok();
+            Ok(BinaryDataInfo {
+                data_type: BinaryDataType::I16,
+            })
+        } else {
+            Ok(BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            })
+        }
+    }
+
+    async fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        kind: MeasurementKind,
+        parameter: u16,
+        out: &mut HVec<&'a str, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        if parameter != 1 {
+            return Ok(());
+        }
+        let label = match kind {
+            MeasurementKind::Measurement { .. } => "M",
+            MeasurementKind::Verification => "V",
+            MeasurementKind::Concurrent { .. } => "C",
+            MeasurementKind::Continuous { .. } => "R",
+            MeasurementKind::HighVolumeAscii => "HA",
+            MeasurementKind::HighVolumeBinary => "HB",
+        };
+        out.push(label).ok();
+        out.push("u").ok();
+        out.push("family metadata").ok();
         Ok(())
     }
 }

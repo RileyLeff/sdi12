@@ -143,3 +143,69 @@ fn spec_4_4_7_1_same_sensor_invalid_command_does_not_abort_active_concurrent_mea
 
     assert_eq!(values.unwrap(), vec!["+6.6".to_owned()]);
 }
+
+#[test]
+fn spec_4_4_7_additional_c9_and_cc9_collect_supported_data() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+9.9"])
+        .unwrap();
+    let mut plain_status_buf = heapless::Vec::<u8, 96>::new();
+    let mut plain_data_buf = heapless::Vec::<u8, 96>::new();
+    let mut crc_status_buf = heapless::Vec::<u8, 96>::new();
+    let mut crc_data_buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let report: Result<(Vec<String>, Vec<String>), SimError> = sim.run(async |recorder| {
+        let plain = {
+            let session = recorder
+                .start_measurement_session(
+                    address,
+                    MeasurementKind::Concurrent {
+                        index: 9,
+                        crc: false,
+                    },
+                    &mut plain_status_buf,
+                )
+                .await?;
+            let data = recorder
+                .collect_ascii_from_session::<4, 4, 96>(&session, &mut plain_data_buf)
+                .await?;
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect()
+        };
+        let crc = {
+            let session = recorder
+                .start_measurement_session(
+                    address,
+                    MeasurementKind::Concurrent {
+                        index: 9,
+                        crc: true,
+                    },
+                    &mut crc_status_buf,
+                )
+                .await?;
+            let data = recorder
+                .collect_ascii_from_session::<4, 4, 96>(&session, &mut crc_data_buf)
+                .await?;
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect()
+        };
+        Ok::<_, SimError>((plain, crc))
+    });
+
+    let (plain, crc) = report.unwrap();
+    assert_eq!(plain, vec!["+9.9".to_owned()]);
+    assert_eq!(crc, plain);
+    let trace = sim.trace();
+    assert_recorder_command_bytes(&trace, b"0C9!");
+    assert_recorder_command_bytes(&trace, b"0CC9!");
+    assert_eq!(count_endpoint_response_lines(&trace, 1, b"0"), 0);
+}
