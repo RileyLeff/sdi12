@@ -892,22 +892,27 @@ pub enum ServiceRequestReadiness {
     #[default]
     LatestSafe,
     ReadyAfter(Duration),
+    Disabled,
 }
 
 impl ServiceRequestReadiness {
-    fn next_service_request_start(self, pending: PendingTransferInfo) -> Option<Duration> {
-        let latest_safe = latest_service_request_start(pending)?;
+    fn next_service_request_wake(self, pending: PendingTransferInfo) -> Option<ServiceRequestWake> {
+        if !pending.service_request_required || pending.service_request_closed || pending.aborted {
+            return None;
+        }
         match self {
-            Self::LatestSafe => Some(latest_safe),
+            Self::LatestSafe => latest_service_request_start(pending).map(ServiceRequestWake::Emit),
             Self::ReadyAfter(delay) => {
                 let started_at = pending.started_at?;
                 let ready_at = started_at.saturating_add(delay);
+                let latest_safe = latest_service_request_start(pending)?;
                 Some(if ready_at <= latest_safe {
-                    ready_at
+                    ServiceRequestWake::Emit(ready_at)
                 } else {
-                    latest_safe
+                    ServiceRequestWake::Close(latest_safe)
                 })
             }
+            Self::Disabled => latest_service_request_start(pending).map(ServiceRequestWake::Close),
         }
     }
 }
@@ -917,7 +922,22 @@ enum ResponderInput {
     Break,
     NoBreakCommand,
     ServiceRequest,
+    CloseServiceRequest,
     IdleTimeout,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum ServiceRequestWake {
+    Emit(Duration),
+    Close(Duration),
+}
+
+impl ServiceRequestWake {
+    fn at(self) -> Duration {
+        match self {
+            Self::Emit(at) | Self::Close(at) => at,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1200,7 +1220,7 @@ impl SimEndpoint {
     async fn wait_for_responder_input(
         &mut self,
         no_break_until: Option<Duration>,
-        service_request_at: Option<Duration>,
+        service_request_wake: Option<ServiceRequestWake>,
     ) -> Result<ResponderInput, SimError> {
         let endpoint = self.endpoint;
         let shared = Rc::clone(&self.shared);
@@ -1221,20 +1241,27 @@ impl SimEndpoint {
                     {
                         return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
                     }
+                    inner.endpoints[endpoint].inbox.pop_front();
+                    continue;
                 } else {
                     inner.register_deadline(event.completed_at);
                 }
                 break;
             }
-            if service_request_at.is_some_and(|at| now >= at) {
-                return Poll::Ready(Ok(ResponderInput::ServiceRequest));
+            if let Some(wake) = service_request_wake.filter(|wake| now >= wake.at()) {
+                return Poll::Ready(Ok(match wake {
+                    ServiceRequestWake::Emit(_) => ResponderInput::ServiceRequest,
+                    ServiceRequestWake::Close(_) => ResponderInput::CloseServiceRequest,
+                }));
             }
             if no_break_until.is_some_and(|until| now >= until) {
                 return Poll::Ready(Ok(ResponderInput::IdleTimeout));
             }
-            if let Some(deadline_value) =
-                next_responder_deadline(now, no_break_until, service_request_at)
-            {
+            if let Some(deadline_value) = next_responder_deadline(
+                now,
+                no_break_until,
+                service_request_wake.map(|wake| wake.at()),
+            ) {
                 inner.register_deadline(deadline_value);
             }
             Poll::Pending
@@ -2136,11 +2163,11 @@ where
 {
     let mut no_break_until = None;
     loop {
-        let service_request_at = responder
+        let service_request_wake = responder
             .pending_transfer()
-            .and_then(|pending| readiness.next_service_request_start(pending));
+            .and_then(|pending| readiness.next_service_request_wake(pending));
         match endpoint
-            .wait_for_responder_input(no_break_until, service_request_at)
+            .wait_for_responder_input(no_break_until, service_request_wake)
             .await?
         {
             ResponderInput::Break => {
@@ -2196,6 +2223,10 @@ where
                     endpoint.current_time(),
                 )?;
             }
+            ResponderInput::CloseServiceRequest => {
+                responder.close_pending_service_request();
+                no_break_until = None;
+            }
             ResponderInput::IdleTimeout => {
                 no_break_until = None;
             }
@@ -2214,11 +2245,11 @@ where
 {
     let mut no_break_until = None;
     loop {
-        let service_request_at = responder
+        let service_request_wake = responder
             .pending_transfer()
-            .and_then(|pending| readiness.next_service_request_start(pending));
+            .and_then(|pending| readiness.next_service_request_wake(pending));
         match endpoint
-            .wait_for_responder_input(no_break_until, service_request_at)
+            .wait_for_responder_input(no_break_until, service_request_wake)
             .await?
         {
             ResponderInput::Break => {
@@ -2273,6 +2304,10 @@ where
                     responder.pending_transfer(),
                     endpoint.current_time(),
                 )?;
+            }
+            ResponderInput::CloseServiceRequest => {
+                responder.close_pending_service_request();
+                no_break_until = None;
             }
             ResponderInput::IdleTimeout => {
                 no_break_until = None;

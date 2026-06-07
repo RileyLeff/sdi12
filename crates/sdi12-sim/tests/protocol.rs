@@ -469,40 +469,44 @@ impl SensorHandler for BlockingFailingSensor {
     }
 }
 
+fn find_service_request_lf_index_where(
+    trace: &Trace,
+    accepts_time: impl Fn(sdi12_bus::Duration) -> bool,
+) -> Option<usize> {
+    let events = trace.events();
+    events.iter().enumerate().find_map(|(index, event)| {
+        if index < 2 {
+            return None;
+        }
+        let TraceEvent::ByteCompleted {
+            at,
+            from: 1,
+            byte: b'\n',
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let mut previous_sensor_bytes =
+            events[..index]
+                .iter()
+                .rev()
+                .filter_map(|event| match event {
+                    TraceEvent::ByteCompleted { from: 1, byte, .. } => Some(*byte),
+                    _ => None,
+                });
+        let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
+        let previous_address = previous_sensor_bytes.next() == Some(b'0');
+        (previous_address && previous_cr && accepts_time(*at)).then_some(index)
+    })
+}
+
 fn service_request_lf_index_where(
     trace: &Trace,
     accepts_time: impl Fn(sdi12_bus::Duration) -> bool,
     message: &str,
 ) -> usize {
-    let events = trace.events();
-    events
-        .iter()
-        .enumerate()
-        .find_map(|(index, event)| {
-            if index < 2 {
-                return None;
-            }
-            let TraceEvent::ByteCompleted {
-                at,
-                from: 1,
-                byte: b'\n',
-                ..
-            } = event
-            else {
-                return None;
-            };
-            let mut previous_sensor_bytes =
-                events[..index]
-                    .iter()
-                    .rev()
-                    .filter_map(|event| match event {
-                        TraceEvent::ByteCompleted { from: 1, byte, .. } => Some(*byte),
-                        _ => None,
-                    });
-            let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
-            let previous_address = previous_sensor_bytes.next() == Some(b'0');
-            (previous_address && previous_cr && accepts_time(*at)).then_some(index)
-        })
+    find_service_request_lf_index_where(trace, accepts_time)
         .unwrap_or_else(|| panic!("{message}\n{}", trace.pretty()))
 }
 
@@ -904,6 +908,105 @@ fn public_api_service_request_readiness_can_emit_before_latest_safe_deadline() {
         unreachable!("helper returns a completed service-request LF");
     };
     assert!(at.as_micros() >= 250_000);
+}
+
+#[test]
+fn public_api_delayed_measurement_can_wait_ttt_without_service_request() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+9.99"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor_with_service_request_readiness(sensor, ServiceRequestReadiness::Disabled)
+        .trace(Trace::in_memory())
+        .build();
+
+    let collected: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(collected.unwrap(), vec!["+9.99".to_owned()]);
+
+    let trace = sim.trace();
+    assert!(
+        find_service_request_lf_index_where(&trace, |_| true).is_none(),
+        "service requests should be disabled for this virtual sensor\n{}",
+        trace.pretty()
+    );
+    assert!(
+        trace.events().iter().any(|event| matches!(
+            event,
+            TraceEvent::BreakDelivered {
+                from: 0,
+                at,
+                ..
+            } if at.as_micros() > 1_000_000
+        )),
+        "recorder should collect after ttt with a break-delimited D command\n{}",
+        trace.pretty()
+    );
+}
+
+#[test]
+fn public_api_late_readiness_does_not_emit_service_request_before_ready() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+9.99"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor_with_service_request_readiness(
+            sensor,
+            ServiceRequestReadiness::ReadyAfter(sdi12_bus::Duration::from_millis(990)),
+        )
+        .trace(Trace::in_memory())
+        .build();
+
+    let collected: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(collected.unwrap(), vec!["+9.99".to_owned()]);
+
+    let trace = sim.trace();
+    assert!(
+        find_service_request_lf_index_where(&trace, |at| at.as_micros() < 990_000).is_none(),
+        "readiness must not be clamped earlier than ReadyAfter\n{}",
+        trace.pretty()
+    );
 }
 
 #[test]

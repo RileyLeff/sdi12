@@ -493,6 +493,18 @@ impl<H> Responder<H> {
     pub fn pending_transfer(&self) -> Option<PendingTransferInfo> {
         self.pending.map(PendingTransferInfo::from)
     }
+
+    pub fn close_pending_service_request(&mut self) -> bool {
+        let Some(pending) = &mut self.pending else {
+            return false;
+        };
+        if pending.service_request_required && !pending.service_request_closed {
+            pending.service_request_closed = true;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl<H> Responder<H>
@@ -1468,6 +1480,10 @@ impl<H> AsyncResponder<H> {
 
     pub fn pending_transfer(&self) -> Option<PendingTransferInfo> {
         self.inner.pending_transfer()
+    }
+
+    pub fn close_pending_service_request(&mut self) -> bool {
+        self.inner.close_pending_service_request()
     }
 }
 
