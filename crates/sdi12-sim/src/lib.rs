@@ -300,6 +300,12 @@ pub enum TraceEvent {
         mode: FrameMode,
         byte: u8,
     },
+    FaultApplied {
+        at: Duration,
+        endpoint: usize,
+        ordinal: u64,
+        fault: Fault,
+    },
     ReadStarted {
         at: Duration,
         endpoint: usize,
@@ -313,6 +319,7 @@ pub enum TraceEvent {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct TraceProjection {
     pub format_version: u16,
     pub events: std::vec::Vec<SemanticTraceEvent>,
@@ -325,21 +332,39 @@ impl TraceProjection {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub enum SemanticTraceEvent {
     Start(u64),
     Stop(u64),
     Endpoint(usize, Option<u8>),
     Time(u64, u64),
-    Mode(usize, &'static str),
-    Drive(usize, &'static str),
+    Mode(usize, SemanticFrameMode),
+    Drive(usize, SemanticLineState),
     Release(usize),
     Break(usize, u64),
     Idle(usize, u64),
     Byte(usize, u8),
     Read(usize, SemanticBusEvent),
+    Fault(usize, u64, SemanticFault),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum SemanticFrameMode {
+    Ascii7E1,
+    PackedAscii7E1Over8N1,
+    Binary8N1,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum SemanticLineState {
+    Marking,
+    Spacing,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub enum SemanticBusEvent {
     Byte(u8),
     Break(u64),
@@ -348,6 +373,16 @@ pub enum SemanticBusEvent {
     FramingError,
     BusContention,
     Timeout,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum SemanticFault {
+    DropByte,
+    ParityError,
+    FramingError,
+    BusContention,
+    ForceTimeout,
 }
 
 impl From<&TraceEvent> for SemanticTraceEvent {
@@ -361,9 +396,9 @@ impl From<&TraceEvent> for SemanticTraceEvent {
             TraceEvent::TimeAdvanced { from, to } => Self::Time(from.as_micros(), to.as_micros()),
             TraceEvent::FrameModeChanged { endpoint, mode, .. } => {
                 let mode = match mode {
-                    FrameMode::Ascii7E1 => "7E1",
-                    FrameMode::PackedAscii7E1Over8N1 => "packed-7e1",
-                    FrameMode::Binary8N1 => "8N1",
+                    FrameMode::Ascii7E1 => SemanticFrameMode::Ascii7E1,
+                    FrameMode::PackedAscii7E1Over8N1 => SemanticFrameMode::PackedAscii7E1Over8N1,
+                    FrameMode::Binary8N1 => SemanticFrameMode::Binary8N1,
                 };
                 Self::Mode(*endpoint, mode)
             }
@@ -371,8 +406,8 @@ impl From<&TraceEvent> for SemanticTraceEvent {
                 endpoint, state, ..
             } => {
                 let state = match state {
-                    LineState::Marking => "marking",
-                    LineState::Spacing => "spacing",
+                    LineState::Marking => SemanticLineState::Marking,
+                    LineState::Spacing => SemanticLineState::Spacing,
                 };
                 Self::Drive(*endpoint, state)
             }
@@ -391,6 +426,12 @@ impl From<&TraceEvent> for SemanticTraceEvent {
             TraceEvent::ReadCompleted {
                 endpoint, event, ..
             } => Self::Read(*endpoint, SemanticBusEvent::from(*event)),
+            TraceEvent::FaultApplied {
+                endpoint,
+                ordinal,
+                fault,
+                ..
+            } => Self::Fault(*endpoint, *ordinal, SemanticFault::from(*fault)),
         }
     }
 }
@@ -407,6 +448,82 @@ impl From<BusEvent> for SemanticBusEvent {
             BusEvent::Timeout => Self::Timeout,
         }
     }
+}
+
+impl From<Fault> for SemanticFault {
+    fn from(value: Fault) -> Self {
+        match value {
+            Fault::DropByte => Self::DropByte,
+            Fault::ParityError => Self::ParityError,
+            Fault::FramingError => Self::FramingError,
+            Fault::BusContention => Self::BusContention,
+            Fault::ForceTimeout => Self::ForceTimeout,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+#[non_exhaustive]
+pub enum Fault {
+    DropByte,
+    ParityError,
+    FramingError,
+    BusContention,
+    ForceTimeout,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub struct FaultPlan {
+    scheduled: std::vec::Vec<ScheduledFault>,
+}
+
+impl FaultPlan {
+    pub fn new() -> Self {
+        Self {
+            scheduled: std::vec::Vec::new(),
+        }
+    }
+
+    pub fn on_byte(mut self, ordinal: u64, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal,
+            endpoint: None,
+            fault,
+        });
+        self
+    }
+
+    pub fn on_byte_from(mut self, endpoint: usize, ordinal: u64, fault: Fault) -> Self {
+        self.scheduled.push(ScheduledFault {
+            ordinal,
+            endpoint: Some(endpoint),
+            fault,
+        });
+        self
+    }
+
+    fn take_for_byte(&mut self, endpoint: usize, ordinal: u64) -> Option<Fault> {
+        let index = self.scheduled.iter().position(|scheduled| {
+            scheduled.ordinal == ordinal && scheduled.endpoint.is_none_or(|id| id == endpoint)
+        })?;
+        Some(self.scheduled.remove(index).fault)
+    }
+}
+
+impl Default for FaultPlan {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub struct ScheduledFault {
+    pub ordinal: u64,
+    pub endpoint: Option<usize>,
+    pub fault: Fault,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -463,16 +580,20 @@ struct Inner {
     endpoints: std::vec::Vec<EndpointState>,
     pending_deadlines: std::vec::Vec<Duration>,
     self_echo: SelfEchoMode,
+    fault_plan: FaultPlan,
+    next_wire_event_ordinal: u64,
 }
 
 impl Inner {
-    fn new(trace: Trace) -> Self {
+    fn new(trace: Trace, fault_plan: FaultPlan, self_echo: SelfEchoMode) -> Self {
         Self {
             now: Duration::zero(),
             trace,
             endpoints: std::vec::Vec::new(),
             pending_deadlines: std::vec::Vec::new(),
-            self_echo: SelfEchoMode::Suppress,
+            self_echo,
+            fault_plan,
+            next_wire_event_ordinal: 0,
         }
     }
 
@@ -524,6 +645,12 @@ impl Inner {
             }
             state.inbox.push_back(inbox_event);
         }
+    }
+
+    fn next_byte_fault(&mut self, endpoint: usize) -> (u64, Option<Fault>) {
+        let ordinal = self.next_wire_event_ordinal;
+        self.next_wire_event_ordinal = self.next_wire_event_ordinal.saturating_add(1);
+        (ordinal, self.fault_plan.take_for_byte(endpoint, ordinal))
     }
 
     fn deliver_line_event(&mut self, from: usize, event: BusEvent) {
@@ -744,7 +871,27 @@ impl AsyncWriteByte for SimEndpoint {
                 }
                 mode = inner.endpoints[endpoint].frame_mode;
                 let completed_at = now.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
-                inner.deliver_bus_event(endpoint, BusEvent::Byte(byte), completed_at);
+                let (ordinal, fault) = inner.next_byte_fault(endpoint);
+                let delivered = match fault {
+                    Some(Fault::DropByte | Fault::ForceTimeout) => None,
+                    Some(Fault::ParityError) => Some(BusEvent::ParityError),
+                    Some(Fault::FramingError) => Some(BusEvent::FramingError),
+                    Some(Fault::BusContention) => Some(BusEvent::BusContention),
+                    None => Some(BusEvent::Byte(byte)),
+                };
+                if let Some(fault) = fault {
+                    if let Err(error) = inner.push_trace(TraceEvent::FaultApplied {
+                        at: now,
+                        endpoint,
+                        ordinal,
+                        fault,
+                    }) {
+                        return Poll::Ready(Err(error));
+                    }
+                }
+                if let Some(event) = delivered {
+                    inner.deliver_bus_event(endpoint, event, completed_at);
+                }
                 if let Err(error) = inner.push_trace(TraceEvent::ByteStarted {
                     at: now,
                     from: endpoint,
@@ -872,6 +1019,8 @@ pub struct SimulationBuilder<H> {
     sensors: std::vec::Vec<H>,
     trace: Trace,
     limits: RunLimits,
+    faults: FaultPlan,
+    self_echo: SelfEchoMode,
 }
 
 impl<H> Default for SimulationBuilder<H> {
@@ -880,6 +1029,8 @@ impl<H> Default for SimulationBuilder<H> {
             sensors: std::vec::Vec::new(),
             trace: Trace::in_memory(),
             limits: RunLimits::default(),
+            faults: FaultPlan::new(),
+            self_echo: SelfEchoMode::Suppress,
         }
     }
 }
@@ -904,12 +1055,28 @@ impl<H> SimulationBuilder<H> {
         self
     }
 
+    pub fn faults(mut self, faults: FaultPlan) -> Self {
+        self.faults = faults;
+        self
+    }
+
+    pub fn self_echo(mut self, mode: SelfEchoMode) -> Self {
+        self.self_echo = mode;
+        self
+    }
+
     pub fn try_build(self) -> Result<Simulation<H>, SimError>
     where
         H: AsyncSensorHandler,
         H::Error: Into<SimError>,
     {
-        Simulation::new(self.sensors, self.trace, self.limits)
+        Simulation::new(
+            self.sensors,
+            self.trace,
+            self.limits,
+            self.faults,
+            self.self_echo,
+        )
     }
 
     pub fn build(self) -> Simulation<H>
@@ -939,8 +1106,14 @@ where
         SimulationBuilder::default()
     }
 
-    fn new(sensors: std::vec::Vec<H>, trace: Trace, limits: RunLimits) -> Result<Self, SimError> {
-        let shared = Rc::new(RefCell::new(Inner::new(trace)));
+    fn new(
+        sensors: std::vec::Vec<H>,
+        trace: Trace,
+        limits: RunLimits,
+        faults: FaultPlan,
+        self_echo: SelfEchoMode,
+    ) -> Result<Self, SimError> {
+        let shared = Rc::new(RefCell::new(Inner::new(trace, faults, self_echo)));
         let mut inner = shared.borrow_mut();
         inner.push_trace(TraceEvent::SimulationStart {
             at: Duration::zero(),
@@ -1345,6 +1518,28 @@ mod tests {
             collected.unwrap(),
             (1, vec!["+1.23".to_owned(), "-4".to_owned()])
         );
+    }
+
+    #[test]
+    fn recorder_retries_after_wire_level_parity_fault() {
+        let address = Address::zero();
+        let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(address))
+            .faults(FaultPlan::new().on_byte_from(1, 3, Fault::ParityError))
+            .trace(Trace::in_memory())
+            .build();
+
+        let vendor: Result<String, SimError> = sim.run(async |recorder| {
+            let identification = recorder.identify(address, &mut ident_buf).await?;
+            Ok::<_, SimError>(identification.vendor.to_owned())
+        });
+
+        assert_eq!(vendor.unwrap(), "SDI12SIM");
+        assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+            event,
+            SemanticTraceEvent::Fault(1, 3, SemanticFault::ParityError)
+        )));
     }
 
     #[test]
