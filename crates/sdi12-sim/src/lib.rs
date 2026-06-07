@@ -9,18 +9,17 @@
 
 use core::convert::Infallible;
 use core::future::Future;
+use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
-use heapless::Vec as HVec;
 use sdi12_bus::{
     AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncFlush, AsyncMonotonicClock,
     AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent, AsyncWriteByte,
-    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, LineState,
+    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, LineState, SENSOR_WAKE_MAX,
 };
-use sdi12_core::{Address, AsciiValue, BinaryDataType, Version};
+use sdi12_core::Address;
 use sdi12_recorder::AsyncRecorder;
 use sdi12_sensor::{
-    AsyncResponder, AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest,
-    IdentificationParts, MeasurementPlan, RuntimeError,
+    AsyncResponder, AsyncSensorHandler, ResponseAction, RuntimeError, ServeOutcome,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -29,6 +28,8 @@ use std::ops::AsyncFnOnce;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Wake;
+
+type ResponderFuture<'a> = Pin<Box<dyn Future<Output = Result<Infallible, SimError>> + 'a>>;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 #[non_exhaustive]
@@ -147,6 +148,27 @@ impl From<RuntimeError<SimError, Infallible>> for SimError {
             RuntimeError::Bus(error) => error,
             RuntimeError::Sensor(error) => error.into(),
         }
+    }
+}
+
+fn sensor_error_into_sim<E>(value: sdi12_sensor::Error<E>) -> SimError
+where
+    E: Into<SimError>,
+{
+    match value {
+        sdi12_sensor::Error::Protocol(error) => SimError::SensorProtocol(error),
+        sdi12_sensor::Error::Handler(error) => error.into(),
+        sdi12_sensor::Error::TooLong => SimError::SensorTooLong,
+    }
+}
+
+fn runtime_error_into_sim<E>(value: RuntimeError<SimError, E>) -> SimError
+where
+    E: Into<SimError>,
+{
+    match value {
+        RuntimeError::Bus(error) => error,
+        RuntimeError::Sensor(error) => sensor_error_into_sim(error),
     }
 }
 
@@ -394,6 +416,13 @@ pub enum SelfEchoMode {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum ResponderInput {
+    Break,
+    NoBreakCommand,
+    IdleTimeout,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct LineDrive {
     state: LineState,
     started_at: Duration,
@@ -567,6 +596,42 @@ impl SimEndpoint {
             }
             if now >= deadline_value {
                 return Poll::Ready(Ok(None));
+            }
+            inner.register_deadline(deadline_value);
+            Poll::Pending
+        })
+        .await
+    }
+
+    async fn wait_for_responder_input(
+        &mut self,
+        allow_no_break: bool,
+        timeout: Duration,
+    ) -> Result<ResponderInput, SimError> {
+        let endpoint = self.endpoint;
+        let shared = Rc::clone(&self.shared);
+        let mut deadline = None;
+        std::future::poll_fn(move |_context| {
+            let mut inner = shared.borrow_mut();
+            let now = inner.now;
+            if inner.endpoints[endpoint]
+                .line_events
+                .iter()
+                .any(|event| matches!(event, BusEvent::Break(_)))
+            {
+                return Poll::Ready(Ok(ResponderInput::Break));
+            }
+            if allow_no_break
+                && inner.endpoints[endpoint]
+                    .inbox
+                    .front()
+                    .is_some_and(|event| matches!(event.event, BusEvent::Byte(_)))
+            {
+                return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
+            }
+            let deadline_value = *deadline.get_or_insert_with(|| now.saturating_add(timeout));
+            if now >= deadline_value {
+                return Poll::Ready(Ok(ResponderInput::IdleTimeout));
             }
             inner.register_deadline(deadline_value);
             Poll::Pending
@@ -802,16 +867,30 @@ impl AsyncDetectIdle for SimEndpoint {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct SimulationBuilder {
-    sensor: Option<scaffold::StaticSensor>,
+#[derive(Debug)]
+pub struct SimulationBuilder<H> {
+    sensors: std::vec::Vec<H>,
     trace: Trace,
     limits: RunLimits,
 }
 
-impl SimulationBuilder {
-    pub fn sensor(mut self, sensor: scaffold::StaticSensor) -> Self {
-        self.sensor = Some(sensor);
+impl<H> Default for SimulationBuilder<H> {
+    fn default() -> Self {
+        Self {
+            sensors: std::vec::Vec::new(),
+            trace: Trace::in_memory(),
+            limits: RunLimits::default(),
+        }
+    }
+}
+
+impl<H> SimulationBuilder<H> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn sensor(mut self, sensor: H) -> Self {
+        self.sensors.push(sensor);
         self
     }
 
@@ -825,50 +904,63 @@ impl SimulationBuilder {
         self
     }
 
-    pub fn build(self) -> Simulation {
-        let sensor = self
-            .sensor
-            .expect("Phase 1 sdi12-sim requires exactly one StaticSensor");
-        Simulation::new(sensor, self.trace, self.limits)
-            .expect("Phase 1 simulation construction should not fail")
+    pub fn try_build(self) -> Result<Simulation<H>, SimError>
+    where
+        H: AsyncSensorHandler,
+        H::Error: Into<SimError>,
+    {
+        Simulation::new(self.sensors, self.trace, self.limits)
+    }
+
+    pub fn build(self) -> Simulation<H>
+    where
+        H: AsyncSensorHandler,
+        H::Error: Into<SimError>,
+    {
+        self.try_build()
+            .expect("simulation construction should not fail with the configured trace")
     }
 }
 
-pub struct Simulation {
+pub struct Simulation<H> {
     shared: Rc<RefCell<Inner>>,
     recorder_endpoint: SimEndpoint,
-    sensor_endpoint: SimEndpoint,
-    responder: AsyncResponder<scaffold::StaticSensor>,
+    sensor_endpoints: std::vec::Vec<SimEndpoint>,
+    responders: std::vec::Vec<AsyncResponder<H>>,
     limits: RunLimits,
 }
 
-impl Simulation {
-    pub fn builder() -> SimulationBuilder {
+impl<H> Simulation<H>
+where
+    H: AsyncSensorHandler,
+    H::Error: Into<SimError>,
+{
+    pub fn builder() -> SimulationBuilder<H> {
         SimulationBuilder::default()
     }
 
-    fn new(
-        sensor: scaffold::StaticSensor,
-        trace: Trace,
-        limits: RunLimits,
-    ) -> Result<Self, SimError> {
+    fn new(sensors: std::vec::Vec<H>, trace: Trace, limits: RunLimits) -> Result<Self, SimError> {
         let shared = Rc::new(RefCell::new(Inner::new(trace)));
-        {
-            let mut inner = shared.borrow_mut();
-            inner.push_trace(TraceEvent::SimulationStart {
-                at: Duration::zero(),
-            })?;
-            let recorder_id = inner.attach_endpoint(None)?;
+        let mut inner = shared.borrow_mut();
+        inner.push_trace(TraceEvent::SimulationStart {
+            at: Duration::zero(),
+        })?;
+        let recorder_id = inner.attach_endpoint(None)?;
+        let mut sensor_endpoints = std::vec::Vec::with_capacity(sensors.len());
+        let mut responders = std::vec::Vec::with_capacity(sensors.len());
+        for sensor in sensors {
             let sensor_id = inner.attach_endpoint(Some(sensor.address()))?;
-            drop(inner);
-            Ok(Self {
-                recorder_endpoint: SimEndpoint::new(recorder_id, Rc::clone(&shared)),
-                sensor_endpoint: SimEndpoint::new(sensor_id, Rc::clone(&shared)),
-                shared,
-                responder: AsyncResponder::new(sensor),
-                limits,
-            })
+            sensor_endpoints.push(SimEndpoint::new(sensor_id, Rc::clone(&shared)));
+            responders.push(AsyncResponder::new(sensor));
         }
+        drop(inner);
+        Ok(Self {
+            recorder_endpoint: SimEndpoint::new(recorder_id, Rc::clone(&shared)),
+            sensor_endpoints,
+            responders,
+            shared,
+            limits,
+        })
     }
 
     pub fn trace(&self) -> Trace {
@@ -886,17 +978,19 @@ impl Simulation {
     {
         let recorder_endpoint = self.recorder_endpoint.clone();
         let mut recorder = AsyncRecorder::new(recorder_endpoint);
-        let mut sensor_endpoint = self.sensor_endpoint.clone();
         let recorder_future = operation(&mut recorder);
-        let responder_future = self
-            .responder
-            .serve_one::<_, 64, 128, 128>(&mut sensor_endpoint);
         let mut recorder_future = std::pin::pin!(recorder_future);
-        let mut responder_future = std::pin::pin!(responder_future);
+        let mut responder_futures: std::vec::Vec<ResponderFuture<'_>> = self
+            .responders
+            .iter_mut()
+            .zip(self.sensor_endpoints.iter().cloned())
+            .map(|(responder, endpoint)| {
+                Box::pin(drive_responder(responder, endpoint)) as ResponderFuture<'_>
+            })
+            .collect();
         let waker = noop_waker();
         let mut context = Context::from_waker(&waker);
         let mut recorder_result = None;
-        let mut responder_done = false;
 
         for step in 0..self.limits.max_steps {
             self.shared.borrow_mut().clear_deadlines();
@@ -906,29 +1000,24 @@ impl Simulation {
                     Poll::Pending => {}
                 }
             }
-            if !responder_done {
+            for responder_future in &mut responder_futures {
                 match responder_future.as_mut().poll(&mut context) {
-                    Poll::Ready(result) => {
-                        responder_done = true;
-                        if let Err(error) = result {
-                            return Err(E::from(SimError::from(error)));
-                        }
-                    }
+                    Poll::Ready(Ok(done)) => match done {},
+                    Poll::Ready(Err(error)) => return Err(E::from(error)),
                     Poll::Pending => {}
                 }
             }
-            if responder_done {
-                if let Some(result) = recorder_result.take() {
-                    let stop_at = self.shared.borrow().now;
-                    if let Err(error) = self
-                        .shared
-                        .borrow_mut()
-                        .push_trace(TraceEvent::SimulationStop { at: stop_at })
-                    {
-                        return Err(E::from(error));
-                    }
-                    return result;
+            if let Some(result) = recorder_result.take() {
+                let stop_at = self.shared.borrow().now;
+                if let Err(error) = self
+                    .shared
+                    .borrow_mut()
+                    .push_trace(TraceEvent::SimulationStop { at: stop_at })
+                {
+                    return Err(E::from(error));
                 }
+                drop(responder_futures);
+                return result;
             }
             let Some(next_deadline) = self.shared.borrow().next_deadline() else {
                 return Err(E::from(SimError::Stalled));
@@ -953,6 +1042,50 @@ impl Simulation {
     }
 }
 
+async fn drive_responder<H>(
+    responder: &mut AsyncResponder<H>,
+    mut endpoint: SimEndpoint,
+) -> Result<Infallible, SimError>
+where
+    H: AsyncSensorHandler,
+    H::Error: Into<SimError>,
+{
+    let mut allow_no_break = false;
+    loop {
+        match endpoint
+            .wait_for_responder_input(allow_no_break, SENSOR_WAKE_MAX)
+            .await?
+        {
+            ResponderInput::Break => {
+                let outcome = responder
+                    .serve_one::<_, 64, 128, 128>(&mut endpoint)
+                    .await
+                    .map_err(runtime_error_into_sim)?;
+                allow_no_break = outcome_allows_no_break(outcome);
+            }
+            ResponderInput::NoBreakCommand => {
+                let outcome = responder
+                    .serve_one_without_break::<_, 64, 128, 128>(&mut endpoint)
+                    .await
+                    .map_err(runtime_error_into_sim)?;
+                allow_no_break = outcome_allows_no_break(outcome);
+            }
+            ResponderInput::IdleTimeout => {
+                allow_no_break = false;
+            }
+        }
+    }
+}
+
+fn outcome_allows_no_break(outcome: ServeOutcome) -> bool {
+    matches!(
+        outcome,
+        ServeOutcome::Responded {
+            action: ResponseAction::Responded | ResponseAction::MeasurementStarted { .. }
+        }
+    )
+}
+
 struct NoopWake;
 
 impl Wake for NoopWake {
@@ -966,6 +1099,11 @@ fn noop_waker() -> Waker {
 #[cfg(feature = "scaffold")]
 pub mod scaffold {
     use super::*;
+    use heapless::Vec as HVec;
+    use sdi12_core::{AsciiValue, BinaryDataType, MeasurementKind, Version};
+    use sdi12_sensor::{
+        BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts, MeasurementPlan,
+    };
 
     #[derive(Debug, Clone, Eq, PartialEq)]
     pub struct StaticSensor {
@@ -975,6 +1113,7 @@ pub mod scaffold {
         model: &'static str,
         sensor_version: &'static str,
         extra: &'static str,
+        ascii_values: std::vec::Vec<AsciiValue>,
     }
 
     impl StaticSensor {
@@ -986,11 +1125,24 @@ pub mod scaffold {
                 model: "STATIC",
                 sensor_version: "001",
                 extra: "",
+                ascii_values: std::vec::Vec::new(),
             }
         }
 
         pub fn new(address: Address) -> Self {
             Self::minimal(address)
+        }
+
+        pub fn with_ascii_values<const N: usize>(
+            mut self,
+            values: [&str; N],
+        ) -> Result<Self, SimError> {
+            self.ascii_values.clear();
+            self.ascii_values.reserve(N);
+            for value in values {
+                self.ascii_values.push(AsciiValue::new(value)?);
+            }
+            Ok(self)
         }
     }
 
@@ -1021,24 +1173,35 @@ pub mod scaffold {
 
         async fn identify_measurement(
             &mut self,
-            _kind: sdi12_core::MeasurementKind,
+            kind: MeasurementKind,
         ) -> core::result::Result<MeasurementPlan, Self::Error> {
-            Ok(MeasurementPlan::unavailable())
+            Ok(match kind {
+                MeasurementKind::HighVolumeBinary if !self.ascii_values.is_empty() => {
+                    MeasurementPlan::unavailable()
+                }
+                _ if self.ascii_values.is_empty() => MeasurementPlan::unavailable(),
+                _ => MeasurementPlan::immediate(self.ascii_values.len() as u16),
+            })
         }
 
         async fn start_measurement(
             &mut self,
-            _kind: sdi12_core::MeasurementKind,
+            kind: MeasurementKind,
         ) -> core::result::Result<MeasurementPlan, Self::Error> {
-            Ok(MeasurementPlan::unavailable())
+            self.identify_measurement(kind).await
         }
 
         async fn read_ascii_data<const N: usize>(
             &mut self,
-            _request: DataRequest,
+            request: DataRequest,
             out: &mut HVec<AsciiValue, N>,
         ) -> core::result::Result<(), Self::Error> {
             out.clear();
+            if request.index == 0 {
+                for value in &self.ascii_values {
+                    out.push(value.clone()).ok();
+                }
+            }
             Ok(())
         }
 
@@ -1096,6 +1259,92 @@ mod tests {
         }
 
         assert_eq!(run_once(), run_once());
+    }
+
+    #[test]
+    fn recorder_identifies_multiple_static_sensors() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let mut first_buf = heapless::Vec::<u8, 64>::new();
+        let mut second_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(zero))
+            .sensor(scaffold::StaticSensor::minimal(one))
+            .trace(Trace::in_memory())
+            .build();
+
+        let vendors: Result<(String, String), SimError> = sim.run(async |recorder| {
+            let first = recorder.identify(zero, &mut first_buf).await?;
+            let first_vendor = first.vendor.to_owned();
+            let second = recorder.identify(one, &mut second_buf).await?;
+            Ok::<_, SimError>((first_vendor, second.vendor.to_owned()))
+        });
+
+        assert_eq!(
+            vendors.unwrap(),
+            ("SDI12SIM".to_owned(), "SDI12SIM".to_owned())
+        );
+    }
+
+    #[test]
+    fn sensor_state_persists_across_run_calls() {
+        let zero = Address::zero();
+        let one = Address::new(b'1').unwrap();
+        let mut buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(zero))
+            .trace(Trace::in_memory())
+            .build();
+
+        let changed: Result<Address, SimError> = sim.run(async |recorder| {
+            let changed = recorder.change_address(zero, one, &mut buf).await?;
+            Ok::<_, SimError>(changed)
+        });
+        assert_eq!(changed.unwrap(), one);
+
+        buf.clear();
+        let vendor: Result<String, SimError> = sim.run(async |recorder| {
+            let identification = recorder.identify(one, &mut buf).await?;
+            Ok::<_, SimError>(identification.vendor.to_owned())
+        });
+        assert_eq!(vendor.unwrap(), "SDI12SIM");
+    }
+
+    #[test]
+    fn immediate_measurement_uses_no_break_data_command() {
+        let address = Address::zero();
+        let sensor = scaffold::StaticSensor::minimal(address)
+            .with_ascii_values(["+1.23", "-4"])
+            .unwrap();
+        let mut buf = heapless::Vec::<u8, 96>::new();
+        let mut sim = Simulation::builder()
+            .sensor(sensor)
+            .trace(Trace::in_memory())
+            .build();
+
+        let collected: Result<(u16, std::vec::Vec<String>), SimError> = sim.run(async |recorder| {
+            let data = recorder
+                .collect_ascii::<4, 4, 96>(
+                    address,
+                    sdi12_core::MeasurementKind::Measurement {
+                        index: 0,
+                        crc: false,
+                    },
+                    &mut buf,
+                )
+                .await?;
+            let values = data
+                .values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect();
+            Ok::<_, SimError>((data.fragments, values))
+        });
+
+        assert_eq!(
+            collected.unwrap(),
+            (1, vec!["+1.23".to_owned(), "-4".to_owned()])
+        );
     }
 
     #[test]
