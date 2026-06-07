@@ -1639,6 +1639,11 @@ trait SensorTask {
     fn poll(&mut self, context: &mut Context<'_>) -> Poll<Result<Infallible, SimError>>;
 }
 
+enum SensorTaskState {
+    Running(Box<dyn SensorTask>),
+    Failed(SimError),
+}
+
 struct AsyncSensorSlot {
     future: ResponderFuture,
 }
@@ -2035,7 +2040,7 @@ impl SimulationBuilder {
 pub struct Simulation {
     shared: Rc<RefCell<Inner>>,
     recorder_endpoint: SimEndpoint,
-    sensors: std::vec::Vec<Box<dyn SensorTask>>,
+    sensors: std::vec::Vec<SensorTaskState>,
     limits: RunLimits,
 }
 
@@ -2059,7 +2064,9 @@ impl Simulation {
         let recorder_id = inner.attach_endpoint(None)?;
         let mut sensors = std::vec::Vec::with_capacity(pending_sensors.len());
         for pending_sensor in pending_sensors {
-            sensors.push(pending_sensor.attach(&mut inner, Rc::clone(&shared))?);
+            sensors.push(SensorTaskState::Running(
+                pending_sensor.attach(&mut inner, Rc::clone(&shared))?,
+            ));
         }
         if inner.trace.events.len() > limits.max_trace_events {
             return Err(SimError::TraceLimitExceeded {
@@ -2112,9 +2119,16 @@ impl Simulation {
                 }
             }
             for sensor in &mut self.sensors {
-                match sensor.poll(&mut context) {
+                let poll = match sensor {
+                    SensorTaskState::Running(task) => task.poll(&mut context),
+                    SensorTaskState::Failed(error) => return Err(E::from(error.clone())),
+                };
+                match poll {
                     Poll::Ready(Ok(done)) => match done {},
-                    Poll::Ready(Err(error)) => return Err(E::from(error)),
+                    Poll::Ready(Err(error)) => {
+                        *sensor = SensorTaskState::Failed(error.clone());
+                        return Err(E::from(error));
+                    }
                     Poll::Pending => {}
                 }
             }
@@ -2987,6 +3001,12 @@ pub mod conformance {
     use super::*;
     use sdi12_core::MeasurementKind;
 
+    pub const SOFTWARE_ONLY_SCOPE: &str = concat!(
+        "sdi12-sim conformance reports cover deterministic software protocol ",
+        "behavior only; they do not prove electrical, adapter, platform timing, ",
+        "or physical SDI-12 compliance."
+    );
+
     #[derive(Debug, Clone, Eq, PartialEq)]
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     pub struct SensorConformancePlan {
@@ -3015,6 +3035,10 @@ pub mod conformance {
     }
 
     impl SensorReport {
+        pub const fn scope_disclaimer(&self) -> &'static str {
+            SOFTWARE_ONLY_SCOPE
+        }
+
         pub fn checks(&self) -> &[CheckResult] {
             &self.checks
         }
