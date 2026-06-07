@@ -630,6 +630,20 @@ impl FaultPlan {
         }
     }
 
+    pub fn seeded(seed: u64, count: u64, max_ordinal_exclusive: u64, fault: Fault) -> Self {
+        Self::seeded_inner(None, seed, count, max_ordinal_exclusive, fault)
+    }
+
+    pub fn seeded_from(
+        endpoint: usize,
+        seed: u64,
+        count: u64,
+        max_ordinal_exclusive: u64,
+        fault: Fault,
+    ) -> Self {
+        Self::seeded_inner(Some(endpoint), seed, count, max_ordinal_exclusive, fault)
+    }
+
     pub fn on_byte(mut self, ordinal: u64, fault: Fault) -> Self {
         self.scheduled.push(ScheduledFault {
             ordinal: Some(ordinal),
@@ -730,6 +744,42 @@ impl FaultPlan {
         &self.scheduled
     }
 
+    fn seeded_inner(
+        endpoint: Option<usize>,
+        seed: u64,
+        count: u64,
+        max_ordinal_exclusive: u64,
+        fault: Fault,
+    ) -> Self {
+        if count == 0 || max_ordinal_exclusive == 0 {
+            return Self::new();
+        }
+
+        let target = count.min(max_ordinal_exclusive) as usize;
+        let mut rng = SplitMix64V1::new(seed);
+        let mut ordinals = std::vec::Vec::with_capacity(target);
+        while ordinals.len() < target {
+            let ordinal = rng.next() % max_ordinal_exclusive;
+            if !ordinals.contains(&ordinal) {
+                ordinals.push(ordinal);
+            }
+        }
+        ordinals.sort_unstable();
+
+        let scheduled = ordinals
+            .into_iter()
+            .map(|ordinal| ScheduledFault {
+                ordinal: Some(ordinal),
+                endpoint,
+                at_or_after_micros: None,
+                frame_mode: None,
+                byte: None,
+                fault,
+            })
+            .collect();
+        Self { scheduled }
+    }
+
     fn take_for_byte(
         &mut self,
         endpoint: usize,
@@ -743,6 +793,24 @@ impl FaultPlan {
             .iter()
             .position(|scheduled| scheduled.matches(endpoint, ordinal, at, mode, byte))?;
         Some(self.scheduled.remove(index).fault)
+    }
+}
+
+struct SplitMix64V1 {
+    state: u64,
+}
+
+impl SplitMix64V1 {
+    const fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut value = self.state;
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^ (value >> 31)
     }
 }
 

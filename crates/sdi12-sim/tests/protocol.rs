@@ -967,6 +967,25 @@ fn public_fault_plan_delays_byte_delivery() {
 }
 
 #[test]
+fn public_fault_plan_seeded_generation_is_stable() {
+    let plan = FaultPlan::seeded_from(1, 0x0005_D112, 4, 32, Fault::FramingError);
+    let ordinals: Vec<u64> = plan
+        .scheduled()
+        .iter()
+        .map(|scheduled| scheduled.ordinal.unwrap())
+        .collect();
+
+    assert_eq!(ordinals, vec![2, 6, 10, 28]);
+    assert!(plan.scheduled().iter().all(|scheduled| {
+        scheduled.endpoint == Some(1) && scheduled.fault == Fault::FramingError
+    }));
+    assert_eq!(
+        plan,
+        FaultPlan::seeded_from(1, 0x0005_D112, 4, 32, Fault::FramingError)
+    );
+}
+
+#[test]
 fn public_fault_plan_matches_frame_modes() {
     let address = Address::zero();
     let mut buf = heapless::Vec::<u8, 128>::new();
