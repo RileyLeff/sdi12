@@ -1,5 +1,6 @@
 use core::convert::Infallible;
 
+use heapless::String as HString;
 use heapless::Vec as HVec;
 use sdi12_bus::Duration;
 use sdi12_core::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version};
@@ -474,6 +475,74 @@ impl AsyncSensorHandler for ExtendedTextSensor {
         out.push("first line").ok();
         out.push("second line").ok();
         out.push("third and final line").ok();
+        Ok(true)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ReservedExtendedSensor {
+    address: Address,
+}
+
+impl ReservedExtendedSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for ReservedExtendedSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "RESERVED",
+            model: "EXT001",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan::unavailable())
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    fn allow_reserved_extended_command(&self, body: &str) -> bool {
+        body == "MEASURE"
+    }
+
+    async fn extended_command<const N: usize>(
+        &mut self,
+        body: &str,
+        out: &mut HString<N>,
+    ) -> Result<bool, Self::Error> {
+        if body != "MEASURE" {
+            return Ok(false);
+        }
+        out.push_str("0OK\r\n").ok();
         Ok(true)
     }
 }
