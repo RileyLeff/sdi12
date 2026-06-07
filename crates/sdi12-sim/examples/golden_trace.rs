@@ -23,5 +23,5 @@ fn main() {
     let repeated = identify_projection();
 
     assert_eq!(projection, repeated);
-    assert_eq!(projection.format_version(), 1);
+    assert_eq!(projection.format_version(), 2);
 }

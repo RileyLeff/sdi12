@@ -260,6 +260,13 @@ where
     }
 }
 
+fn check_trace_limit(shared: &Rc<RefCell<Inner>>, limit: usize) -> Result<(), SimError> {
+    if shared.borrow().trace.events.len() > limit {
+        return Err(SimError::TraceLimitExceeded { limit });
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct RunLimits {
     pub max_steps: u64,
@@ -304,8 +311,12 @@ impl Trace {
 
     pub fn semantic(&self) -> TraceProjection {
         TraceProjection {
-            format_version: 1,
-            events: self.events.iter().map(SemanticTraceEvent::from).collect(),
+            format_version: 2,
+            events: self
+                .events
+                .iter()
+                .filter_map(SemanticTraceEvent::from_trace_event)
+                .collect(),
         }
     }
 
@@ -539,22 +550,25 @@ pub enum SemanticFault {
     ForceTimeout,
 }
 
-impl From<&TraceEvent> for SemanticTraceEvent {
-    fn from(value: &TraceEvent) -> Self {
+impl SemanticTraceEvent {
+    fn from_trace_event(value: &TraceEvent) -> Option<Self> {
         match value {
-            TraceEvent::SimulationStart { at } => Self::Start(at.as_micros()),
-            TraceEvent::SimulationStop { at } => Self::Stop(at.as_micros()),
-            TraceEvent::EndpointAttached { endpoint, address } => {
-                Self::Endpoint(*endpoint, address.map(|address| address.as_byte()))
+            TraceEvent::SimulationStart { at } => Some(Self::Start(at.as_micros())),
+            TraceEvent::SimulationStop { at } => Some(Self::Stop(at.as_micros())),
+            TraceEvent::EndpointAttached { endpoint, address } => Some(Self::Endpoint(
+                *endpoint,
+                address.map(|address| address.as_byte()),
+            )),
+            TraceEvent::TimeAdvanced { from, to } => {
+                Some(Self::Time(from.as_micros(), to.as_micros()))
             }
-            TraceEvent::TimeAdvanced { from, to } => Self::Time(from.as_micros(), to.as_micros()),
             TraceEvent::FrameModeChanged { endpoint, mode, .. } => {
                 let mode = match mode {
                     FrameMode::Ascii7E1 => SemanticFrameMode::Ascii7E1,
                     FrameMode::PackedAscii7E1Over8N1 => SemanticFrameMode::PackedAscii7E1Over8N1,
                     FrameMode::Binary8N1 => SemanticFrameMode::Binary8N1,
                 };
-                Self::Mode(*endpoint, mode)
+                Some(Self::Mode(*endpoint, mode))
             }
             TraceEvent::LineDriven {
                 endpoint, state, ..
@@ -563,30 +577,31 @@ impl From<&TraceEvent> for SemanticTraceEvent {
                     LineState::Marking => SemanticLineState::Marking,
                     LineState::Spacing => SemanticLineState::Spacing,
                 };
-                Self::Drive(*endpoint, state)
+                Some(Self::Drive(*endpoint, state))
             }
-            TraceEvent::LineReleased { endpoint, .. } => Self::Release(*endpoint),
+            TraceEvent::LineReleased { endpoint, .. } => Some(Self::Release(*endpoint)),
             TraceEvent::BreakDelivered { from, duration, .. } => {
-                Self::Break(*from, duration.as_micros())
+                Some(Self::Break(*from, duration.as_micros()))
             }
             TraceEvent::IdleDelivered { from, duration, .. } => {
-                Self::Idle(*from, duration.as_micros())
+                Some(Self::Idle(*from, duration.as_micros()))
             }
-            TraceEvent::ByteStarted { from, byte, .. } => Self::Byte(*from, *byte),
-            TraceEvent::ByteCompleted { from, byte, .. } => Self::Byte(*from, *byte),
-            TraceEvent::ReadStarted { endpoint, .. } => {
-                Self::Read(*endpoint, SemanticBusEvent::Timeout)
-            }
+            TraceEvent::ByteStarted { .. } | TraceEvent::ReadStarted { .. } => None,
+            TraceEvent::ByteCompleted { from, byte, .. } => Some(Self::Byte(*from, *byte)),
             TraceEvent::ReadCompleted {
                 endpoint, event, ..
-            } => Self::Read(*endpoint, SemanticBusEvent::from(*event)),
+            } => Some(Self::Read(*endpoint, SemanticBusEvent::from(*event))),
             TraceEvent::FaultApplied {
                 endpoint,
                 ordinal,
                 fault,
                 ..
-            } => Self::Fault(*endpoint, *ordinal, SemanticFault::from(*fault)),
-            TraceEvent::Contention { endpoint, .. } => Self::Contention(*endpoint),
+            } => Some(Self::Fault(
+                *endpoint,
+                *ordinal,
+                SemanticFault::from(*fault),
+            )),
+            TraceEvent::Contention { endpoint, .. } => Some(Self::Contention(*endpoint)),
         }
     }
 }
@@ -1929,6 +1944,11 @@ impl Simulation {
         for pending_sensor in pending_sensors {
             sensors.push(pending_sensor.attach(&mut inner, Rc::clone(&shared))?);
         }
+        if inner.trace.events.len() > limits.max_trace_events {
+            return Err(SimError::TraceLimitExceeded {
+                limit: limits.max_trace_events,
+            });
+        }
         drop(inner);
         Ok(Self {
             recorder_endpoint: SimEndpoint::new(recorder_id, Rc::clone(&shared)),
@@ -1951,6 +1971,11 @@ impl Simulation {
         F: for<'a> AsyncFnOnce(&'a mut AsyncRecorder<SimEndpoint>) -> Result<T, E>,
         E: From<SimError> + From<sdi12_recorder::Error<SimError>>,
     {
+        let trace_limit = self.limits.max_trace_events;
+        let shared_for_limits = Rc::clone(&self.shared);
+        if let Err(error) = check_trace_limit(&shared_for_limits, trace_limit) {
+            return Err(E::from(error));
+        }
         let recorder_endpoint = self.recorder_endpoint.clone();
         let mut recorder = AsyncRecorder::new(recorder_endpoint);
         let recorder_future = operation(&mut recorder);
@@ -1979,6 +2004,9 @@ impl Simulation {
                     Poll::Pending => {}
                 }
             }
+            if let Err(error) = check_trace_limit(&shared_for_limits, trace_limit) {
+                return Err(E::from(error));
+            }
             if let Some(result) = recorder_result.take() {
                 let stop_at = self.shared.borrow().now;
                 if let Err(error) = self
@@ -1986,6 +2014,9 @@ impl Simulation {
                     .borrow_mut()
                     .push_trace(TraceEvent::SimulationStop { at: stop_at })
                 {
+                    return Err(E::from(error));
+                }
+                if let Err(error) = check_trace_limit(&shared_for_limits, trace_limit) {
                     return Err(E::from(error));
                 }
                 drop(responder_futures);
@@ -2986,7 +3017,7 @@ mod tests {
             panic!("{error:?}\n{}", sim.trace().pretty());
         }
         assert_eq!(vendor.unwrap(), "SDI12SIM");
-        assert_eq!(sim.trace().semantic().format_version(), 1);
+        assert_eq!(sim.trace().semantic().format_version(), 2);
     }
 
     #[test]
@@ -3006,6 +3037,47 @@ mod tests {
         }
 
         assert_eq!(run_once(), run_once());
+    }
+
+    #[test]
+    fn semantic_projection_uses_completed_events_only() {
+        let address = Address::zero();
+        let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(address))
+            .trace(Trace::in_memory())
+            .build();
+
+        let _: Result<String, SimError> = sim.run(async |recorder| {
+            let identification = recorder.identify(address, &mut ident_buf).await?;
+            Ok::<_, SimError>(identification.vendor.to_owned())
+        });
+
+        let trace = sim.trace();
+        let projection = trace.semantic();
+        let completed_bytes = trace
+            .events()
+            .iter()
+            .filter(|event| matches!(event, TraceEvent::ByteCompleted { .. }))
+            .count();
+        let completed_reads = trace
+            .events()
+            .iter()
+            .filter(|event| matches!(event, TraceEvent::ReadCompleted { .. }))
+            .count();
+        let semantic_bytes = projection
+            .events
+            .iter()
+            .filter(|event| matches!(event, SemanticTraceEvent::Byte(_, _)))
+            .count();
+        let semantic_reads = projection
+            .events
+            .iter()
+            .filter(|event| matches!(event, SemanticTraceEvent::Read(_, _)))
+            .count();
+
+        assert_eq!(semantic_bytes, completed_bytes);
+        assert_eq!(semantic_reads, completed_reads);
     }
 
     #[test]
@@ -3261,5 +3333,38 @@ mod tests {
         });
 
         assert!(matches!(result, Err(SimError::Stalled)));
+    }
+
+    #[test]
+    fn run_limits_enforce_trace_event_cap() {
+        let address = Address::zero();
+        let build_error = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(address))
+            .limits(RunLimits {
+                max_trace_events: 2,
+                ..RunLimits::default()
+            })
+            .try_build();
+        assert!(matches!(
+            build_error,
+            Err(SimError::TraceLimitExceeded { limit: 2 })
+        ));
+
+        let mut ident_buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(scaffold::StaticSensor::minimal(address))
+            .limits(RunLimits {
+                max_trace_events: 4,
+                ..RunLimits::default()
+            })
+            .build();
+        let result: Result<(), SimError> = sim.run(async |recorder| {
+            let _identification = recorder.identify(address, &mut ident_buf).await?;
+            Ok::<_, SimError>(())
+        });
+        assert!(matches!(
+            result,
+            Err(SimError::TraceLimitExceeded { limit: 4 })
+        ));
     }
 }
