@@ -937,6 +937,9 @@ where
             let packet = self.read_binary_packet(session.address, index, buf)?;
             packets += 1;
             if packet.data_type == BinaryDataType::InvalidRequest && packet.payload.is_empty() {
+                if values.len() < usize::from(session.status.count) {
+                    return Err(Error::MeasurementAborted);
+                }
                 break;
             }
             if let Some(expected) = data_type {
@@ -1947,6 +1950,9 @@ where
             let packet = self.read_binary_packet(session.address, index, buf).await?;
             packets += 1;
             if packet.data_type == BinaryDataType::InvalidRequest && packet.payload.is_empty() {
+                if values.len() < usize::from(session.status.count) {
+                    return Err(Error::MeasurementAborted);
+                }
                 break;
             }
             if let Some(expected) = data_type {
@@ -4264,6 +4270,28 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, Error::TooManyValues);
+    }
+
+    #[test]
+    fn binary_collection_reports_measurement_aborted_on_empty_invalid_packet_before_count() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000001\r\n");
+
+        let mut packet: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_packet(address, BinaryDataType::InvalidRequest, &[], &mut packet)
+            .unwrap();
+        bus.push_bytes(packet.as_slice());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+        let error = recorder
+            .collect_binary::<4, 4, 32>(address, &mut buf)
+            .unwrap_err();
+
+        assert_eq!(error, Error::MeasurementAborted);
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
     }
 
     #[test]

@@ -348,6 +348,349 @@ impl AsyncSensorHandler for NeverReadySensor {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct HighVolumeAsciiFragmentSensor {
+    address: Address,
+    seconds: u16,
+    ready_calls: u8,
+    ready_after: u8,
+}
+
+impl HighVolumeAsciiFragmentSensor {
+    pub const fn new(address: Address) -> Self {
+        Self {
+            address,
+            seconds: 0,
+            ready_calls: 0,
+            ready_after: 0,
+        }
+    }
+
+    pub const fn delayed(address: Address, ready_after: u8) -> Self {
+        Self {
+            address,
+            seconds: 1,
+            ready_calls: 0,
+            ready_after,
+        }
+    }
+}
+
+impl AsyncSensorHandler for HighVolumeAsciiFragmentSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "HVASCII ",
+            model: "FRAG01",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::HighVolumeAscii => MeasurementPlan {
+                seconds: self.seconds,
+                count: 4,
+            },
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn measurement_ready(&mut self, _kind: MeasurementKind) -> Result<bool, Self::Error> {
+        if self.ready_after == 0 {
+            return Ok(true);
+        }
+        self.ready_calls = self.ready_calls.saturating_add(1);
+        Ok(self.ready_calls >= self.ready_after)
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        if !matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
+            return Ok(());
+        }
+        let value = match request.index {
+            0 => Some("+1.0"),
+            1 => Some("+2.0"),
+            2 => Some("+3.0"),
+            3 => Some("+4.0"),
+            _ => None,
+        };
+        if let Some(value) = value {
+            out.push(AsciiValue::new(value).expect("fixture value is valid"))
+                .ok();
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HighVolumeAsciiBoundarySensor {
+    address: Address,
+}
+
+impl HighVolumeAsciiBoundarySensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for HighVolumeAsciiBoundarySensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "HVASCII ",
+            model: "BOUND1",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::HighVolumeAscii => MeasurementPlan::immediate(999),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) && request.index == 998 {
+            out.push(AsciiValue::new("+998").expect("fixture value is valid"))
+                .ok();
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MixedBinaryTypeSensor {
+    address: Address,
+}
+
+impl MixedBinaryTypeSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for MixedBinaryTypeSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "HVBINARY",
+            model: "MIX001",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::HighVolumeBinary => MeasurementPlan::immediate(10),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        request: BinaryDataRequest,
+        out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        out.clear();
+        if !matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) {
+            return Ok(BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            });
+        }
+        let data_type = match request.index {
+            0 => {
+                out.push((-2i8) as u8).ok();
+                BinaryDataType::I8
+            }
+            1 => {
+                out.push(250u8).ok();
+                BinaryDataType::U8
+            }
+            2 => {
+                out.extend_from_slice(&(-300i16).to_le_bytes()).ok();
+                BinaryDataType::I16
+            }
+            3 => {
+                out.extend_from_slice(&65000u16.to_le_bytes()).ok();
+                BinaryDataType::U16
+            }
+            4 => {
+                out.extend_from_slice(&(-70_000i32).to_le_bytes()).ok();
+                BinaryDataType::I32
+            }
+            5 => {
+                out.extend_from_slice(&70_000u32.to_le_bytes()).ok();
+                BinaryDataType::U32
+            }
+            6 => {
+                out.extend_from_slice(&(-5_000_000_000i64).to_le_bytes())
+                    .ok();
+                BinaryDataType::I64
+            }
+            7 => {
+                out.extend_from_slice(&5_000_000_000u64.to_le_bytes()).ok();
+                BinaryDataType::U64
+            }
+            8 => {
+                out.extend_from_slice(&1.25f32.to_le_bytes()).ok();
+                BinaryDataType::F32
+            }
+            9 => {
+                out.extend_from_slice(&(-2.5f64).to_le_bytes()).ok();
+                BinaryDataType::F64
+            }
+            _ => BinaryDataType::InvalidRequest,
+        };
+        Ok(BinaryDataInfo { data_type })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MaxBinaryPayloadSensor {
+    address: Address,
+}
+
+impl MaxBinaryPayloadSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for MaxBinaryPayloadSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "HVBINARY",
+            model: "MAX001",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::HighVolumeBinary => MeasurementPlan::immediate(500),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        request: BinaryDataRequest,
+        out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        out.clear();
+        if !matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) || request.index != 0 {
+            return Ok(BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            });
+        }
+        for value in 0i16..500 {
+            out.extend_from_slice(&value.to_le_bytes()).ok();
+        }
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::I16,
+        })
+    }
+}
+
 impl AsyncSensorHandler for ContinuousMetadataSensor {
     type Error = Infallible;
 

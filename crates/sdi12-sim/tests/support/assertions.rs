@@ -1,3 +1,4 @@
+use sdi12_bus::FrameMode;
 use sdi12_sim::{Trace, TraceEvent};
 
 pub fn assert_endpoint_silent(trace: &Trace, endpoint: usize) {
@@ -42,6 +43,69 @@ pub fn assert_recorder_command_bytes(trace: &Trace, expected: &[u8]) {
         "recorder bytes should contain {:?}, got {:?}\n{}",
         String::from_utf8_lossy(expected),
         String::from_utf8_lossy(&actual),
+        trace.pretty()
+    );
+}
+
+pub fn assert_recorder_command_bytes_with_mode(trace: &Trace, expected: &[u8], mode: FrameMode) {
+    assert_endpoint_byte_sequence_with_mode(trace, 0, expected, mode);
+}
+
+pub fn assert_endpoint_byte_sequence_with_mode(
+    trace: &Trace,
+    endpoint: usize,
+    expected: &[u8],
+    mode: FrameMode,
+) {
+    let actual: Vec<(u8, FrameMode)> = trace
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            TraceEvent::ByteCompleted {
+                from,
+                byte,
+                mode: actual_mode,
+                ..
+            } if *from == endpoint => Some((*byte, *actual_mode)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        expected.is_empty()
+            || actual.windows(expected.len()).any(|window| {
+                window
+                    .iter()
+                    .map(|(byte, actual_mode)| (*byte, *actual_mode))
+                    .eq(expected.iter().copied().map(|byte| (byte, mode)))
+            }),
+        "endpoint {endpoint} bytes should contain {:?} in {mode:?}, got {:?}\n{}",
+        String::from_utf8_lossy(expected),
+        actual,
+        trace.pretty()
+    );
+}
+
+pub fn assert_endpoint_completed_byte_with_mode(trace: &Trace, endpoint: usize, mode: FrameMode) {
+    assert!(
+        trace.events().iter().any(|event| matches!(
+            event,
+            TraceEvent::ByteCompleted {
+                from,
+                mode: actual_mode,
+                ..
+            } if *from == endpoint && *actual_mode == mode
+        )),
+        "endpoint {endpoint} should complete at least one byte in {mode:?}\n{}",
+        trace.pretty()
+    );
+}
+
+pub fn assert_endpoint_bytes_absent(trace: &Trace, endpoint: usize, needle: &[u8]) {
+    assert_eq!(
+        count_endpoint_byte_sequence(trace, endpoint, needle),
+        0,
+        "endpoint {endpoint} bytes should not contain {:?}\n{}",
+        String::from_utf8_lossy(needle),
         trace.pretty()
     );
 }
