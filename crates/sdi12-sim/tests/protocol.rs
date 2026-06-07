@@ -1037,6 +1037,18 @@ fn serde_trace_projection_is_byte_stable_across_runs() {
     let encoded = serde_json::to_string(&plan).unwrap();
     let decoded: FaultPlan = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, plan);
+
+    #[cfg(feature = "conformance")]
+    {
+        let address = Address::zero();
+        let report = check_sensor(
+            || StaticSensor::minimal(address),
+            SensorConformancePlan::new(address),
+        );
+        let encoded = serde_json::to_string(&report).unwrap();
+        let decoded: sdi12_sim::conformance::SensorReport = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, report);
+    }
 }
 
 #[cfg(feature = "conformance")]

@@ -2605,6 +2605,7 @@ pub mod conformance {
     use sdi12_core::MeasurementKind;
 
     #[derive(Debug, Clone, Eq, PartialEq)]
+    #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     pub struct SensorConformancePlan {
         pub address: Address,
         pub ascii_measurement: Option<MeasurementKind>,
@@ -2625,6 +2626,7 @@ pub mod conformance {
     }
 
     #[derive(Debug, Clone, Eq, PartialEq)]
+    #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     pub struct SensorReport {
         checks: std::vec::Vec<CheckResult>,
     }
@@ -2648,7 +2650,7 @@ pub mod conformance {
 
         fn push(&mut self, name: &'static str, result: Result<(), SimError>) {
             self.checks.push(CheckResult {
-                name,
+                name: name.to_owned(),
                 status: match result {
                     Ok(()) => CheckStatus::Passed,
                     Err(error) => CheckStatus::Failed(error.to_string()),
@@ -2658,23 +2660,25 @@ pub mod conformance {
 
         fn skip(&mut self, name: &'static str, reason: &'static str) {
             self.checks.push(CheckResult {
-                name,
-                status: CheckStatus::Skipped(reason),
+                name: name.to_owned(),
+                status: CheckStatus::Skipped(reason.to_owned()),
             });
         }
     }
 
     #[derive(Debug, Clone, Eq, PartialEq)]
+    #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     pub struct CheckResult {
-        pub name: &'static str,
+        pub name: String,
         pub status: CheckStatus,
     }
 
     #[derive(Debug, Clone, Eq, PartialEq)]
+    #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     pub enum CheckStatus {
         Passed,
         Failed(String),
-        Skipped(&'static str),
+        Skipped(String),
     }
 
     pub fn check_sensor<F, H>(mut factory: F, plan: SensorConformancePlan) -> SensorReport
