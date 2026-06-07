@@ -25,6 +25,57 @@
 //! interrupt latency, or a specific adapter's analog collision behavior. Passing
 //! simulation is a reason to proceed to hardware validation, not a replacement
 //! for it.
+//!
+//! # Host-Local Development
+//!
+//! Build sensor firmware logic by implementing `sdi12_sensor::AsyncSensorHandler`
+//! or `sdi12_sensor::SensorHandler`, attach it with
+//! [`SimulationBuilder::sensor`] or [`SimulationBuilder::blocking_sensor`], and
+//! drive it with the real `sdi12_recorder::AsyncRecorder` provided to
+//! [`Simulation::run`]. The same handler logic can later live behind a thin
+//! target wrapper for an MCU or Linux adapter.
+//!
+//! The package examples are compile-checked starting points:
+//!
+//! - `byo_sensor`: define a custom virtual sensor handler.
+//! - `byo_logger`: run recorder/logger logic against virtual sensors.
+//! - `fault_injection`: add deterministic wire faults.
+//! - `golden_trace`: compare stable semantic traces.
+//!
+//! # Traces and Faults
+//!
+//! [`Trace`] records detailed diagnostic events for debugging. Use
+//! [`Trace::semantic`] to produce a [`TraceProjection`] for golden tests, because
+//! projections keep stable wire-level facts while diagnostic traces may grow new
+//! detail over time. [`Trace::bounded`] makes trace growth a hard simulator error
+//! instead of silently dropping events.
+//!
+//! [`FaultPlan`] injects deterministic wire-level faults by endpoint, event
+//! ordinal, virtual time, frame mode, or byte value. Faults do not fabricate
+//! protocol responses; they alter delivered bus events while the real recorder
+//! and responder state machines continue to run.
+//!
+//! # Self Echo
+//!
+//! The default [`SelfEchoMode::Suppress`] models a logical half-duplex bus where
+//! an endpoint does not receive its own transmitted bytes. Use
+//! [`SelfEchoMode::Echo`] when testing logic that must tolerate adapters whose
+//! receive path echoes local transmission.
+//!
+//! # FakeBus Versus Simulation
+//!
+//! `sdi12_bus::fake::FakeBus` remains the one-sided scripted test tool for small
+//! parser/encoder and workflow tests. `sdi12-sim` is for integration tests where
+//! a real recorder and one or more real responders interact through virtual
+//! endpoints, timing, break/idle synthesis, contention, and faults.
+//!
+//! # Async and Hardware Handoff
+//!
+//! The primary engine is async-first and deterministic. A blocking loopback
+//! engine is deliberately absent until it can provide the same no-hang and
+//! determinism guarantees. Simulation success should be followed by real
+//! adapter validation; see the workspace hardware and platform validation docs
+//! for electrical and target-specific checks.
 
 #![deny(unsafe_code)]
 #![allow(async_fn_in_trait)]
