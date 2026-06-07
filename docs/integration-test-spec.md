@@ -652,17 +652,22 @@ Cover:
 
 - Default self-echo suppression.
 - `SelfEchoMode::Echo` where an endpoint hears its own transmitted bytes.
-- Recorder behavior under echo-on, proving local echoed command bytes do not
-  get mistaken for sensor responses in representative transactions.
+- Recorder behavior under default suppression, proving local transmitted bytes
+  do not get mistaken for sensor responses in representative transactions.
+- Raw echo-on behavior as an adapter boundary: without adapter-level echo
+  filtering or a future explicit echo-aware recorder surface, the generic
+  recorder is allowed to see local echo as ordinary bus input and fail/retry.
 - Echo behavior near break, mark, and no-break data windows, especially that
   local echo changes endpoint receive events without creating fake service
   requests or data responses.
 
 Required oracles:
 
-- Echo mode changes receive-path behavior without changing protocol semantics.
-- Tests assert both trace-visible local echo and successful recorder/sensor
-  conversation.
+- Default suppression keeps representative recorder/sensor conversations
+  successful and free of trace-visible recorder-local break/command echo.
+- Echo mode changes receive-path behavior and surfaces trace-visible local echo.
+- Tests must not claim that the plain generic recorder can distinguish local
+  echo from an identical remote byte without adapter help.
 
 ## Fault And Adversarial Matrix
 

@@ -662,7 +662,11 @@ Broadcast behavior:
 - The default mode should suppress self-echo because `SimEndpoint` models a
   logical bus receive path, not a raw UART RX pin. A second mode must allow an
   endpoint to hear its own transmitted bytes so logger/sensor logic can be
-  tested against half-duplex adapters that echo local transmission.
+  tested against half-duplex adapters that echo local transmission. Generic
+  recorder transactions should not be treated as echo-filtering tests unless an
+  adapter or explicit recorder surface filters local echo; otherwise identical
+  local and remote bytes are deliberately indistinguishable at the bus trait
+  boundary.
 - Address filtering remains responder logic, not wire logic.
 
 Contention behavior:

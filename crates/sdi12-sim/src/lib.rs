@@ -60,7 +60,10 @@
 //! The default [`SelfEchoMode::Suppress`] models a logical half-duplex bus where
 //! an endpoint does not receive its own transmitted bytes. Use
 //! [`SelfEchoMode::Echo`] when testing logic that must tolerate adapters whose
-//! receive path echoes local transmission.
+//! receive path echoes local transmission. Generic recorder APIs cannot infer
+//! whether an echoed byte or break came from the local adapter or a remote
+//! sensor, so raw echo mode is an adapter/filtering test surface rather than a
+//! guarantee that unfiltered recorder transactions remain successful.
 //!
 //! # FakeBus Versus Simulation
 //!

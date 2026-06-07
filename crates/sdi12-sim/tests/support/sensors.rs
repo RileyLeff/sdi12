@@ -1,6 +1,7 @@
 use core::convert::Infallible;
 
 use heapless::Vec as HVec;
+use sdi12_bus::Duration;
 use sdi12_core::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version};
 use sdi12_sensor::{
     AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
@@ -34,6 +35,77 @@ impl AsyncSensorHandler for RefusingAddressSensor {
             compatibility: Version::new(1, 4),
             vendor: "ADDRREFU",
             model: "REF001",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan::unavailable())
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        _request: BinaryDataRequest,
+        _out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::InvalidRequest,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuietAddressSensor {
+    address: Address,
+}
+
+impl QuietAddressSensor {
+    pub const fn new(address: Address) -> Self {
+        Self { address }
+    }
+}
+
+impl AsyncSensorHandler for QuietAddressSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn set_address(&mut self, new_address: Address) -> Result<Address, Self::Error> {
+        self.address = new_address;
+        Ok(self.address)
+    }
+
+    fn address_change_quiet_period(&self, _address: Address) -> Option<Duration> {
+        Some(sdi12_sensor::ADDRESS_CHANGE_QUIET_PERIOD)
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "ADDRQUIE",
+            model: "QUIET1",
             sensor_version: "001",
             extra: "",
         }
