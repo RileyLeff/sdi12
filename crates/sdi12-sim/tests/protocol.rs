@@ -9,11 +9,12 @@ use sdi12_sensor::{
 #[cfg(feature = "conformance")]
 use sdi12_sim::conformance::{CheckStatus, SensorConformancePlan, check_sensor};
 use sdi12_sim::scaffold::{
-    ContinuousSensor, HighVolumeSensor, MemoryLogger, SlowSensor, StaticSensor, WeatherStation,
+    ContinuousSensor, FlakySensor, HighVolumeSensor, MemoryLogger, SlowSensor, StaticSensor,
+    WeatherStation,
 };
 use sdi12_sim::{
-    Fault, FaultPlan, SemanticBusEvent, SemanticFault, SemanticTraceEvent, SimError, Simulation,
-    Trace, TraceEvent,
+    Fault, FaultPlan, SelfEchoMode, SemanticBusEvent, SemanticFault, SemanticTraceEvent, SimError,
+    Simulation, Trace, TraceEvent,
 };
 
 struct OtherSensor {
@@ -701,6 +702,27 @@ fn public_api_collects_immediate_measurement() {
 }
 
 #[test]
+fn public_self_echo_mode_exposes_local_transmission_to_recorder() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .self_echo(SelfEchoMode::Echo)
+        .trace(Trace::in_memory())
+        .build();
+
+    let _result: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert!(sim.trace().semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Read(0, SemanticBusEvent::Byte(b'0'))
+    )));
+}
+
+#[test]
 fn public_api_collects_verification_data() {
     let address = Address::zero();
     let sensor = StaticSensor::minimal(address)
@@ -1184,6 +1206,52 @@ fn public_scaffold_high_volume_sensor_covers_ascii_and_binary() {
             BinaryValue::I16(3)
         ]
     );
+}
+
+#[test]
+fn public_scaffold_flaky_sensor_recovers_after_dropped_data() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(FlakySensor::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let first: Result<(), SimError> = sim.run(async |recorder| {
+        recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(())
+    });
+    assert!(matches!(first, Err(SimError::RecorderMeasurementAborted)));
+
+    buf.clear();
+    let second: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+    assert_eq!(second.unwrap(), vec!["+7.0".to_owned()]);
 }
 
 #[test]
