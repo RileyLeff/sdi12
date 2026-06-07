@@ -9,6 +9,7 @@ description = "Deterministic host-side SDI-12 simulation"
 [features]
 default = ["scaffold"]
 scaffold = []
+conformance = []
 serde = ["dep:serde", "sdi12-core/serde"]
 
 [dependencies]

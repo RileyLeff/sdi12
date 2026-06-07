@@ -2316,6 +2316,155 @@ pub mod scaffold {
     }
 }
 
+#[cfg(feature = "conformance")]
+pub mod conformance {
+    use super::*;
+    use sdi12_core::MeasurementKind;
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct SensorConformancePlan {
+        pub address: Address,
+        pub ascii_measurement: Option<MeasurementKind>,
+    }
+
+    impl SensorConformancePlan {
+        pub const fn new(address: Address) -> Self {
+            Self {
+                address,
+                ascii_measurement: None,
+            }
+        }
+
+        pub const fn ascii_measurement(mut self, kind: MeasurementKind) -> Self {
+            self.ascii_measurement = Some(kind);
+            self
+        }
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct SensorReport {
+        checks: std::vec::Vec<CheckResult>,
+    }
+
+    impl SensorReport {
+        pub fn checks(&self) -> &[CheckResult] {
+            &self.checks
+        }
+
+        pub fn is_clean(&self) -> bool {
+            self.checks
+                .iter()
+                .all(|check| matches!(check.status, CheckStatus::Passed | CheckStatus::Skipped(_)))
+        }
+
+        fn new() -> Self {
+            Self {
+                checks: std::vec::Vec::new(),
+            }
+        }
+
+        fn push(&mut self, name: &'static str, result: Result<(), SimError>) {
+            self.checks.push(CheckResult {
+                name,
+                status: match result {
+                    Ok(()) => CheckStatus::Passed,
+                    Err(error) => CheckStatus::Failed(error.to_string()),
+                },
+            });
+        }
+
+        fn skip(&mut self, name: &'static str, reason: &'static str) {
+            self.checks.push(CheckResult {
+                name,
+                status: CheckStatus::Skipped(reason),
+            });
+        }
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct CheckResult {
+        pub name: &'static str,
+        pub status: CheckStatus,
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub enum CheckStatus {
+        Passed,
+        Failed(String),
+        Skipped(&'static str),
+    }
+
+    pub fn check_sensor<F, H>(mut factory: F, plan: SensorConformancePlan) -> SensorReport
+    where
+        F: FnMut() -> H,
+        H: AsyncSensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
+        let mut report = SensorReport::new();
+        report.push(
+            "software-identification",
+            check_identification(factory(), plan.address),
+        );
+        if let Some(kind) = plan.ascii_measurement {
+            report.push(
+                "software-ascii-measurement",
+                check_ascii_measurement(factory(), plan.address, kind),
+            );
+        } else {
+            report.skip(
+                "software-ascii-measurement",
+                "no measurement kind configured",
+            );
+        }
+        report
+    }
+
+    pub fn check_identification<H>(sensor: H, address: Address) -> Result<(), SimError>
+    where
+        H: AsyncSensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
+        let mut buf = heapless::Vec::<u8, 64>::new();
+        let mut sim = Simulation::builder()
+            .sensor(sensor)
+            .trace(Trace::bounded(256))
+            .build();
+        sim.run(async |recorder| {
+            let identification = recorder.identify(address, &mut buf).await?;
+            if identification.address == address {
+                Ok::<_, SimError>(())
+            } else {
+                Err(SimError::RecorderUnexpectedAddress {
+                    expected: address,
+                    actual: identification.address,
+                })
+            }
+        })
+    }
+
+    pub fn check_ascii_measurement<H>(
+        sensor: H,
+        address: Address,
+        kind: MeasurementKind,
+    ) -> Result<(), SimError>
+    where
+        H: AsyncSensorHandler + 'static,
+        H::Error: Into<SimError> + 'static,
+    {
+        let mut buf = heapless::Vec::<u8, 128>::new();
+        let mut sim = Simulation::builder()
+            .sensor(sensor)
+            .trace(Trace::bounded(512))
+            .build();
+        sim.run(async |recorder| {
+            let _data = recorder
+                .collect_ascii::<16, 16, 128>(address, kind, &mut buf)
+                .await?;
+            Ok::<_, SimError>(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

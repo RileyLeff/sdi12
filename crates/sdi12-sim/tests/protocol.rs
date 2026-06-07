@@ -5,6 +5,8 @@ use sdi12_sensor::{
     AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
     MeasurementPlan, SensorHandler,
 };
+#[cfg(feature = "conformance")]
+use sdi12_sim::conformance::{CheckStatus, SensorConformancePlan, check_sensor};
 use sdi12_sim::scaffold::{
     ContinuousSensor, HighVolumeSensor, MemoryLogger, SlowSensor, StaticSensor, WeatherStation,
 };
@@ -570,4 +572,48 @@ fn public_api_records_deterministic_faults() {
         event,
         SemanticTraceEvent::Fault(1, 3, SemanticFault::ParityError)
     )));
+}
+
+#[cfg(feature = "conformance")]
+#[test]
+fn conformance_report_passes_supported_static_sensor() {
+    let address = Address::zero();
+    let plan =
+        SensorConformancePlan::new(address).ascii_measurement(MeasurementKind::Measurement {
+            index: 0,
+            crc: false,
+        });
+
+    let report = check_sensor(
+        || {
+            StaticSensor::minimal(address)
+                .with_ascii_values(["+1.0"])
+                .unwrap()
+        },
+        plan,
+    );
+
+    assert!(report.is_clean());
+    assert_eq!(report.checks().len(), 2);
+}
+
+#[cfg(feature = "conformance")]
+#[test]
+fn conformance_report_records_software_failures() {
+    let address = Address::zero();
+    let plan =
+        SensorConformancePlan::new(address).ascii_measurement(MeasurementKind::Measurement {
+            index: 0,
+            crc: false,
+        });
+
+    let report = check_sensor(|| StaticSensor::minimal(address), plan);
+
+    assert!(!report.is_clean());
+    assert!(
+        report
+            .checks()
+            .iter()
+            .any(|check| matches!(check.status, CheckStatus::Failed(_)))
+    );
 }
