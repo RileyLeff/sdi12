@@ -1228,6 +1228,8 @@ impl SimEndpoint {
             let mut inner = shared.borrow_mut();
             let now = inner.now;
             while let Some(event) = inner.endpoints[endpoint].inbox.front().copied() {
+                let no_break_command_started =
+                    no_break_command_started_before_deadline(event, no_break_until);
                 if event.completed_at <= now {
                     if matches!(event.event, BusEvent::Idle(_)) {
                         inner.endpoints[endpoint].inbox.pop_front();
@@ -1236,16 +1238,17 @@ impl SimEndpoint {
                     if matches!(event.event, BusEvent::Break(_)) {
                         return Poll::Ready(Ok(ResponderInput::Break));
                     }
-                    if no_break_until.is_some_and(|until| now < until)
-                        && command_event_can_start_without_break(event.event)
-                    {
+                    if no_break_command_started {
                         return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
                     }
                     inner.endpoints[endpoint].inbox.pop_front();
                     continue;
-                } else {
-                    inner.register_deadline(event.completed_at);
                 }
+                if no_break_command_started {
+                    inner.register_deadline(event.completed_at);
+                    return Poll::Pending;
+                }
+                inner.register_deadline(event.completed_at);
                 break;
             }
             if let Some(wake) = service_request_wake.filter(|wake| now >= wake.at()) {
@@ -2341,6 +2344,14 @@ fn command_event_can_start_without_break(event: BusEvent) -> bool {
     )
 }
 
+fn no_break_command_started_before_deadline(
+    event: InboxEvent,
+    no_break_until: Option<Duration>,
+) -> bool {
+    no_break_until.is_some_and(|until| event.started_at < until)
+        && command_event_can_start_without_break(event.event)
+}
+
 fn next_responder_deadline(
     now: Duration,
     no_break_until: Option<Duration>,
@@ -3248,6 +3259,46 @@ mod tests {
             )
             .unwrap(),
             Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED))
+        );
+    }
+
+    #[test]
+    fn no_break_dispatch_honors_byte_start_time_at_window_boundary() {
+        let address = Address::zero();
+        let no_break_until = Duration::from_millis(10).saturating_add(IDLE_BEFORE_BREAK_REQUIRED);
+        let byte_start = no_break_until.saturating_sub(Duration::from_micros(BYTE_TIME_7E1_US / 2));
+        let byte_completed = byte_start.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
+        assert!(byte_start < no_break_until);
+        assert!(byte_completed > no_break_until);
+
+        let shared = Rc::new(RefCell::new(Inner::new(
+            Trace::in_memory(),
+            FaultPlan::new(),
+            SelfEchoMode::Suppress,
+        )));
+        let endpoint_id = {
+            let mut inner = shared.borrow_mut();
+            inner.attach_endpoint(None).unwrap();
+            let endpoint_id = inner.attach_endpoint(Some(address)).unwrap();
+            inner.endpoints[endpoint_id].inbox.push_back(InboxEvent {
+                event: BusEvent::Byte(address.as_byte()),
+                started_at: byte_start,
+                completed_at: byte_completed,
+            });
+            inner.advance_to(no_break_until).unwrap();
+            endpoint_id
+        };
+
+        let mut endpoint = SimEndpoint::new(endpoint_id, Rc::clone(&shared));
+        let mut input = Box::pin(endpoint.wait_for_responder_input(Some(no_break_until), None));
+        let waker = noop_waker();
+        let mut context = Context::from_waker(&waker);
+
+        assert!(input.as_mut().poll(&mut context).is_pending());
+        shared.borrow_mut().advance_to(byte_completed).unwrap();
+        assert_eq!(
+            input.as_mut().poll(&mut context),
+            Poll::Ready(Ok(ResponderInput::NoBreakCommand))
         );
     }
 
