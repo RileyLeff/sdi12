@@ -468,6 +468,7 @@ pub enum SemanticBusEvent {
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub enum SemanticFault {
     DropByte,
+    DelayByte(u64),
     ParityError,
     FramingError,
     BusContention,
@@ -544,6 +545,7 @@ impl From<Fault> for SemanticFault {
     fn from(value: Fault) -> Self {
         match value {
             Fault::DropByte => Self::DropByte,
+            Fault::DelayByte { micros } => Self::DelayByte(micros),
             Fault::ParityError => Self::ParityError,
             Fault::FramingError => Self::FramingError,
             Fault::BusContention => Self::BusContention,
@@ -557,6 +559,7 @@ impl From<Fault> for SemanticFault {
 #[non_exhaustive]
 pub enum Fault {
     DropByte,
+    DelayByte { micros: u64 },
     ParityError,
     FramingError,
     BusContention,
@@ -843,9 +846,19 @@ impl Inner {
     }
 
     fn deliver_bus_event(&mut self, from: usize, event: BusEvent, completed_at: Duration) {
+        self.deliver_bus_event_at(from, event, self.now, completed_at);
+    }
+
+    fn deliver_bus_event_at(
+        &mut self,
+        from: usize,
+        event: BusEvent,
+        started_at: Duration,
+        completed_at: Duration,
+    ) {
         let inbox_event = InboxEvent {
             event,
-            started_at: self.now,
+            started_at,
             completed_at,
         };
         for (endpoint, state) in self.endpoints.iter_mut().enumerate() {
@@ -1158,6 +1171,7 @@ impl AsyncWriteByte for SimEndpoint {
                 } else {
                     match fault {
                         Some(Fault::DropByte | Fault::ForceTimeout) => None,
+                        Some(Fault::DelayByte { .. }) => Some(BusEvent::Byte(byte)),
                         Some(Fault::ParityError) => Some(BusEvent::ParityError),
                         Some(Fault::FramingError) => Some(BusEvent::FramingError),
                         Some(Fault::BusContention) => Some(BusEvent::BusContention),
@@ -1175,7 +1189,18 @@ impl AsyncWriteByte for SimEndpoint {
                     }
                 }
                 if let Some(event) = delivered {
-                    inner.deliver_bus_event(endpoint, event, completed_at);
+                    match fault {
+                        Some(Fault::DelayByte { micros }) if !contention => {
+                            let delay = Duration::from_micros(micros);
+                            inner.deliver_bus_event_at(
+                                endpoint,
+                                event,
+                                now.saturating_add(delay),
+                                completed_at.saturating_add(delay),
+                            );
+                        }
+                        _ => inner.deliver_bus_event(endpoint, event, completed_at),
+                    }
                 }
                 if let Err(error) = inner.push_trace(TraceEvent::ByteStarted {
                     at: now,
