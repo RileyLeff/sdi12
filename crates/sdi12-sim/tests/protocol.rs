@@ -13,7 +13,7 @@ use sdi12_sim::scaffold::{
 };
 use sdi12_sim::{
     Fault, FaultPlan, SemanticBusEvent, SemanticFault, SemanticTraceEvent, SimError, Simulation,
-    Trace,
+    Trace, TraceEvent,
 };
 
 struct OtherSensor {
@@ -137,6 +137,199 @@ impl AsyncSensorHandler for ExtendedTextSensor {
         out.push("first").ok();
         out.push("second").ok();
         Ok(true)
+    }
+}
+
+struct LongExtendedTextSensor {
+    address: Address,
+}
+
+impl AsyncSensorHandler for LongExtendedTextSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "LONGTEXT",
+            model: "TXT070",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan::unavailable())
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        _request: BinaryDataRequest,
+        _out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::InvalidRequest,
+        })
+    }
+
+    async fn extended_text_lines<'a, const N: usize>(
+        &'a mut self,
+        body: &str,
+        out: &mut HVec<&'a str, N>,
+    ) -> Result<bool, Self::Error> {
+        if body != "XLONG" {
+            return Ok(false);
+        }
+        const FIRST: &str =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const SECOND: &str =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        out.clear();
+        out.push(FIRST).ok();
+        out.push(SECOND).ok();
+        Ok(true)
+    }
+}
+
+struct MaxBinarySensor {
+    address: Address,
+}
+
+impl AsyncSensorHandler for MaxBinarySensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "MAXBINARY",
+            model: "BINMAX",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(match kind {
+            MeasurementKind::HighVolumeBinary => MeasurementPlan::immediate(500),
+            _ => MeasurementPlan::unavailable(),
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        request: BinaryDataRequest,
+        out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        out.clear();
+        if !matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) {
+            return Ok(BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            });
+        }
+        for value in 0i16..500 {
+            out.extend_from_slice(&value.to_le_bytes()).ok();
+        }
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::I16,
+        })
+    }
+}
+
+struct NeverReadySensor {
+    address: Address,
+}
+
+impl AsyncSensorHandler for NeverReadySensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "NOTREADY",
+            model: "WAIT01",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan {
+            seconds: 1,
+            count: 1,
+        })
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn measurement_ready(&mut self, _kind: MeasurementKind) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        out.push(AsciiValue::new("+1").unwrap()).ok();
+        Ok(())
     }
 }
 
@@ -567,6 +760,95 @@ fn public_api_collects_delayed_measurement_after_service_request() {
     });
 
     assert_eq!(collected.unwrap(), (1, vec!["+9.99".to_owned()]));
+
+    let trace = sim.trace();
+    let events = trace.events();
+    let service_request_lf = events
+        .iter()
+        .enumerate()
+        .find_map(|(index, event)| {
+            if index < 2 {
+                return None;
+            }
+            let TraceEvent::ByteCompleted {
+                at,
+                from: 1,
+                byte: b'\n',
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let mut previous_sensor_bytes =
+                events[..index]
+                    .iter()
+                    .rev()
+                    .filter_map(|event| match event {
+                        TraceEvent::ByteCompleted { from: 1, byte, .. } => Some(*byte),
+                        _ => None,
+                    });
+            let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
+            let previous_address = previous_sensor_bytes.next() == Some(b'0');
+            (previous_address && previous_cr && at.as_micros() > 500_000).then_some(index)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "delayed measurement should emit a late service request frame\n{}",
+                trace.pretty()
+            )
+        });
+
+    let next_recorder_command = events
+        .iter()
+        .enumerate()
+        .skip(service_request_lf + 1)
+        .find_map(|(index, event)| {
+            matches!(
+                event,
+                TraceEvent::ByteStarted {
+                    from: 0,
+                    byte: b'0',
+                    ..
+                }
+            )
+            .then_some(index)
+        })
+        .expect("recorder should send D0 after the service request");
+    assert!(
+        !events[service_request_lf + 1..next_recorder_command]
+            .iter()
+            .any(|event| matches!(event, TraceEvent::BreakDelivered { from: 0, .. })),
+        "service-request D0 retrieval should use the no-break window"
+    );
+}
+
+#[test]
+fn public_api_reports_unobservable_service_request_readiness() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(NeverReadySensor { address })
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(matches!(
+        result,
+        Err(SimError::SensorServiceRequestNotReady { .. })
+    ));
 }
 
 #[test]
@@ -798,6 +1080,25 @@ fn public_api_reads_transparent_extended_text() {
 }
 
 #[test]
+fn public_api_reads_extended_text_larger_than_small_fixture_buffers() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 192>::new();
+    let mut sim = Simulation::builder()
+        .sensor(LongExtendedTextSensor { address })
+        .trace(Trace::in_memory())
+        .build();
+
+    let lengths: Result<Vec<usize>, SimError> = sim.run(async |recorder| {
+        let response = recorder
+            .transparent_extended_text::<4, 192>(b"0XLONG!", &mut buf)
+            .await?;
+        Ok::<_, SimError>(response.lines.iter().map(|line| line.len()).collect())
+    });
+
+    assert_eq!(lengths.unwrap(), vec![70, 70]);
+}
+
+#[test]
 fn public_scaffold_weather_station_reports_metadata() {
     let address = Address::zero();
     let mut buf = heapless::Vec::<u8, 128>::new();
@@ -883,6 +1184,28 @@ fn public_scaffold_high_volume_sensor_covers_ascii_and_binary() {
             BinaryValue::I16(3)
         ]
     );
+}
+
+#[test]
+fn public_api_collects_max_high_volume_binary_payload() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 1024>::new();
+    let mut sim = Simulation::builder()
+        .sensor(MaxBinarySensor { address })
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<BinaryValue>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_binary::<500, 500, 1024>(address, &mut buf)
+            .await?;
+        Ok::<_, SimError>(data.values.into_iter().collect())
+    });
+
+    let values = values.unwrap();
+    assert_eq!(values.len(), 500);
+    assert_eq!(values.first(), Some(&BinaryValue::I16(0)));
+    assert_eq!(values.last(), Some(&BinaryValue::I16(499)));
 }
 
 #[test]

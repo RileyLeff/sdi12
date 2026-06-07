@@ -87,8 +87,8 @@ use core::task::{Context, Poll, Waker};
 use sdi12_bus::{
     AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncFlush, AsyncMonotonicClock,
     AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent, AsyncWriteByte,
-    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, LineState, MARK_BEFORE_RESPONSE,
-    SENSOR_WAKE_MAX,
+    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
+    LineState, MARK_BEFORE_RESPONSE,
 };
 use sdi12_core::Address;
 use sdi12_recorder::AsyncRecorder;
@@ -105,6 +105,12 @@ use std::sync::Arc;
 use std::task::Wake;
 
 type ResponderFuture<'a> = Pin<Box<dyn Future<Output = Result<Infallible, SimError>> + 'a>>;
+
+const SIM_COMMAND_BYTES: usize = 256;
+const SIM_ASCII_RESPONSE_BYTES: usize = 16 * (sdi12_core::MAX_EXTENDED_TEXT_LINE_CHARS + 2) + 3;
+const SIM_BINARY_RESPONSE_BYTES: usize = sdi12_core::MAX_HIGH_VOLUME_BINARY_PAYLOAD + 6;
+const SERVICE_REQUEST_RESPONSE_BYTES: u64 = 3;
+const SERVICE_REQUEST_SCHEDULE_MARGIN: Duration = Duration::from_micros(2);
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 #[non_exhaustive]
@@ -127,6 +133,7 @@ pub enum SimError {
     RecorderTooManyValues,
     SensorProtocol(sdi12_core::Error),
     SensorTooLong,
+    SensorServiceRequestNotReady { at: Duration, deadline: Duration },
 }
 
 impl fmt::Display for SimError {
@@ -166,6 +173,12 @@ impl fmt::Display for SimError {
             Self::RecorderTooManyValues => f.write_str("recorder collected too many values"),
             Self::SensorProtocol(error) => write!(f, "sensor protocol error: {error}"),
             Self::SensorTooLong => f.write_str("sensor response exceeded configured capacity"),
+            Self::SensorServiceRequestNotReady { at, deadline } => write!(
+                f,
+                "sensor was not ready for a service request at {} us before deadline {} us",
+                at.as_micros(),
+                deadline.as_micros()
+            ),
         }
     }
 }
@@ -1009,11 +1022,24 @@ impl Inner {
         })
     }
 
-    fn mark_existing_byte_contention(&mut self, from: usize) {
-        for (endpoint, state) in self.endpoints.iter_mut().enumerate() {
-            if endpoint == from && self.self_echo == SelfEchoMode::Suppress {
-                continue;
-            }
+    fn line_contention_active(&mut self, endpoint: usize, state: LineState) -> bool {
+        self.clear_expired_transmissions();
+        self.endpoints
+            .iter()
+            .enumerate()
+            .any(|(other, other_state)| {
+                if other == endpoint {
+                    return false;
+                }
+                other_state
+                    .transmitting_until
+                    .is_some_and(|until| until > self.now)
+                    || other_state.drive.is_some_and(|drive| drive.state != state)
+            })
+    }
+
+    fn mark_inflight_contention(&mut self) {
+        for state in &mut self.endpoints {
             for event in &mut state.inbox {
                 if event.started_at <= self.now && event.completed_at > self.now {
                     event.event = BusEvent::BusContention;
@@ -1083,6 +1109,10 @@ impl SimEndpoint {
         Self { endpoint, shared }
     }
 
+    fn current_time(&self) -> Duration {
+        self.shared.borrow().now
+    }
+
     async fn wait_line_event(
         &mut self,
         timeout: Duration,
@@ -1120,13 +1150,11 @@ impl SimEndpoint {
 
     async fn wait_for_responder_input(
         &mut self,
-        allow_no_break: bool,
-        timeout: Duration,
+        no_break_until: Option<Duration>,
         service_request_at: Option<Duration>,
     ) -> Result<ResponderInput, SimError> {
         let endpoint = self.endpoint;
         let shared = Rc::clone(&self.shared);
-        let mut deadline = None;
         std::future::poll_fn(move |_context| {
             let mut inner = shared.borrow_mut();
             let now = inner.now;
@@ -1140,29 +1168,22 @@ impl SimEndpoint {
             {
                 return Poll::Ready(Ok(ResponderInput::Break));
             }
-            if allow_no_break
+            if no_break_until.is_some_and(|until| now < until)
                 && inner.endpoints[endpoint]
                     .inbox
                     .front()
-                    .is_some_and(|event| matches!(event.event, BusEvent::Byte(_)))
+                    .is_some_and(|event| command_event_can_start_without_break(event.event))
             {
                 return Poll::Ready(Ok(ResponderInput::NoBreakCommand));
             }
-            let deadline_value = *deadline.get_or_insert_with(|| {
-                let input_deadline = now.saturating_add(timeout);
-                service_request_at
-                    .filter(|at| *at < input_deadline)
-                    .unwrap_or(input_deadline)
-            });
-            if service_request_at.is_some_and(|at| now >= at || deadline_value == at)
-                && now >= deadline_value
-            {
-                return Poll::Ready(Ok(ResponderInput::ServiceRequest));
-            }
-            if now >= deadline_value {
+            if no_break_until.is_some_and(|until| now >= until) {
                 return Poll::Ready(Ok(ResponderInput::IdleTimeout));
             }
-            inner.register_deadline(deadline_value);
+            if let Some(deadline_value) =
+                next_responder_deadline(now, no_break_until, service_request_at)
+            {
+                inner.register_deadline(deadline_value);
+            }
             Poll::Pending
         })
         .await
@@ -1191,6 +1212,14 @@ impl AsyncDriveLine for SimEndpoint {
         let mut inner = self.shared.borrow_mut();
         let now = inner.now;
         inner.finish_mark_if_needed(self.endpoint)?;
+        if inner.line_contention_active(self.endpoint, state) {
+            inner.mark_inflight_contention();
+            inner.deliver_bus_event(self.endpoint, BusEvent::BusContention, now);
+            inner.push_trace(TraceEvent::Contention {
+                at: now,
+                endpoint: self.endpoint,
+            })?;
+        }
         inner.endpoint_mut(self.endpoint)?.drive = Some(LineDrive {
             state,
             started_at: now,
@@ -1280,7 +1309,7 @@ impl AsyncWriteByte for SimEndpoint {
                 }
                 let (ordinal, fault) = inner.next_byte_fault(endpoint, mode, byte);
                 let delivered = if contention {
-                    inner.mark_existing_byte_contention(endpoint);
+                    inner.mark_inflight_contention();
                     if let Err(error) =
                         inner.push_trace(TraceEvent::Contention { at: now, endpoint })
                     {
@@ -2005,45 +2034,70 @@ where
     H: AsyncSensorHandler,
     H::Error: Into<SimError>,
 {
-    let mut allow_no_break = false;
+    let mut no_break_until = None;
     loop {
         let service_request_at = responder
             .pending_transfer()
             .and_then(latest_service_request_start);
         match endpoint
-            .wait_for_responder_input(allow_no_break, SENSOR_WAKE_MAX, service_request_at)
+            .wait_for_responder_input(no_break_until, service_request_at)
             .await?
         {
             ResponderInput::Break => {
                 let outcome = responder
-                    .serve_one::<_, 64, 128, 128>(&mut endpoint)
+                    .serve_one::<
+                        _,
+                        SIM_COMMAND_BYTES,
+                        SIM_ASCII_RESPONSE_BYTES,
+                        SIM_BINARY_RESPONSE_BYTES,
+                    >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                allow_no_break = outcome_allows_no_break(outcome);
+                no_break_until = no_break_window_after_outcome(
+                    outcome,
+                    responder.pending_transfer(),
+                    endpoint.current_time(),
+                );
             }
             ResponderInput::NoBreakCommand => {
                 let outcome = responder
-                    .serve_one_without_break::<_, 64, 128, 128>(&mut endpoint)
+                    .serve_one_without_break::<
+                        _,
+                        SIM_COMMAND_BYTES,
+                        SIM_ASCII_RESPONSE_BYTES,
+                        SIM_BINARY_RESPONSE_BYTES,
+                    >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                allow_no_break = outcome_allows_no_break(outcome);
+                no_break_until = no_break_window_after_outcome(
+                    outcome,
+                    responder.pending_transfer(),
+                    endpoint.current_time(),
+                );
             }
             ResponderInput::ServiceRequest => {
                 let Some(started_at) = responder
                     .pending_transfer()
                     .and_then(|pending| pending.started_at)
                 else {
-                    allow_no_break = false;
+                    no_break_until = None;
                     continue;
                 };
                 let outcome = responder
-                    .serve_service_request_since::<_, 128>(&mut endpoint, started_at)
+                    .serve_service_request_since::<_, SIM_ASCII_RESPONSE_BYTES>(
+                        &mut endpoint,
+                        started_at,
+                    )
                     .await
                     .map_err(runtime_error_into_sim)?;
-                allow_no_break = matches!(outcome, ServiceRequestRuntimeOutcome::Sent);
+                no_break_until = no_break_window_after_service_request(
+                    outcome,
+                    responder.pending_transfer(),
+                    endpoint.current_time(),
+                )?;
             }
             ResponderInput::IdleTimeout => {
-                allow_no_break = false;
+                no_break_until = None;
             }
         }
     }
@@ -2057,45 +2111,70 @@ where
     H: SensorHandler,
     H::Error: Into<SimError>,
 {
-    let mut allow_no_break = false;
+    let mut no_break_until = None;
     loop {
         let service_request_at = responder
             .pending_transfer()
             .and_then(latest_service_request_start);
         match endpoint
-            .wait_for_responder_input(allow_no_break, SENSOR_WAKE_MAX, service_request_at)
+            .wait_for_responder_input(no_break_until, service_request_at)
             .await?
         {
             ResponderInput::Break => {
                 let outcome = responder
-                    .serve_one_async::<_, 64, 128, 128>(&mut endpoint)
+                    .serve_one_async::<
+                        _,
+                        SIM_COMMAND_BYTES,
+                        SIM_ASCII_RESPONSE_BYTES,
+                        SIM_BINARY_RESPONSE_BYTES,
+                    >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                allow_no_break = outcome_allows_no_break(outcome);
+                no_break_until = no_break_window_after_outcome(
+                    outcome,
+                    responder.pending_transfer(),
+                    endpoint.current_time(),
+                );
             }
             ResponderInput::NoBreakCommand => {
                 let outcome = responder
-                    .serve_one_without_break_async::<_, 64, 128, 128>(&mut endpoint)
+                    .serve_one_without_break_async::<
+                        _,
+                        SIM_COMMAND_BYTES,
+                        SIM_ASCII_RESPONSE_BYTES,
+                        SIM_BINARY_RESPONSE_BYTES,
+                    >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                allow_no_break = outcome_allows_no_break(outcome);
+                no_break_until = no_break_window_after_outcome(
+                    outcome,
+                    responder.pending_transfer(),
+                    endpoint.current_time(),
+                );
             }
             ResponderInput::ServiceRequest => {
                 let Some(started_at) = responder
                     .pending_transfer()
                     .and_then(|pending| pending.started_at)
                 else {
-                    allow_no_break = false;
+                    no_break_until = None;
                     continue;
                 };
                 let outcome = responder
-                    .serve_service_request_since_async::<_, 128>(&mut endpoint, started_at)
+                    .serve_service_request_since_async::<_, SIM_ASCII_RESPONSE_BYTES>(
+                        &mut endpoint,
+                        started_at,
+                    )
                     .await
                     .map_err(runtime_error_into_sim)?;
-                allow_no_break = matches!(outcome, ServiceRequestRuntimeOutcome::Sent);
+                no_break_until = no_break_window_after_service_request(
+                    outcome,
+                    responder.pending_transfer(),
+                    endpoint.current_time(),
+                )?;
             }
             ResponderInput::IdleTimeout => {
-                allow_no_break = false;
+                no_break_until = None;
             }
         }
     }
@@ -2106,18 +2185,83 @@ fn latest_service_request_start(pending: PendingTransferInfo) -> Option<Duration
         return None;
     }
     let started_at = pending.started_at?;
-    let response_wire_time = Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(3));
-    let required_lead = MARK_BEFORE_RESPONSE.saturating_add(response_wire_time);
+    let response_wire_time =
+        Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(SERVICE_REQUEST_RESPONSE_BYTES));
+    let first_byte_completion_lead = Duration::from_micros(BYTE_TIME_7E1_US);
+    let required_lead = MARK_BEFORE_RESPONSE
+        .saturating_add(response_wire_time)
+        .saturating_add(first_byte_completion_lead)
+        .saturating_add(SERVICE_REQUEST_SCHEDULE_MARGIN);
     Some(started_at.saturating_add(pending.processing_time.saturating_sub(required_lead)))
 }
 
-fn outcome_allows_no_break(outcome: ServeOutcome) -> bool {
+fn command_event_can_start_without_break(event: BusEvent) -> bool {
     matches!(
-        outcome,
-        ServeOutcome::Responded {
-            action: ResponseAction::Responded | ResponseAction::MeasurementStarted { .. }
-        }
+        event,
+        BusEvent::Byte(_)
+            | BusEvent::ParityError
+            | BusEvent::FramingError
+            | BusEvent::BusContention
     )
+}
+
+fn next_responder_deadline(
+    now: Duration,
+    no_break_until: Option<Duration>,
+    service_request_at: Option<Duration>,
+) -> Option<Duration> {
+    [no_break_until, service_request_at]
+        .into_iter()
+        .flatten()
+        .filter(|deadline| *deadline > now)
+        .min()
+}
+
+fn no_break_window_deadline(now: Duration) -> Duration {
+    now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED)
+}
+
+fn no_break_window_after_outcome(
+    outcome: ServeOutcome,
+    pending: Option<PendingTransferInfo>,
+    now: Duration,
+) -> Option<Duration> {
+    let ServeOutcome::Responded {
+        action:
+            ResponseAction::MeasurementStarted {
+                service_request_required: false,
+            },
+    } = outcome
+    else {
+        return None;
+    };
+
+    let pending = pending?;
+    if pending.processing_time == Duration::zero() && !pending.aborted {
+        Some(no_break_window_deadline(now))
+    } else {
+        None
+    }
+}
+
+fn no_break_window_after_service_request(
+    outcome: ServiceRequestRuntimeOutcome,
+    pending: Option<PendingTransferInfo>,
+    now: Duration,
+) -> Result<Option<Duration>, SimError> {
+    match outcome {
+        ServiceRequestRuntimeOutcome::Sent => Ok(Some(no_break_window_deadline(now))),
+        ServiceRequestRuntimeOutcome::Pending => {
+            let deadline = pending
+                .and_then(|pending| pending.started_at.map(|started| (started, pending)))
+                .map(|(started, pending)| started.saturating_add(pending.processing_time))
+                .unwrap_or(now);
+            Err(SimError::SensorServiceRequestNotReady { at: now, deadline })
+        }
+        ServiceRequestRuntimeOutcome::NotRequired | ServiceRequestRuntimeOutcome::Expired => {
+            Ok(None)
+        }
+    }
 }
 
 struct NoopWake;
@@ -2865,6 +3009,72 @@ mod tests {
     }
 
     #[test]
+    fn no_break_window_opens_only_for_immediate_data_or_service_request() {
+        let now = Duration::from_millis(10);
+        let immediate = PendingTransferInfo {
+            kind: sdi12_core::MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            crc: false,
+            count: 1,
+            aborted: false,
+            processing_time: Duration::zero(),
+            started_at: Some(now),
+            service_request_required: false,
+            service_request_closed: false,
+        };
+        let delayed = PendingTransferInfo {
+            processing_time: Duration::from_millis(1_000),
+            ..immediate
+        };
+
+        assert!(
+            no_break_window_after_outcome(
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: false,
+                    },
+                },
+                Some(immediate),
+                now,
+            )
+            .is_some()
+        );
+        assert!(
+            no_break_window_after_outcome(
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: false,
+                    },
+                },
+                Some(delayed),
+                now,
+            )
+            .is_none()
+        );
+        assert!(
+            no_break_window_after_outcome(
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded,
+                },
+                Some(immediate),
+                now,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            no_break_window_after_service_request(
+                ServiceRequestRuntimeOutcome::Sent,
+                Some(delayed),
+                now,
+            )
+            .unwrap(),
+            Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED))
+        );
+    }
+
+    #[test]
     fn recorder_identifies_multiple_static_sensors() {
         let zero = Address::zero();
         let one = Address::new(b'1').unwrap();
@@ -3035,7 +3245,7 @@ mod tests {
     }
 
     #[test]
-    fn run_limits_prevent_infinite_virtual_time_progress() {
+    fn run_limits_report_stalled_future_without_wake_source() {
         let address = Address::zero();
         let mut sim = Simulation::builder()
             .sensor(scaffold::StaticSensor::minimal(address))
@@ -3050,6 +3260,6 @@ mod tests {
             Ok::<_, SimError>(())
         });
 
-        assert!(matches!(result, Err(SimError::StepLimitExceeded { .. })));
+        assert!(matches!(result, Err(SimError::Stalled)));
     }
 }
