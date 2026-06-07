@@ -71,6 +71,75 @@ impl AsyncSensorHandler for OtherSensor {
     }
 }
 
+struct ExtendedTextSensor {
+    address: Address,
+}
+
+impl AsyncSensorHandler for ExtendedTextSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "TEXTDEV ",
+            model: "TXT001",
+            sensor_version: "001",
+            extra: "",
+        }
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        _kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(MeasurementPlan::unavailable())
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        self.identify_measurement(kind).await
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        _request: DataRequest,
+        out: &mut HVec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        out.clear();
+        Ok(())
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        _request: BinaryDataRequest,
+        _out: &mut HVec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        Ok(BinaryDataInfo {
+            data_type: BinaryDataType::InvalidRequest,
+        })
+    }
+
+    async fn extended_text_lines<'a, const N: usize>(
+        &'a mut self,
+        body: &str,
+        out: &mut HVec<&'a str, N>,
+    ) -> Result<bool, Self::Error> {
+        if body != "XHELP" {
+            return Ok(false);
+        }
+        out.clear();
+        out.push("first").ok();
+        out.push("second").ok();
+        Ok(true)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AppSensorError;
 
@@ -257,6 +326,55 @@ fn duplicate_address_sensors_create_bus_contention() {
 }
 
 #[test]
+fn public_api_queries_single_sensor_address() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 16>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let queried: Result<Address, SimError> =
+        sim.run(async |recorder| Ok::<_, SimError>(recorder.query_address(&mut buf).await?));
+
+    assert_eq!(queried.unwrap(), address);
+}
+
+#[test]
+fn public_api_changed_address_ignores_old_address() {
+    let old = Address::zero();
+    let new = Address::new(b'1').unwrap();
+    let mut buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(old))
+        .trace(Trace::in_memory())
+        .build();
+
+    let changed: Result<Address, SimError> = sim.run(async |recorder| {
+        let changed = recorder.change_address(old, new, &mut buf).await?;
+        Ok::<_, SimError>(changed)
+    });
+    assert_eq!(changed.unwrap(), new);
+
+    buf.clear();
+    let old_identification: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(old, &mut buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+    assert!(matches!(
+        old_identification,
+        Err(SimError::RecorderNoResponse)
+    ));
+
+    buf.clear();
+    let new_identification: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(new, &mut buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+    assert_eq!(new_identification.unwrap(), "SDI12SIM");
+}
+
+#[test]
 fn public_api_accepts_heterogeneous_sensor_handlers() {
     let zero = Address::zero();
     let one = Address::new(b'1').unwrap();
@@ -390,6 +508,33 @@ fn public_api_collects_immediate_measurement() {
 }
 
 #[test]
+fn public_api_collects_verification_data() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+3"])
+        .unwrap();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(address, MeasurementKind::Verification, &mut buf)
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+3".to_owned()]);
+}
+
+#[test]
 fn public_api_collects_delayed_measurement_after_service_request() {
     let address = Address::zero();
     let sensor = StaticSensor::minimal(address)
@@ -477,6 +622,58 @@ fn public_scaffold_continuous_sensor_reads_values() {
     });
 
     assert_eq!(values.unwrap(), vec!["+1.0".to_owned(), "+2.0".to_owned()]);
+}
+
+#[test]
+fn public_scaffold_continuous_sensor_reads_crc_values() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(ContinuousSensor::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .continuous::<4, 96>(address, 0, true, &mut buf)
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+1.0".to_owned(), "+2.0".to_owned()]);
+}
+
+#[test]
+fn public_api_reads_transparent_extended_text() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(ExtendedTextSensor { address })
+        .trace(Trace::in_memory())
+        .build();
+
+    let lines: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let response = recorder
+            .transparent_extended_text::<4, 128>(b"0XHELP!", &mut buf)
+            .await?;
+        Ok::<_, SimError>(
+            response
+                .lines
+                .iter()
+                .map(|line| (*line).to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(
+        lines.unwrap(),
+        vec!["first".to_owned(), "second".to_owned()]
+    );
 }
 
 #[test]
