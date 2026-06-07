@@ -86,6 +86,54 @@ pub fn bytes_from_endpoint(trace: &Trace, endpoint: usize) -> Vec<u8> {
         .collect()
 }
 
+pub fn count_endpoint_byte_sequence(trace: &Trace, endpoint: usize, needle: &[u8]) -> usize {
+    let bytes = bytes_from_endpoint(trace, endpoint);
+    if needle.is_empty() {
+        return 0;
+    }
+    bytes
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
+}
+
+pub fn count_endpoint_response_lines(trace: &Trace, endpoint: usize, line: &[u8]) -> usize {
+    bytes_from_endpoint(trace, endpoint)
+        .split(|byte| *byte == b'\n')
+        .filter(|chunk| chunk.strip_suffix(b"\r").unwrap_or(chunk) == line)
+        .count()
+}
+
+pub fn assert_no_break_between_recorder_bytes(trace: &Trace, first: u8, second: u8) {
+    let events = trace.events();
+    let first_index = events
+        .iter()
+        .position(|event| matches!(event, TraceEvent::ByteCompleted { from: 0, byte, .. } if *byte == first))
+        .unwrap_or_else(|| panic!("recorder byte {first:?} not found\n{}", trace.pretty()));
+    let second_index = events
+        .iter()
+        .enumerate()
+        .skip(first_index + 1)
+        .find_map(|(index, event)| {
+            matches!(event, TraceEvent::ByteCompleted { from: 0, byte, .. } if *byte == second)
+                .then_some(index)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "later recorder byte {second:?} not found\n{}",
+                trace.pretty()
+            )
+        });
+
+    assert!(
+        !events[first_index + 1..second_index]
+            .iter()
+            .any(|event| matches!(event, TraceEvent::BreakDelivered { from: 0, .. })),
+        "recorder should not send a break between bytes {first:?} and {second:?}\n{}",
+        trace.pretty()
+    );
+}
+
 fn contains_subsequence(haystack: &[u8], needle: &[u8]) -> bool {
     needle.is_empty()
         || haystack
