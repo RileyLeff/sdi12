@@ -666,6 +666,7 @@ dependencies = [
  "sdi12-sensor",
  "serde",
  "serde_json",
+ "trybuild",
 ]
 
 [[package]]

@@ -1,0 +1,40 @@
+error[E0425]: cannot find type `BlockingSimulation` in crate `sdi12_sim`
+ --> tests/trybuild/reserved_future_exports.rs:2:45
+  |
+2 |     let _ = core::mem::size_of::<sdi12_sim::BlockingSimulation>();
+  |                                             ^^^^^^^^^^^^^^^^^^ not found in `sdi12_sim`
+
+error[E0425]: cannot find type `SimClock` in crate `sdi12_sim`
+ --> tests/trybuild/reserved_future_exports.rs:3:45
+  |
+3 |     let _ = core::mem::size_of::<sdi12_sim::SimClock>();
+  |                                             ^^^^^^^^ not found in `sdi12_sim`
+
+error[E0599]: no function or associated item named `ring` found for struct `Trace` in the current scope
+ --> tests/trybuild/reserved_future_exports.rs:4:31
+  |
+4 |     let _ = sdi12_sim::Trace::ring(4);
+  |                               ^^^^ function or associated item not found in `Trace`
+  |
+note: if you're trying to build a new `Trace` consider using one of the following associated functions:
+      Trace::in_memory
+      Trace::bounded
+ --> src/lib.rs
+  |
+  |     pub fn in_memory() -> Self {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  |     pub fn bounded(limit: usize) -> Self {
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no function or associated item named `run_one_transaction` found for struct `Simulation` in the current scope
+ --> tests/trybuild/reserved_future_exports.rs:5:36
+  |
+5 |     let _ = sdi12_sim::Simulation::run_one_transaction;
+  |                                    ^^^^^^^^^^^^^^^^^^^ function or associated item not found in `Simulation`
+
+error[E0599]: no function or associated item named `on_command` found for struct `SimulationBuilder` in the current scope
+ --> tests/trybuild/reserved_future_exports.rs:6:43
+  |
+6 |     let _ = sdi12_sim::SimulationBuilder::on_command;
+  |                                           ^^^^^^^^^^ function or associated item not found in `SimulationBuilder`
