@@ -1788,6 +1788,67 @@ pub mod scaffold {
         BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts, MeasurementPlan,
     };
 
+    macro_rules! delegate_static_sensor {
+        ($ty:ty, $field:ident) => {
+            impl AsyncSensorHandler for $ty {
+                type Error = Infallible;
+
+                fn address(&self) -> Address {
+                    self.$field.address()
+                }
+
+                async fn set_address(
+                    &mut self,
+                    new_address: Address,
+                ) -> core::result::Result<Address, Self::Error> {
+                    self.$field.set_address(new_address).await
+                }
+
+                async fn identification(&self) -> IdentificationParts<'_> {
+                    self.$field.identification().await
+                }
+
+                async fn identify_measurement(
+                    &mut self,
+                    kind: MeasurementKind,
+                ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                    self.$field.identify_measurement(kind).await
+                }
+
+                async fn start_measurement(
+                    &mut self,
+                    kind: MeasurementKind,
+                ) -> core::result::Result<MeasurementPlan, Self::Error> {
+                    self.$field.start_measurement(kind).await
+                }
+
+                async fn read_ascii_data<const N: usize>(
+                    &mut self,
+                    request: DataRequest,
+                    out: &mut HVec<AsciiValue, N>,
+                ) -> core::result::Result<(), Self::Error> {
+                    self.$field.read_ascii_data(request, out).await
+                }
+
+                async fn read_all_ascii_data<const N: usize>(
+                    &mut self,
+                    request: DataRequest,
+                    out: &mut HVec<AsciiValue, N>,
+                ) -> core::result::Result<bool, Self::Error> {
+                    self.$field.read_all_ascii_data(request, out).await
+                }
+
+                async fn read_binary_data<const N: usize>(
+                    &mut self,
+                    request: BinaryDataRequest,
+                    out: &mut HVec<u8, N>,
+                ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+                    self.$field.read_binary_data(request, out).await
+                }
+            }
+        };
+    }
+
     #[derive(Debug, Clone, Eq, PartialEq)]
     pub struct StaticSensor {
         address: Address,
@@ -1816,6 +1877,20 @@ pub mod scaffold {
 
         pub fn new(address: Address) -> Self {
             Self::minimal(address)
+        }
+
+        pub fn with_identity(
+            mut self,
+            vendor: &'static str,
+            model: &'static str,
+            sensor_version: &'static str,
+            extra: &'static str,
+        ) -> Self {
+            self.vendor = vendor;
+            self.model = model;
+            self.sensor_version = sensor_version;
+            self.extra = extra;
+            self
         }
 
         pub fn with_ascii_values<const N: usize>(
@@ -1906,6 +1981,337 @@ pub mod scaffold {
             Ok(BinaryDataInfo {
                 data_type: BinaryDataType::InvalidRequest,
             })
+        }
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct SlowSensor {
+        inner: StaticSensor,
+    }
+
+    impl SlowSensor {
+        pub fn new(address: Address) -> Self {
+            Self {
+                inner: StaticSensor::minimal(address)
+                    .with_identity("SDI12SIM", "SLOW01", "001", "")
+                    .with_ascii_values(["+9.99"])
+                    .expect("scaffold value is valid")
+                    .with_measurement_delay(1),
+            }
+        }
+    }
+
+    delegate_static_sensor!(SlowSensor, inner);
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct ContinuousSensor {
+        inner: StaticSensor,
+    }
+
+    impl ContinuousSensor {
+        pub fn new(address: Address) -> Self {
+            Self {
+                inner: StaticSensor::minimal(address)
+                    .with_identity("SDI12SIM", "CONT01", "001", "")
+                    .with_ascii_values(["+1.0", "+2.0"])
+                    .expect("scaffold values are valid"),
+            }
+        }
+    }
+
+    delegate_static_sensor!(ContinuousSensor, inner);
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct WeatherStation {
+        inner: StaticSensor,
+    }
+
+    impl WeatherStation {
+        pub fn new(address: Address) -> Self {
+            Self {
+                inner: StaticSensor::minimal(address)
+                    .with_identity("SDI12SIM", "WEATHR", "001", "WX")
+                    .with_ascii_values(["+21.5", "+48.0", "+101.3"])
+                    .expect("scaffold values are valid"),
+            }
+        }
+    }
+
+    impl AsyncSensorHandler for WeatherStation {
+        type Error = Infallible;
+
+        fn address(&self) -> Address {
+            self.inner.address()
+        }
+
+        async fn set_address(
+            &mut self,
+            new_address: Address,
+        ) -> core::result::Result<Address, Self::Error> {
+            self.inner.set_address(new_address).await
+        }
+
+        async fn identification(&self) -> IdentificationParts<'_> {
+            self.inner.identification().await
+        }
+
+        async fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.inner.identify_measurement(kind).await
+        }
+
+        async fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.inner.start_measurement(kind).await
+        }
+
+        async fn read_ascii_data<const N: usize>(
+            &mut self,
+            request: DataRequest,
+            out: &mut HVec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            self.inner.read_ascii_data(request, out).await
+        }
+
+        async fn metadata_fields<'a, const N: usize>(
+            &'a mut self,
+            _kind: MeasurementKind,
+            parameter: u16,
+            out: &mut HVec<&'a str, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            if parameter == 1 {
+                out.push("TA").ok();
+                out.push("C").ok();
+                out.push("air temperature").ok();
+            } else if parameter == 2 {
+                out.push("RH").ok();
+                out.push("%").ok();
+                out.push("relative humidity").ok();
+            } else if parameter == 3 {
+                out.push("BP").ok();
+                out.push("kPa").ok();
+                out.push("barometric pressure").ok();
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct HighVolumeSensor {
+        address: Address,
+        ascii_values: std::vec::Vec<AsciiValue>,
+        binary_values: std::vec::Vec<i16>,
+    }
+
+    impl HighVolumeSensor {
+        pub fn new(address: Address) -> Self {
+            Self {
+                address,
+                ascii_values: ["+1.0", "+2.0", "+3.0", "+4.0"]
+                    .into_iter()
+                    .map(|value| AsciiValue::new(value).expect("scaffold value is valid"))
+                    .collect(),
+                binary_values: vec![-1, 1, 2, 3],
+            }
+        }
+    }
+
+    impl AsyncSensorHandler for HighVolumeSensor {
+        type Error = Infallible;
+
+        fn address(&self) -> Address {
+            self.address
+        }
+
+        async fn set_address(
+            &mut self,
+            new_address: Address,
+        ) -> core::result::Result<Address, Self::Error> {
+            self.address = new_address;
+            Ok(new_address)
+        }
+
+        async fn identification(&self) -> IdentificationParts<'_> {
+            IdentificationParts {
+                compatibility: Version::new(1, 4),
+                vendor: "SDI12SIM",
+                model: "HIGHV1",
+                sensor_version: "001",
+                extra: "",
+            }
+        }
+
+        async fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            Ok(match kind {
+                MeasurementKind::HighVolumeAscii => {
+                    MeasurementPlan::immediate(self.ascii_values.len() as u16)
+                }
+                MeasurementKind::HighVolumeBinary => {
+                    MeasurementPlan::immediate(self.binary_values.len() as u16)
+                }
+                _ => MeasurementPlan::unavailable(),
+            })
+        }
+
+        async fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.identify_measurement(kind).await
+        }
+
+        async fn read_ascii_data<const N: usize>(
+            &mut self,
+            request: DataRequest,
+            out: &mut HVec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            out.clear();
+            if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
+                for value in &self.ascii_values {
+                    out.push(value.clone()).ok();
+                }
+            }
+            Ok(())
+        }
+
+        async fn read_all_ascii_data<const N: usize>(
+            &mut self,
+            request: DataRequest,
+            out: &mut HVec<AsciiValue, N>,
+        ) -> core::result::Result<bool, Self::Error> {
+            out.clear();
+            if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
+                for value in &self.ascii_values {
+                    out.push(value.clone()).ok();
+                }
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+
+        async fn read_binary_data<const N: usize>(
+            &mut self,
+            request: BinaryDataRequest,
+            out: &mut HVec<u8, N>,
+        ) -> core::result::Result<BinaryDataInfo, Self::Error> {
+            out.clear();
+            if matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) {
+                for value in &self.binary_values {
+                    out.extend_from_slice(&value.to_le_bytes()).ok();
+                }
+                Ok(BinaryDataInfo {
+                    data_type: BinaryDataType::I16,
+                })
+            } else {
+                Ok(BinaryDataInfo {
+                    data_type: BinaryDataType::InvalidRequest,
+                })
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct FlakySensor {
+        inner: StaticSensor,
+        drop_next_data: bool,
+    }
+
+    impl FlakySensor {
+        pub fn new(address: Address) -> Self {
+            Self {
+                inner: StaticSensor::minimal(address)
+                    .with_identity("SDI12SIM", "FLAKY1", "001", "")
+                    .with_ascii_values(["+7.0"])
+                    .expect("scaffold value is valid"),
+                drop_next_data: true,
+            }
+        }
+    }
+
+    impl AsyncSensorHandler for FlakySensor {
+        type Error = Infallible;
+
+        fn address(&self) -> Address {
+            self.inner.address()
+        }
+
+        async fn set_address(
+            &mut self,
+            new_address: Address,
+        ) -> core::result::Result<Address, Self::Error> {
+            self.inner.set_address(new_address).await
+        }
+
+        async fn identification(&self) -> IdentificationParts<'_> {
+            self.inner.identification().await
+        }
+
+        async fn identify_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.inner.identify_measurement(kind).await
+        }
+
+        async fn start_measurement(
+            &mut self,
+            kind: MeasurementKind,
+        ) -> core::result::Result<MeasurementPlan, Self::Error> {
+            self.inner.start_measurement(kind).await
+        }
+
+        async fn read_ascii_data<const N: usize>(
+            &mut self,
+            request: DataRequest,
+            out: &mut HVec<AsciiValue, N>,
+        ) -> core::result::Result<(), Self::Error> {
+            if self.drop_next_data {
+                self.drop_next_data = false;
+                out.clear();
+                Ok(())
+            } else {
+                self.inner.read_ascii_data(request, out).await
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct MemoryObservation {
+        pub address: Address,
+        pub values: std::vec::Vec<String>,
+    }
+
+    #[derive(Debug, Clone, Default, Eq, PartialEq)]
+    pub struct MemoryLogger {
+        observations: std::vec::Vec<MemoryObservation>,
+    }
+
+    impl MemoryLogger {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn record_ascii<I, S>(&mut self, address: Address, values: I)
+        where
+            I: IntoIterator<Item = S>,
+            S: Into<String>,
+        {
+            self.observations.push(MemoryObservation {
+                address,
+                values: values.into_iter().map(Into::into).collect(),
+            });
+        }
+
+        pub fn observations(&self) -> &[MemoryObservation] {
+            &self.observations
         }
     }
 }

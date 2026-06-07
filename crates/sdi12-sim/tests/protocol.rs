@@ -1,11 +1,13 @@
 use core::convert::Infallible;
 use heapless::Vec as HVec;
-use sdi12_core::{Address, AsciiValue, BinaryDataType, MeasurementKind, Version};
+use sdi12_core::{Address, AsciiValue, BinaryDataType, BinaryValue, MeasurementKind, Version};
 use sdi12_sensor::{
     AsyncSensorHandler, BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts,
     MeasurementPlan, SensorHandler,
 };
-use sdi12_sim::scaffold::StaticSensor;
+use sdi12_sim::scaffold::{
+    ContinuousSensor, HighVolumeSensor, MemoryLogger, SlowSensor, StaticSensor, WeatherStation,
+};
 use sdi12_sim::{Fault, FaultPlan, SemanticFault, SemanticTraceEvent, SimError, Simulation, Trace};
 
 struct OtherSensor {
@@ -389,6 +391,163 @@ fn public_api_collects_delayed_measurement_after_service_request() {
     });
 
     assert_eq!(collected.unwrap(), (1, vec!["+9.99".to_owned()]));
+}
+
+#[test]
+fn public_scaffold_slow_sensor_collects_after_service_request() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(SlowSensor::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let collected: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(collected.unwrap(), vec!["+9.99".to_owned()]);
+}
+
+#[test]
+fn public_scaffold_continuous_sensor_reads_values() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(ContinuousSensor::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .continuous::<4, 96>(address, 0, false, &mut buf)
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+1.0".to_owned(), "+2.0".to_owned()]);
+}
+
+#[test]
+fn public_scaffold_weather_station_reports_metadata() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(WeatherStation::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let fields: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let metadata = recorder
+            .metadata_parameter::<4, 128>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                1,
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            metadata
+                .fields
+                .iter()
+                .map(|field| (*field).to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(
+        fields.unwrap(),
+        vec![
+            "TA".to_owned(),
+            "C".to_owned(),
+            "air temperature".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn public_scaffold_high_volume_sensor_covers_ascii_and_binary() {
+    let address = Address::zero();
+    let mut ascii_buf = heapless::Vec::<u8, 128>::new();
+    let mut binary_buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(HighVolumeSensor::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let report: Result<(Vec<String>, Vec<BinaryValue>), SimError> = sim.run(async |recorder| {
+        let ascii = recorder
+            .collect_ascii::<8, 8, 128>(address, MeasurementKind::HighVolumeAscii, &mut ascii_buf)
+            .await?;
+        let binary = recorder
+            .collect_binary::<8, 8, 128>(address, &mut binary_buf)
+            .await?;
+        Ok::<_, SimError>((
+            ascii
+                .values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+            binary.values.into_iter().collect(),
+        ))
+    });
+
+    let (ascii, binary) = report.unwrap();
+    assert_eq!(
+        ascii,
+        vec![
+            "+1.0".to_owned(),
+            "+2.0".to_owned(),
+            "+3.0".to_owned(),
+            "+4.0".to_owned()
+        ]
+    );
+    assert_eq!(
+        binary,
+        vec![
+            BinaryValue::I16(-1),
+            BinaryValue::I16(1),
+            BinaryValue::I16(2),
+            BinaryValue::I16(3)
+        ]
+    );
+}
+
+#[test]
+fn public_scaffold_memory_logger_records_observations() {
+    let address = Address::zero();
+    let mut logger = MemoryLogger::new();
+    logger.record_ascii(address, ["+1.0", "+2.0"]);
+
+    assert_eq!(logger.observations().len(), 1);
+    assert_eq!(logger.observations()[0].address, address);
+    assert_eq!(
+        logger.observations()[0].values,
+        vec!["+1.0".to_owned(), "+2.0".to_owned()]
+    );
 }
 
 #[test]
