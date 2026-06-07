@@ -2,7 +2,12 @@ mod support;
 
 use sdi12_core::Address;
 use sdi12_sim::scaffold::StaticSensor;
-use sdi12_sim::{Fault, FaultPlan, SemanticFault, SemanticTraceEvent, SimError, Simulation, Trace};
+use sdi12_sim::{
+    Fault, FaultPlan, SemanticBusEvent, SemanticFault, SemanticTraceEvent, SimError, Simulation,
+    Trace,
+};
+
+use support::assertions::count_endpoint_byte_sequence;
 
 fn run_seeded_delay_fault_projection() -> sdi12_sim::TraceProjection {
     let address = Address::zero();
@@ -50,4 +55,138 @@ fn seeded_fault_plan_is_stable_and_fires_in_representative_simulation() {
     let first = run_seeded_delay_fault_projection();
     let second = run_seeded_delay_fault_projection();
     assert_eq!(first, second);
+}
+
+#[test]
+fn spec_7_2_no_response_fault_retries_without_stalling() {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(force_first_sensor_response_timeout_faults())
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    let trace = sim.trace();
+    assert!(count_endpoint_byte_sequence(&trace, 0, b"0I!") >= 2);
+    assert!(trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ForceTimeout)
+    )));
+}
+
+#[test]
+fn spec_7_2_framing_fault_retries_through_real_recorder_path() {
+    let address = Address::zero();
+    let vendor = identify_with_single_lf_fault(Fault::FramingError);
+    assert_eq!(vendor, "SDI12SIM");
+    assert_identify_fault_event(
+        Fault::FramingError,
+        |event| {
+            matches!(
+                event,
+                SemanticTraceEvent::Fault(1, _, SemanticFault::FramingError)
+            )
+        },
+        address,
+    );
+}
+
+#[test]
+fn spec_7_2_bus_contention_fault_retries_through_real_recorder_path() {
+    let address = Address::zero();
+    let vendor = identify_with_single_lf_fault(Fault::BusContention);
+    assert_eq!(vendor, "SDI12SIM");
+    assert_identify_fault_event(
+        Fault::BusContention,
+        |event| {
+            matches!(
+                event,
+                SemanticTraceEvent::Fault(1, _, SemanticFault::BusContention)
+            )
+        },
+        address,
+    );
+    assert_identify_fault_event(
+        Fault::BusContention,
+        |event| {
+            matches!(
+                event,
+                SemanticTraceEvent::Read(0, SemanticBusEvent::BusContention)
+            )
+        },
+        address,
+    );
+}
+
+#[test]
+fn spec_7_2_terminal_no_response_surfaces_recorder_error_not_simulator_stall() {
+    let requested = Address::zero();
+    let other = Address::new(b'1').unwrap();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(other))
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(requested, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert!(matches!(result, Err(SimError::RecorderNoResponse)));
+    assert!(count_endpoint_byte_sequence(&sim.trace(), 0, b"0I!") >= 2);
+}
+
+fn force_first_sensor_response_timeout_faults() -> FaultPlan {
+    (3..=24).fold(FaultPlan::new(), |faults, ordinal| {
+        faults.on_byte_from(1, ordinal, Fault::ForceTimeout)
+    })
+}
+
+fn identify_with_single_lf_fault(fault: Fault) -> String {
+    let address = Address::zero();
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'\n', fault))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+    vendor.unwrap()
+}
+
+fn assert_identify_fault_event(
+    fault: Fault,
+    matches_event: impl Fn(&SemanticTraceEvent) -> bool,
+    address: Address,
+) {
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'\n', fault))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert!(
+        sim.trace().semantic().events.iter().any(matches_event),
+        "expected semantic fault/read event in trace\n{}",
+        sim.trace().pretty()
+    );
 }

@@ -25,3 +25,85 @@ pub fn count_breaks_from(trace: &Trace, endpoint: usize) -> usize {
         )
         .count()
 }
+
+pub fn find_service_request_lf_index_where(
+    trace: &Trace,
+    endpoint: usize,
+    address: sdi12_core::Address,
+    accepts_time: impl Fn(sdi12_bus::Duration) -> bool,
+) -> Option<usize> {
+    let events = trace.events();
+    events.iter().enumerate().find_map(|(index, event)| {
+        if index < 2 {
+            return None;
+        }
+        let TraceEvent::ByteCompleted {
+            at,
+            from,
+            byte: b'\n',
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if *from != endpoint {
+            return None;
+        }
+        let mut previous_sensor_bytes =
+            events[..index]
+                .iter()
+                .rev()
+                .filter_map(|event| match event {
+                    TraceEvent::ByteCompleted { from, byte, .. } if *from == endpoint => {
+                        Some(*byte)
+                    }
+                    _ => None,
+                });
+        let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
+        let previous_address = previous_sensor_bytes.next() == Some(address.as_byte());
+        (previous_address && previous_cr && accepts_time(*at)).then_some(index)
+    })
+}
+
+pub fn service_request_lf_index_where(
+    trace: &Trace,
+    endpoint: usize,
+    address: sdi12_core::Address,
+    accepts_time: impl Fn(sdi12_bus::Duration) -> bool,
+    message: &str,
+) -> usize {
+    find_service_request_lf_index_where(trace, endpoint, address, accepts_time)
+        .unwrap_or_else(|| panic!("{message}\n{}", trace.pretty()))
+}
+
+pub fn recorder_command_start_indices(trace: &Trace, command: &[u8]) -> std::vec::Vec<usize> {
+    let recorder_bytes: std::vec::Vec<(usize, u8)> = trace
+        .events()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            TraceEvent::ByteCompleted { from: 0, byte, .. } => Some((index, *byte)),
+            _ => None,
+        })
+        .collect();
+    if command.is_empty() {
+        return std::vec::Vec::new();
+    }
+    recorder_bytes
+        .windows(command.len())
+        .filter_map(|window| {
+            window
+                .iter()
+                .map(|(_, byte)| *byte)
+                .eq(command.iter().copied())
+                .then_some(window[0].0)
+        })
+        .collect()
+}
+
+pub fn byte_completed_time(trace: &Trace, index: usize) -> sdi12_bus::Duration {
+    match trace.events().get(index) {
+        Some(TraceEvent::ByteCompleted { at, .. }) => *at,
+        event => panic!("trace event {index} should be ByteCompleted, got {event:?}"),
+    }
+}
