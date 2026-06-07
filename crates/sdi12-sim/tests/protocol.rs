@@ -570,6 +570,127 @@ fn public_api_collects_delayed_measurement_after_service_request() {
 }
 
 #[test]
+fn public_api_collects_delayed_concurrent_measurement_without_service_request() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+8.8"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+8.8".to_owned()]);
+}
+
+#[test]
+fn public_api_queries_other_sensor_during_concurrent_measurement() {
+    let zero = Address::zero();
+    let one = Address::new(b'1').unwrap();
+    let sensor = StaticSensor::minimal(zero)
+        .with_ascii_values(["+2.5"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut status_buf = heapless::Vec::<u8, 96>::new();
+    let mut ident_buf = heapless::Vec::<u8, 96>::new();
+    let mut data_buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .sensor(StaticSensor::minimal(one))
+        .trace(Trace::in_memory())
+        .build();
+
+    let report: Result<(String, Vec<String>), SimError> = sim.run(async |recorder| {
+        let mut session = recorder
+            .start_measurement_session(
+                zero,
+                MeasurementKind::Concurrent {
+                    index: 0,
+                    crc: false,
+                },
+                &mut status_buf,
+            )
+            .await?;
+        let identification = recorder.identify(one, &mut ident_buf).await?;
+        let vendor = identification.vendor.to_owned();
+        recorder
+            .wait_for_measurement_ready(&mut session, &mut status_buf)
+            .await?;
+        let data = recorder
+            .collect_ascii_from_session::<4, 4, 96>(&session, &mut data_buf)
+            .await?;
+        Ok::<_, SimError>((
+            vendor,
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        ))
+    });
+
+    assert_eq!(
+        report.unwrap(),
+        ("SDI12SIM".to_owned(), vec!["+2.5".to_owned()])
+    );
+}
+
+#[test]
+fn public_api_break_aborts_pending_non_concurrent_measurement() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+5.0"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut status_buf = heapless::Vec::<u8, 96>::new();
+    let mut data_buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        let mut session = recorder
+            .start_measurement_session(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut status_buf,
+            )
+            .await?;
+        assert!(recorder.abort_measurement(&mut session).await?);
+        recorder
+            .collect_ascii_from_session::<4, 4, 96>(&session, &mut data_buf)
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(matches!(result, Err(SimError::RecorderMeasurementAborted)));
+}
+
+#[test]
 fn public_scaffold_slow_sensor_collects_after_service_request() {
     let address = Address::zero();
     let mut buf = heapless::Vec::<u8, 96>::new();
