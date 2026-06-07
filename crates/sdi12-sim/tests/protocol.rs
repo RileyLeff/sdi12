@@ -469,6 +469,44 @@ impl SensorHandler for BlockingFailingSensor {
     }
 }
 
+fn late_service_request_lf_index(trace: &Trace) -> usize {
+    let events = trace.events();
+    events
+        .iter()
+        .enumerate()
+        .find_map(|(index, event)| {
+            if index < 2 {
+                return None;
+            }
+            let TraceEvent::ByteCompleted {
+                at,
+                from: 1,
+                byte: b'\n',
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let mut previous_sensor_bytes =
+                events[..index]
+                    .iter()
+                    .rev()
+                    .filter_map(|event| match event {
+                        TraceEvent::ByteCompleted { from: 1, byte, .. } => Some(*byte),
+                        _ => None,
+                    });
+            let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
+            let previous_address = previous_sensor_bytes.next() == Some(b'0');
+            (previous_address && previous_cr && at.as_micros() > 500_000).then_some(index)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "delayed measurement should emit a late service request frame\n{}",
+                trace.pretty()
+            )
+        })
+}
+
 #[test]
 fn public_api_identifies_multiple_sensors() {
     let zero = Address::zero();
@@ -785,40 +823,7 @@ fn public_api_collects_delayed_measurement_after_service_request() {
 
     let trace = sim.trace();
     let events = trace.events();
-    let service_request_lf = events
-        .iter()
-        .enumerate()
-        .find_map(|(index, event)| {
-            if index < 2 {
-                return None;
-            }
-            let TraceEvent::ByteCompleted {
-                at,
-                from: 1,
-                byte: b'\n',
-                ..
-            } = event
-            else {
-                return None;
-            };
-            let mut previous_sensor_bytes =
-                events[..index]
-                    .iter()
-                    .rev()
-                    .filter_map(|event| match event {
-                        TraceEvent::ByteCompleted { from: 1, byte, .. } => Some(*byte),
-                        _ => None,
-                    });
-            let previous_cr = previous_sensor_bytes.next() == Some(b'\r');
-            let previous_address = previous_sensor_bytes.next() == Some(b'0');
-            (previous_address && previous_cr && at.as_micros() > 500_000).then_some(index)
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "delayed measurement should emit a late service request frame\n{}",
-                trace.pretty()
-            )
-        });
+    let service_request_lf = late_service_request_lf_index(&trace);
 
     let next_recorder_command = events
         .iter()
@@ -841,6 +846,80 @@ fn public_api_collects_delayed_measurement_after_service_request() {
             .iter()
             .any(|event| matches!(event, TraceEvent::BreakDelivered { from: 0, .. })),
         "service-request D0 retrieval should use the no-break window"
+    );
+}
+
+#[test]
+fn public_api_preserves_service_request_no_break_window_across_runs() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+9.99"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut status_buf = heapless::Vec::<u8, 96>::new();
+    let mut data_buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let session = sim
+        .run(async |recorder| {
+            let mut session = recorder
+                .start_measurement_session(
+                    address,
+                    MeasurementKind::Measurement {
+                        index: 0,
+                        crc: false,
+                    },
+                    &mut status_buf,
+                )
+                .await?;
+            recorder
+                .wait_for_measurement_ready(&mut session, &mut status_buf)
+                .await?;
+            Ok::<_, SimError>(session)
+        })
+        .unwrap();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii_from_session::<4, 4, 96>(&session, &mut data_buf)
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+9.99".to_owned()]);
+
+    let trace = sim.trace();
+    let events = trace.events();
+    let service_request_lf = late_service_request_lf_index(&trace);
+    let data_response_start = events
+        .iter()
+        .enumerate()
+        .skip(service_request_lf + 1)
+        .find_map(|(index, event)| {
+            matches!(
+                event,
+                TraceEvent::ByteCompleted {
+                    from: 1,
+                    byte: b'+',
+                    ..
+                }
+            )
+            .then_some(index)
+        })
+        .expect("split-run D0 should produce a data response");
+    assert!(
+        !events[service_request_lf + 1..data_response_start]
+            .iter()
+            .any(|event| matches!(event, TraceEvent::BreakDelivered { from: 0, .. })),
+        "split-run service-request D0 should preserve the no-break window"
     );
 }
 

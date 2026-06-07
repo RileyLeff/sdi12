@@ -1518,6 +1518,7 @@ where
         Ok(Box::new(AsyncSensorSlot {
             responder: AsyncResponder::new(self.sensor),
             endpoint: SimEndpoint::new(endpoint_id, shared),
+            no_break_until: None,
         }))
     }
 }
@@ -1536,6 +1537,7 @@ where
         Ok(Box::new(BlockingSensorSlot {
             responder: Responder::new(self.sensor),
             endpoint: SimEndpoint::new(endpoint_id, shared),
+            no_break_until: None,
         }))
     }
 }
@@ -1547,11 +1549,13 @@ trait SensorTask {
 struct AsyncSensorSlot<H> {
     responder: AsyncResponder<H>,
     endpoint: SimEndpoint,
+    no_break_until: Option<Duration>,
 }
 
 struct BlockingSensorSlot<H> {
     responder: Responder<H>,
     endpoint: SimEndpoint,
+    no_break_until: Option<Duration>,
 }
 
 impl<H> SensorTask for AsyncSensorSlot<H>
@@ -1560,7 +1564,11 @@ where
     H::Error: Into<SimError> + 'static,
 {
     fn drive(&mut self) -> ResponderFuture<'_> {
-        Box::pin(drive_responder(&mut self.responder, self.endpoint.clone()))
+        Box::pin(drive_responder(
+            &mut self.responder,
+            self.endpoint.clone(),
+            &mut self.no_break_until,
+        ))
     }
 }
 
@@ -1573,6 +1581,7 @@ where
         Box::pin(drive_blocking_responder(
             &mut self.responder,
             self.endpoint.clone(),
+            &mut self.no_break_until,
         ))
     }
 }
@@ -1976,6 +1985,8 @@ impl Simulation {
         if let Err(error) = check_trace_limit(&shared_for_limits, trace_limit) {
             return Err(E::from(error));
         }
+        let run_started_at = self.shared.borrow().now;
+        let run_deadline = run_started_at.saturating_add(self.limits.max_virtual_time);
         let recorder_endpoint = self.recorder_endpoint.clone();
         let mut recorder = AsyncRecorder::new(recorder_endpoint);
         let recorder_future = operation(&mut recorder);
@@ -2025,7 +2036,7 @@ impl Simulation {
             let Some(next_deadline) = self.shared.borrow().next_deadline() else {
                 return Err(E::from(SimError::Stalled));
             };
-            if next_deadline > self.limits.max_virtual_time {
+            if next_deadline > run_deadline {
                 return Err(E::from(SimError::VirtualTimeLimitExceeded {
                     limit: self.limits.max_virtual_time,
                 }));
@@ -2060,18 +2071,18 @@ impl Simulation {
 async fn drive_responder<H>(
     responder: &mut AsyncResponder<H>,
     mut endpoint: SimEndpoint,
+    no_break_until: &mut Option<Duration>,
 ) -> Result<Infallible, SimError>
 where
     H: AsyncSensorHandler,
     H::Error: Into<SimError>,
 {
-    let mut no_break_until = None;
     loop {
         let service_request_at = responder
             .pending_transfer()
             .and_then(latest_service_request_start);
         match endpoint
-            .wait_for_responder_input(no_break_until, service_request_at)
+            .wait_for_responder_input(*no_break_until, service_request_at)
             .await?
         {
             ResponderInput::Break => {
@@ -2084,7 +2095,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                no_break_until = no_break_window_after_outcome(
+                *no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2100,7 +2111,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                no_break_until = no_break_window_after_outcome(
+                *no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2111,7 +2122,7 @@ where
                     .pending_transfer()
                     .and_then(|pending| pending.started_at)
                 else {
-                    no_break_until = None;
+                    *no_break_until = None;
                     continue;
                 };
                 let outcome = responder
@@ -2121,14 +2132,14 @@ where
                     )
                     .await
                     .map_err(runtime_error_into_sim)?;
-                no_break_until = no_break_window_after_service_request(
+                *no_break_until = no_break_window_after_service_request(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
                 )?;
             }
             ResponderInput::IdleTimeout => {
-                no_break_until = None;
+                *no_break_until = None;
             }
         }
     }
@@ -2137,18 +2148,18 @@ where
 async fn drive_blocking_responder<H>(
     responder: &mut Responder<H>,
     mut endpoint: SimEndpoint,
+    no_break_until: &mut Option<Duration>,
 ) -> Result<Infallible, SimError>
 where
     H: SensorHandler,
     H::Error: Into<SimError>,
 {
-    let mut no_break_until = None;
     loop {
         let service_request_at = responder
             .pending_transfer()
             .and_then(latest_service_request_start);
         match endpoint
-            .wait_for_responder_input(no_break_until, service_request_at)
+            .wait_for_responder_input(*no_break_until, service_request_at)
             .await?
         {
             ResponderInput::Break => {
@@ -2161,7 +2172,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                no_break_until = no_break_window_after_outcome(
+                *no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2177,7 +2188,7 @@ where
                     >(&mut endpoint)
                     .await
                     .map_err(runtime_error_into_sim)?;
-                no_break_until = no_break_window_after_outcome(
+                *no_break_until = no_break_window_after_outcome(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
@@ -2188,7 +2199,7 @@ where
                     .pending_transfer()
                     .and_then(|pending| pending.started_at)
                 else {
-                    no_break_until = None;
+                    *no_break_until = None;
                     continue;
                 };
                 let outcome = responder
@@ -2198,14 +2209,14 @@ where
                     )
                     .await
                     .map_err(runtime_error_into_sim)?;
-                no_break_until = no_break_window_after_service_request(
+                *no_break_until = no_break_window_after_service_request(
                     outcome,
                     responder.pending_transfer(),
                     endpoint.current_time(),
                 )?;
             }
             ResponderInput::IdleTimeout => {
-                no_break_until = None;
+                *no_break_until = None;
             }
         }
     }
@@ -3366,5 +3377,43 @@ mod tests {
             result,
             Err(SimError::TraceLimitExceeded { limit: 4 })
         ));
+    }
+
+    #[test]
+    fn max_virtual_time_is_per_run_not_absolute_elapsed() {
+        let address = Address::zero();
+        let sensor = scaffold::StaticSensor::minimal(address)
+            .with_ascii_values(["+1"])
+            .unwrap()
+            .with_measurement_delay(1);
+        let mut buf = heapless::Vec::<u8, 96>::new();
+        let mut sim = Simulation::builder()
+            .sensor(sensor)
+            .limits(RunLimits {
+                max_virtual_time: Duration::from_millis(2_000),
+                ..RunLimits::default()
+            })
+            .trace(Trace::in_memory())
+            .build();
+
+        for _ in 0..2 {
+            buf.clear();
+            let result: Result<(), SimError> = sim.run(async |recorder| {
+                let _data = recorder
+                    .collect_ascii::<4, 4, 96>(
+                        address,
+                        sdi12_core::MeasurementKind::Measurement {
+                            index: 0,
+                            crc: false,
+                        },
+                        &mut buf,
+                    )
+                    .await?;
+                Ok::<_, SimError>(())
+            });
+            assert!(result.is_ok(), "{result:?}");
+        }
+
+        assert!(sim.elapsed() > Duration::from_millis(2_000));
     }
 }
