@@ -208,7 +208,8 @@ For recorder smoke runs, prefer checking the record through
 `RecorderHilCase::check_evidence`. That keeps the evidence requirements tied to
 the exact smoke options and returns one summary for missing fields, timing limit
 issues, and electrical limit issues; for example, a full smoke run that includes
-high-volume binary also requires a captured 8N1 binary bit period.
+high-volume binary also requires a captured 8N1 binary bit period. Firmware can
+print missing `EvidenceField` entries with `EvidenceField::label()`.
 For responder bring-up, use `SensorHilCase::check_evidence` to require detected
 break timing, detected idle timing, response mark, first-byte latency, release
 timing, and the same electrical measurements.

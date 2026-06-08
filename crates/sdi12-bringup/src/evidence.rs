@@ -1109,6 +1109,47 @@ pub enum EvidenceField {
     LoadedBusPower,
 }
 
+impl EvidenceField {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::TargetTriple => "target triple",
+            Self::Backend => "backend",
+            Self::BackendDetail => "backend detail",
+            Self::DataPin => "data pin",
+            Self::InterfaceCircuit => "interface circuit",
+            Self::Counterpart => "counterpart",
+            Self::GitCommit => "git commit",
+            Self::FirmwareBinary => "firmware binary",
+            Self::HalOrRuntime => "HAL or runtime",
+            Self::Pinout => "pinout",
+            Self::Wiring => "wiring",
+            Self::CommandSequence => "command sequence",
+            Self::ParsedOutput => "parsed output",
+            Self::ScopeCaptures => "scope captures",
+            Self::Limitations => "limitations",
+            Self::NextAction => "next action",
+            Self::RecorderBreakTiming => "recorder break timing",
+            Self::DetectedBreakTiming => "detected break timing",
+            Self::DetectedIdleTiming => "detected idle timing",
+            Self::MarkBeforeCommandTiming => "mark before command timing",
+            Self::MarkBeforeResponseTiming => "mark before response timing",
+            Self::AsciiBitPeriod => "ASCII bit period",
+            Self::BinaryBitPeriod => "binary bit period",
+            Self::RecorderReleaseTiming => "recorder release timing",
+            Self::ResponseStartLatency => "response start latency",
+            Self::SensorReleaseTiming => "sensor release timing",
+            Self::RecorderSmokeSummary => "recorder smoke summary",
+            Self::TransmitterOnSourceResistance => "transmitter-on source resistance",
+            Self::TransmitterOffResistance => "transmitter-off resistance",
+            Self::DataLineMarkingVoltage => "data-line marking voltage",
+            Self::DataLineSpacingVoltage => "data-line spacing voltage",
+            Self::DataLineSlewRate => "data-line slew rate",
+            Self::LoadedBusPower => "loaded bus power",
+        }
+    }
+}
+
 fn requires_backend_detail(board: BoardFamily<'_>) -> bool {
     matches!(
         board,
@@ -1625,6 +1666,19 @@ mod tests {
 
         assert!(count > missing.len());
         assert_eq!(missing.len(), 2);
+    }
+
+    #[test]
+    fn evidence_fields_have_human_readable_labels() {
+        assert_eq!(EvidenceField::Profile.label(), "profile");
+        assert_eq!(
+            EvidenceField::RecorderBreakTiming.label(),
+            "recorder break timing"
+        );
+        assert_eq!(
+            EvidenceField::DataLineSlewRate.label(),
+            "data-line slew rate"
+        );
     }
 
     #[test]
