@@ -69,6 +69,9 @@ Minimum useful bench:
 - Optional host-side debug/control link for one side of the pair, such as USB
   CDC, UART, RTT, or ESP Wi-Fi. This is a supervision channel, not the SDI-12
   bus itself.
+- Embassy USB CDC is the preferred supervision path for Embassy-based board
+  firmware when the board exposes USB cleanly; it should remain out-of-band from
+  the measured SDI-12 bus.
 
 Do not connect MCU GPIO directly to a field SDI-12 bus. Validate the interface
 circuit first.
@@ -120,8 +123,9 @@ Tasks:
 - Keep a simple host supervision path for at least one owned-board firmware:
   the Pico-family recorder and sensor can enable `firmware-usb-supervision` to
   expose Embassy USB CDC smoke/serve-event logs to the laptop without changing
-  the SDI-12 physical bus. UART, RTT, or ESP Wi-Fi diagnostics can be added
-  later where they make a specific bench setup easier.
+  the SDI-12 physical bus. STM32 Embassy board firmware may use the same USB CDC
+  supervision pattern once pins/clocks are selected. UART, RTT, or ESP Wi-Fi
+  diagnostics can be added later where they make a specific bench setup easier.
 - Record each real bench run with `sdi12-bringup::evidence` so the board
   profile, command suite, scope captures, timing measurements, electrical
   measurements, limitations, and next action are checked against one typed
@@ -333,8 +337,13 @@ Primary approach:
 - Implement recorder mode first using Embassy STM32 USART plus GPIO/timer line
   control.
 - Prefer true USART 7E1/8N1 if the selected USART supports it cleanly.
+- Compile-check the exact NUCLEO-H7S3L8 Embassy STM32 USART frame configuration
+  before writing a board binary, but do not treat that as break/release or
+  responder validation.
 - Use packed 7E1-over-8N1 only if it is more reliable on the chosen peripheral.
 - Use timer/EXTI capture for responder break/idle detection.
+- Use Embassy USB CDC as the first-choice host supervision link if it does not
+  fight the selected board pins, clocks, or debug workflow.
 
 First milestone:
 

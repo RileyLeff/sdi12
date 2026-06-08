@@ -10,11 +10,16 @@ description = "STM32 SDI-12 adapter bring-up crate for Embassy STM32 UART/GPIO/t
 default = []
 std = []
 evidence = ["dep:sdi12-bringup"]
+embassy-stm32-usart = ["dep:embassy-stm32"]
+embassy-stm32-h7s3l8 = ["embassy-stm32-usart", "embassy-stm32/stm32h7s3l8"]
 
 [dependencies]
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+embassy-stm32 = { workspace = true, optional = true }
 
 [dev-dependencies]
 heapless.workspace = true

@@ -21,6 +21,8 @@ Compile-checked bring-up example:
 Facade features:
 
 - `embassy-stm32-uart`
+- `embassy-stm32-h7s3l8` when target-checking the exact NUCLEO-H7S3L8 chip
+  support through Embassy STM32.
 - `recorder` for logger firmware.
 - `sensor` for responder firmware.
 - `async` when using Embassy tasks.
@@ -43,14 +45,36 @@ cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,recorde
 cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,sensor,async
 ```
 
-Facade target checks that compile today:
+Facade and adapter target checks that compile today:
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-h7s3l8
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features embassy-stm32-h7s3l8
 ```
 
 The explicit `RUSTC=...` form avoids accidentally mixing rustup-installed
 embedded targets with a non-rustup `rustc` earlier on `PATH`.
+
+USART frame modes:
+
+- The `embassy-stm32-h7s3l8` adapter feature compiles
+  `sdi12_adapter_embassy_stm32::embassy_usart::{ascii_7e1_config,
+  binary_8n1_config}` against `embassy_stm32::usart::Config`.
+- `ascii_7e1_config` selects 1200 baud, 7 data bits, even parity, and one stop
+  bit for normal SDI-12 command/response traffic.
+- `binary_8n1_config` selects 1200 baud, 8 data bits, no parity, and one stop
+  bit for high-volume binary mode.
+- This only proves the HAL-facing frame configuration compiles for the chip.
+  Break generation, true line release, pin alternate function, electrical
+  polarity, and responder break/idle timing still require the board binary and
+  measured bench run.
+
+Supervision:
+
+- Embassy USB CDC is acceptable as the preferred out-of-band supervision link if
+  the selected NUCLEO USB pins, clocks, and debug workflow make it convenient.
+  Use it for host-visible logs/control only; do not route SDI-12 bytes over USB.
 
 Pinout:
 

@@ -265,22 +265,29 @@ Current confidence:
   with an STM32 NUCLEO-H7S3L8 profile and validation steps. Its evidence
   profiles require backend-matched USART/timer or timer-only details before
   bench evidence can pass.
+- With `embassy-stm32-h7s3l8`, the adapter target-checks SDI-12 USART frame
+  configurations against `embassy_stm32::usart::Config`: 1200-baud 7E1 for
+  ASCII command/response traffic and 1200-baud 8N1 for high-volume binary
+  traffic.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
   ```sh
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-h7s3l8
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features embassy-stm32-h7s3l8
   ```
 
 - STM32 family differences still make a generic implementation unsafe to claim
-  without validating specific USART/GPIO/timer resources.
+  without validating specific USART/GPIO/timer resources, pin alternate
+  functions, electrical polarity, and line release on the actual board.
 
 Resume criteria:
 
 - Use the NUCLEO-H7S3L8 as the first reference target unless hardware findings
   force a different board.
 - Add a target-specific Embassy STM32 example after selecting exact USART, timer,
-  pins, HAL version, and probe workflow.
+  pins, USB supervision choice, HAL version, and probe workflow.
 
 ## ESP UART/RMT Adapter
 

@@ -33,6 +33,10 @@ The board examples use the same core recorder/sensor application shape:
   channel selected by the board wrapper.
 - Use `sdi12-bringup::BringupDemoSensor` as the first responder firmware
   profile unless a board-specific sensor behavior is being tested.
+- Prefer an out-of-band Embassy USB CDC supervision channel for Embassy-based
+  bench firmware when the target exposes USB cleanly. It should carry logs,
+  checklist status, and optional operator control only; SDI-12 traffic still
+  belongs on the measured SDI-12 line adapter.
 - Select one hardware adapter crate in the board binary.
 - Wire the board's GPIO, UART, PIO, RMT, or timer resources into the adapter.
 - Validate line timing and electrical behavior before claiming compliance.

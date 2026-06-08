@@ -38,6 +38,36 @@ pub enum Role {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Stm32UsartFrameMode {
+    Ascii7E1,
+    Binary8N1,
+}
+
+impl Stm32UsartFrameMode {
+    pub const fn baudrate(self) -> u32 {
+        sdi12_bus::BAUD_RATE
+    }
+
+    pub const fn data_bits(self) -> u8 {
+        match self {
+            Self::Ascii7E1 => 7,
+            Self::Binary8N1 => 8,
+        }
+    }
+
+    pub const fn uses_even_parity(self) -> bool {
+        match self {
+            Self::Ascii7E1 => true,
+            Self::Binary8N1 => false,
+        }
+    }
+
+    pub const fn stop_bits(self) -> u8 {
+        1
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct Stm32Profile {
     pub board: Stm32Board,
     pub backend: Stm32Backend,
@@ -46,6 +76,41 @@ pub struct Stm32Profile {
 }
 
 pub type Stm32BringupBus<L, T> = GpioBus<L, T>;
+
+#[cfg(all(target_arch = "arm", feature = "embassy-stm32-usart"))]
+pub mod embassy_usart {
+    use super::Stm32UsartFrameMode;
+    use embassy_stm32::usart::{Config, DataBits, Parity, StopBits};
+
+    pub fn config_for_frame_mode(mode: Stm32UsartFrameMode) -> Config {
+        let mut config = Config::default();
+        config.baudrate = mode.baudrate();
+        config.stop_bits = StopBits::STOP1;
+        config.detect_previous_overrun = true;
+        config.eager_reads = Some(1);
+
+        match mode {
+            Stm32UsartFrameMode::Ascii7E1 => {
+                config.data_bits = DataBits::DataBits7;
+                config.parity = Parity::ParityEven;
+            }
+            Stm32UsartFrameMode::Binary8N1 => {
+                config.data_bits = DataBits::DataBits8;
+                config.parity = Parity::ParityNone;
+            }
+        }
+
+        config
+    }
+
+    pub fn ascii_7e1_config() -> Config {
+        config_for_frame_mode(Stm32UsartFrameMode::Ascii7E1)
+    }
+
+    pub fn binary_8n1_config() -> Config {
+        config_for_frame_mode(Stm32UsartFrameMode::Binary8N1)
+    }
+}
 
 impl Stm32Profile {
     pub const fn new(
@@ -154,6 +219,7 @@ impl Stm32Profile {
 }
 
 pub const VALIDATION_STEPS: &[&str] = &[
+    "target-check Embassy STM32 USART config for SDI-12 ASCII 7E1 and binary 8N1",
     "confirm selected USART supports 1200-baud 7E1 and 8N1 or choose packed 8N1",
     "capture recorder break generation and release timing",
     "capture ASCII and binary frame-mode switching",
@@ -236,5 +302,23 @@ mod evidence_tests {
             bitbang.backend_detail,
             Some(sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang { timer: "TIM4" },)
         );
+    }
+}
+
+#[cfg(test)]
+mod frame_mode_tests {
+    use super::*;
+
+    #[test]
+    fn frame_modes_match_sdi12_serial_requirements() {
+        assert_eq!(Stm32UsartFrameMode::Ascii7E1.baudrate(), 1200);
+        assert_eq!(Stm32UsartFrameMode::Ascii7E1.data_bits(), 7);
+        assert!(Stm32UsartFrameMode::Ascii7E1.uses_even_parity());
+        assert_eq!(Stm32UsartFrameMode::Ascii7E1.stop_bits(), 1);
+
+        assert_eq!(Stm32UsartFrameMode::Binary8N1.baudrate(), 1200);
+        assert_eq!(Stm32UsartFrameMode::Binary8N1.data_bits(), 8);
+        assert!(!Stm32UsartFrameMode::Binary8N1.uses_even_parity());
+        assert_eq!(Stm32UsartFrameMode::Binary8N1.stop_bits(), 1);
     }
 }
