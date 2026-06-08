@@ -14,11 +14,9 @@ evidence = ["dep:sdi12-bringup"]
 pio-programs = ["dep:pio"]
 embassy-rp2040 = ["pio-programs", "dep:embassy-rp", "dep:fixed", "embassy-rp/rp2040"]
 embassy-rp235x = ["pio-programs", "dep:embassy-rp", "dep:fixed", "embassy-rp/rp235xa"]
-firmware-rp2040-recorder = [
+firmware-rp2040 = [
     "async",
-    "evidence",
     "embassy-rp2040",
-    "sdi12-bringup/async",
     "embassy-rp/critical-section-impl",
     "embassy-rp/time-driver",
     "embassy-executor/executor-thread",
@@ -29,9 +27,20 @@ firmware-rp2040-recorder = [
     "dep:defmt-rtt",
     "dep:embassy-executor",
     "dep:panic-probe",
-    "dep:sdi12-recorder",
     "panic-probe/print-defmt",
 ]
+firmware-rp2040-recorder = [
+    "firmware-rp2040",
+    "evidence",
+    "sdi12-bringup/async",
+    "dep:sdi12-recorder",
+]
+firmware-rp2040-waveform = ["firmware-rp2040"]
+
+[[example]]
+name = "rp_pico_waveform"
+path = "examples/rp_pico_waveform.rs"
+required-features = ["firmware-rp2040-waveform"]
 
 [[example]]
 name = "rp_pico_recorder"

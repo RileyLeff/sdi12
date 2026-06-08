@@ -27,13 +27,15 @@ to flash onto a connected board.
 - Optional RP2040/RP235x Embassy bridge features compile target-checked
   `embassy_rp::pio::Config` helpers for those PIO programs.
 - `AsyncRpPioRecorderBus` is target-checked against Embassy RP PIO state
-  machines for recorder-mode bring-up. It still needs a board binary to select
-  concrete state machines, pins, IRQ bindings, logging, and flashing setup.
-- `sdi12-adapter-embassy-rp` includes an opt-in `rp_pico_recorder` firmware
-  example behind `firmware-rp2040-recorder`. It initializes Embassy RP, binds
-  PIO0 IRQ0, maps GP16 into PIO0 SM0/SM1/SM2, runs the shared async recorder
-  smoke workload, and logs the exact command sequence plus smoke-step progress
-  over RTT.
+  machines for recorder-mode bring-up, and the first RP2040 board examples now
+  bind it to concrete PIO0 state machines, GP16, IRQ0, RTT logging, and
+  Embassy executor setup.
+- `sdi12-adapter-embassy-rp` includes opt-in RP2040 firmware examples:
+  `rp_pico_waveform` behind `firmware-rp2040-waveform` for pre-sensor
+  oscilloscope validation, and `rp_pico_recorder` behind
+  `firmware-rp2040-recorder` for the shared async recorder smoke workload.
+  Both initialize Embassy RP, bind PIO0 IRQ0, map GP16 into PIO0 SM0/SM1/SM2,
+  and log over RTT.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
@@ -42,12 +44,21 @@ to flash onto a connected board.
 ## Flashable Firmware Status
 
 The current family examples are mostly host-runnable checks. The RP adapter now
-has a first Pico-family recorder firmware example, but it is still a bench
-bring-up binary rather than a validated hardware adapter. It selects PIO0, GP16,
-SM0 for TX, SM1 for RX, SM2 for line control, and IRQ0 for timed line-release
-notification.
+has first Pico-family waveform and recorder firmware examples, but they are
+still bench bring-up binaries rather than validated hardware adapters. They
+select PIO0, GP16, SM0 for TX, SM1 for RX, SM2 for line control, and IRQ0 for
+timed line-release notification.
 
-Build it with:
+Build the waveform diagnostic first:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
+  --target thumbv6m-none-eabi --example rp_pico_waveform \
+  --no-default-features --features firmware-rp2040-waveform
+```
+
+Build the recorder smoke firmware with:
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
@@ -60,7 +71,14 @@ Before plugging in a board and expecting an SDI-12 exchange, confirm or adjust
 the selected pin and interface circuit, then flash this example with your chosen
 `probe-rs` runner. The firmware logs over RTT through `defmt-rtt`.
 
-Typical first flash command:
+Typical first waveform flash command:
+
+```sh
+probe-rs run --chip RP2040 \
+  target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
+```
+
+Typical first recorder smoke flash command:
 
 ```sh
 probe-rs run --chip RP2040 \
@@ -95,7 +113,9 @@ building blocks and can be measured directly. Start the board binary from:
 - `tx_serial_program` for transmitted 7E1 ASCII and 8N1 binary bytes.
 - `rx_serial_with_stop_program` for response bytes and stop-bit classification.
 
-The first board binary should run `RecorderSmokeOptions::minimal` or
+The first board binary should be `rp_pico_waveform` with no real sensor
+attached. Use it to measure break, mark, 7E1 ASCII, 8N1 binary, and release
+behavior through the interface circuit. After that, run `rp_pico_recorder` with
 `RecorderSmokeOptions::standard` against a known-good SDI-12 sensor before
 attempting high-volume binary or sensor/responder mode.
 

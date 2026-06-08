@@ -22,8 +22,9 @@ Compile-checked bring-up example:
 
 - `cargo run -p sdi12-adapter-embassy-rp --example rp_bringup`
 
-Flashable recorder firmware example:
+Flashable RP2040 firmware examples:
 
+- `rp_pico_waveform` behind the `firmware-rp2040-waveform` feature.
 - `rp_pico_recorder` behind the `firmware-rp2040-recorder` feature.
 
 Facade features:
@@ -46,10 +47,13 @@ Target triples:
 
 Board-binary build shape:
 
-The first command below compiles today for Pico/Pico W recorder mode. The other
-commands are still templates for additional recorder/sensor firmware binaries.
+The first two commands below compile today for Pico/Pico W waveform and recorder
+mode. The other commands are still templates for additional sensor/Pico 2
+firmware binaries.
 
 ```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_waveform --no-default-features --features firmware-rp2040-waveform
+probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder
 probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
 cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,sensor,async
@@ -105,6 +109,9 @@ Validation steps:
   `pio_programs::embassy::load_recorder_programs` and wrap the selected TX, RX,
   line-control state machines, PIO pin, IRQ flags, and release IRQ in
   `pio_programs::embassy::AsyncRpPioRecorderBus`.
+- The current `rp_pico_waveform` example emits a repeated break, mark,
+  diagnostic ASCII 7E1 pattern, release, break, mark, diagnostic binary 8N1
+  pattern, and release. Use it before attaching a real sensor.
 - The current `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1
   for RX with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
   line-control release IRQ. It logs the command sequence and each smoke step
