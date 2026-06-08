@@ -45,6 +45,8 @@ mod firmware {
         PioTimingPlan,
         embassy::{AsyncRpPioRecorderBus, load_recorder_programs},
     };
+    #[cfg(feature = "firmware-usb-supervision")]
+    use sdi12_adapter_embassy_rp::usb_supervision;
     use sdi12_bringup::{
         RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeEvent, RecorderSmokeObserver,
         RecorderSmokeOptions, RecorderSmokeStep, SmokeSkipReason, run_async_recorder_smoke,
@@ -72,7 +74,13 @@ mod firmware {
         let _ = &spawner;
         let p = embassy_rp::init(Default::default());
         #[cfg(feature = "firmware-usb-supervision")]
-        let usb_supervision_started = spawn_usb_supervision(&spawner, p.USB);
+        let usb_supervision_started = usb_supervision::spawn_text_supervision(
+            &spawner,
+            p.USB,
+            "SDI-12 Pico recorder",
+            "sdi12-pico-recorder",
+            Irqs,
+        );
         let mut pio = Pio::new(p.PIO0, Irqs);
         let timing = PioTimingPlan::new(SYSTEM_CLOCK_HZ);
         let programs = load_recorder_programs(&mut pio.common);
@@ -97,7 +105,7 @@ mod firmware {
         #[cfg(feature = "firmware-usb-supervision")]
         if usb_supervision_started {
             info!("waiting for USB CDC host before starting recorder smoke");
-            wait_usb_supervision_host().await;
+            usb_supervision::wait_host().await;
             info!("USB CDC recorder supervision connected");
         }
 
@@ -257,7 +265,9 @@ mod firmware {
     fn supervise_event(_event: RecorderSmokeEvent) {
         #[cfg(feature = "firmware-usb-supervision")]
         {
-            let _ = USB_LOG_CHANNEL.try_send(_event);
+            let mut line = String::<128>::new();
+            format_usb_event(_event, &mut line);
+            let _ = usb_supervision::try_log_line(format_args!("{}", line.as_str()));
         }
     }
 
@@ -276,126 +286,6 @@ mod firmware {
             MeasurementKind::HighVolumeBinary => info!("{=str}: HB", prefix),
             MeasurementKind::Verification => info!("{=str}: V", prefix),
         }
-    }
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    type UsbDriver = embassy_rp::usb::Driver<'static, peripherals::USB>;
-    #[cfg(feature = "firmware-usb-supervision")]
-    type UsbDevice = embassy_usb::UsbDevice<'static, UsbDriver>;
-    #[cfg(feature = "firmware-usb-supervision")]
-    type UsbCdc = embassy_usb::class::cdc_acm::CdcAcmClass<'static, UsbDriver>;
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    static USB_LOG_CHANNEL: embassy_sync::channel::Channel<
-        embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-        RecorderSmokeEvent,
-        32,
-    > = embassy_sync::channel::Channel::new();
-    #[cfg(feature = "firmware-usb-supervision")]
-    static USB_HOST_CONNECTED: embassy_sync::signal::Signal<
-        embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-        (),
-    > = embassy_sync::signal::Signal::new();
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    fn spawn_usb_supervision(
-        spawner: &Spawner,
-        usb: embassy_rp::Peri<'static, peripherals::USB>,
-    ) -> bool {
-        use embassy_usb::{Builder, Config};
-        use static_cell::StaticCell;
-
-        static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
-        static BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
-        static MSOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
-        static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
-        static CDC_STATE: StaticCell<embassy_usb::class::cdc_acm::State<'static>> =
-            StaticCell::new();
-
-        let driver = embassy_rp::usb::Driver::new(usb, Irqs);
-        let mut config = Config::new(0xc0de, 0x0012);
-        config.manufacturer = Some("sdi12-rs");
-        config.product = Some("SDI-12 Pico recorder");
-        config.serial_number = Some("sdi12-pico-recorder");
-
-        let mut builder = Builder::new(
-            driver,
-            config,
-            CONFIG_DESCRIPTOR.init([0; 256]),
-            BOS_DESCRIPTOR.init([0; 256]),
-            MSOS_DESCRIPTOR.init([0; 256]),
-            CONTROL_BUF.init([0; 64]),
-        );
-        let cdc_state = CDC_STATE.init(embassy_usb::class::cdc_acm::State::new());
-        let class = embassy_usb::class::cdc_acm::CdcAcmClass::new(&mut builder, cdc_state, 64);
-        let usb = builder.build();
-
-        let device_spawned = match usb_device_task(usb) {
-            Ok(token) => {
-                spawner.spawn(token);
-                true
-            }
-            Err(_) => false,
-        };
-        let logger_spawned = match usb_log_task(class) {
-            Ok(token) => {
-                spawner.spawn(token);
-                true
-            }
-            Err(_) => false,
-        };
-        if !device_spawned {
-            error!("failed to spawn USB device task");
-        }
-        if !logger_spawned {
-            error!("failed to spawn USB CDC log task");
-        }
-        device_spawned && logger_spawned
-    }
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    async fn wait_usb_supervision_host() {
-        USB_HOST_CONNECTED.wait().await;
-    }
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    #[embassy_executor::task]
-    async fn usb_device_task(mut usb: UsbDevice) {
-        usb.run().await;
-    }
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    #[embassy_executor::task]
-    async fn usb_log_task(mut class: UsbCdc) {
-        loop {
-            class.wait_connection().await;
-            USB_HOST_CONNECTED.signal(());
-            let _ = write_usb_line(&mut class, b"sdi12 recorder supervision connected\r\n").await;
-            loop {
-                let event = USB_LOG_CHANNEL.receive().await;
-                if write_usb_event(&mut class, event).await.is_err() {
-                    break;
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    async fn write_usb_event(class: &mut UsbCdc, event: RecorderSmokeEvent) -> Result<(), ()> {
-        let mut line = String::<128>::new();
-        format_usb_event(event, &mut line);
-        write_usb_line(class, line.as_bytes()).await
-    }
-
-    #[cfg(feature = "firmware-usb-supervision")]
-    async fn write_usb_line(class: &mut UsbCdc, bytes: &[u8]) -> Result<(), ()> {
-        for chunk in bytes.chunks(64) {
-            class.write_packet(chunk).await.map_err(|_| ())?;
-        }
-        if bytes.len() % 64 == 0 {
-            class.write_packet(&[]).await.map_err(|_| ())?;
-        }
-        Ok(())
     }
 
     #[cfg(feature = "firmware-usb-supervision")]

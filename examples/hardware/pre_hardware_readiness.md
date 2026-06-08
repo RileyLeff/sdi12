@@ -44,10 +44,11 @@ to flash onto a connected board.
   responder workload. The same example names provide the same roles behind
   `firmware-rp235x-*` features for Pico 2 / 2 W. They initialize Embassy RP,
   bind PIO0 IRQ0, map GP16 into PIO state machines, and log over RTT.
-- The Pico-family recorder example also has an opt-in
-  `firmware-usb-supervision` feature. With it enabled, the recorder starts an
+- The Pico-family recorder and sensor examples also have an opt-in
+  `firmware-usb-supervision` feature. With it enabled, the firmware starts an
   Embassy USB CDC serial device, waits for a host serial connection, and mirrors
-  smoke-step events to the laptop without changing the SDI-12 PIO bus.
+  recorder smoke-step events or sensor serve outcomes to the laptop without
+  changing the SDI-12 PIO bus.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
@@ -81,7 +82,7 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
   --no-default-features --features firmware-rp2040-recorder
 ```
 
-Build a USB CDC supervised recorder with:
+Build a USB CDC supervised recorder or sensor with:
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
@@ -89,6 +90,11 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
   --target thumbv6m-none-eabi --example rp_pico_recorder \
   --no-default-features \
   --features firmware-rp2040-recorder,firmware-usb-supervision
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
+  --target thumbv6m-none-eabi --example rp_pico_sensor \
+  --no-default-features \
+  --features firmware-rp2040-sensor,firmware-usb-supervision
 ```
 
 Build the demo sensor firmware with:
@@ -118,15 +124,16 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
   --no-default-features --features firmware-rp235x-sensor
 ```
 
-For USB CDC supervision on Pico 2 / 2 W, use the RP235x recorder command with
-`--features firmware-rp235x-recorder,firmware-usb-supervision`.
+For USB CDC supervision on Pico 2 / 2 W, use the RP235x recorder or sensor
+commands with `firmware-usb-supervision`, for example
+`--features firmware-rp235x-sensor,firmware-usb-supervision`.
 
 Before plugging in a board and expecting an SDI-12 exchange, confirm or adjust
 the selected pin and interface circuit, then flash this example with your chosen
 `probe-rs` runner. The firmware logs over RTT through `defmt-rtt`. If
-`firmware-usb-supervision` is enabled on the recorder, open the board's USB CDC
-serial port after flashing; the smoke run starts only after the host enables the
-CDC interface so the first command is captured.
+`firmware-usb-supervision` is enabled, open the board's USB CDC serial port
+after flashing; the recorder smoke run or sensor loop starts only after the host
+enables the CDC interface so the first exchange is captured.
 
 Typical first waveform flash command:
 

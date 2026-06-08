@@ -25,7 +25,7 @@ mod firmware {
     use embassy_executor::Spawner;
     use embassy_rp::{
         bind_interrupts, peripherals,
-        pio::{InterruptHandler, Pio},
+        pio::{InterruptHandler as PioInterruptHandler, Pio},
     };
     use embassy_time::Timer;
     use heapless::String;
@@ -33,12 +33,16 @@ mod firmware {
         PioTimingPlan,
         embassy::{AsyncRpPioResponderBus, load_compact_responder_programs},
     };
+    #[cfg(feature = "firmware-usb-supervision")]
+    use sdi12_adapter_embassy_rp::usb_supervision;
     use sdi12_bringup::{BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor};
     use sdi12_core::Address;
     use sdi12_sensor::{AsyncResponder, ResponseAction, ServeOutcome};
 
     bind_interrupts!(struct Irqs {
-        PIO0_IRQ_0 => InterruptHandler<peripherals::PIO0>;
+        PIO0_IRQ_0 => PioInterruptHandler<peripherals::PIO0>;
+        #[cfg(feature = "firmware-usb-supervision")]
+        USBCTRL_IRQ => embassy_rp::usb::InterruptHandler<peripherals::USB>;
     });
 
     const SYSTEM_CLOCK_HZ: u32 = 125_000_000;
@@ -48,8 +52,18 @@ mod firmware {
     const BINARY_RESPONSE_BYTES: usize = 128;
 
     #[embassy_executor::main]
-    async fn main(_spawner: Spawner) {
+    async fn main(spawner: Spawner) {
+        #[cfg(not(feature = "firmware-usb-supervision"))]
+        let _ = &spawner;
         let p = embassy_rp::init(Default::default());
+        #[cfg(feature = "firmware-usb-supervision")]
+        let usb_supervision_started = usb_supervision::spawn_text_supervision(
+            &spawner,
+            p.USB,
+            "SDI-12 Pico sensor",
+            "sdi12-pico-sensor",
+            Irqs,
+        );
         let mut pio = Pio::new(p.PIO0, Irqs);
         let timing = PioTimingPlan::new(SYSTEM_CLOCK_HZ);
         let programs = load_compact_responder_programs(&mut pio.common);
@@ -69,6 +83,13 @@ mod firmware {
         let sensor = BringupDemoSensor::new(address);
         let mut responder = AsyncResponder::new(sensor);
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
+
+        #[cfg(feature = "firmware-usb-supervision")]
+        if usb_supervision_started {
+            info!("waiting for USB CDC host before starting demo sensor");
+            usb_supervision::wait_host().await;
+            info!("USB CDC sensor supervision connected");
+        }
 
         if BringupDemoSensor::new(address)
             .write_command_sequence(&mut command_sequence)
@@ -102,6 +123,9 @@ mod firmware {
                 }
                 Err(_error) => {
                     error!("sensor serve failed; correlate the last log with scope capture");
+                    supervise_line(format_args!(
+                        "break command: sensor serve failed; correlate with scope capture"
+                    ));
                 }
             }
             Timer::after_millis(1).await;
@@ -135,6 +159,9 @@ mod firmware {
             }
             Err(_error) => {
                 error!("sensor no-break serve failed; correlate with scope capture");
+                supervise_line(format_args!(
+                    "no-break command: sensor serve failed; correlate with scope capture"
+                ));
             }
         }
     }
@@ -143,6 +170,7 @@ mod firmware {
         match outcome {
             ServeOutcome::NoBreak => {
                 info!("{=str}: no break detected", prefix);
+                supervise_line(format_args!("{}: no break detected", prefix));
                 false
             }
             ServeOutcome::IgnoredBreak { duration } => {
@@ -151,6 +179,11 @@ mod firmware {
                     prefix,
                     duration.as_micros()
                 );
+                supervise_line(format_args!(
+                    "{}: ignored short break {} us",
+                    prefix,
+                    duration.as_micros()
+                ));
                 false
             }
             ServeOutcome::MissingMark {
@@ -161,26 +194,36 @@ mod firmware {
                     prefix,
                     duration.as_micros()
                 );
+                supervise_line(format_args!(
+                    "{}: missing mark, saw {} us",
+                    prefix,
+                    duration.as_micros()
+                ));
                 false
             }
             ServeOutcome::MissingMark { duration: None } => {
                 info!("{=str}: missing mark", prefix);
+                supervise_line(format_args!("{}: missing mark", prefix));
                 false
             }
             ServeOutcome::NoCommand => {
                 info!("{=str}: no command", prefix);
+                supervise_line(format_args!("{}: no command", prefix));
                 false
             }
             ServeOutcome::CommandTimeout => {
                 info!("{=str}: command timeout", prefix);
+                supervise_line(format_args!("{}: command timeout", prefix));
                 false
             }
             ServeOutcome::InvalidCommand(_error) => {
                 info!("{=str}: invalid command", prefix);
+                supervise_line(format_args!("{}: invalid command", prefix));
                 false
             }
             ServeOutcome::IgnoredCommand => {
                 info!("{=str}: ignored command", prefix);
+                supervise_line(format_args!("{}: ignored command", prefix));
                 false
             }
             ServeOutcome::AddressChangeQuiet { until } => {
@@ -189,10 +232,20 @@ mod firmware {
                     prefix,
                     until.as_micros()
                 );
+                supervise_line(format_args!(
+                    "{}: address-change quiet until {} us",
+                    prefix,
+                    until.as_micros()
+                ));
                 false
             }
             ServeOutcome::LowPowerIdle { duration } => {
                 info!("{=str}: low-power idle {} us", prefix, duration.as_micros());
+                supervise_line(format_args!(
+                    "{}: low-power idle {} us",
+                    prefix,
+                    duration.as_micros()
+                ));
                 false
             }
             ServeOutcome::Responded { action } => {
@@ -204,8 +257,14 @@ mod firmware {
 
     fn log_response_action(prefix: &'static str, action: ResponseAction) {
         match action {
-            ResponseAction::Ignored => info!("{=str}: no response for command", prefix),
-            ResponseAction::Responded => info!("{=str}: responded", prefix),
+            ResponseAction::Ignored => {
+                info!("{=str}: no response for command", prefix);
+                supervise_line(format_args!("{}: no response for command", prefix));
+            }
+            ResponseAction::Responded => {
+                info!("{=str}: responded", prefix);
+                supervise_line(format_args!("{}: responded", prefix));
+            }
             ResponseAction::MeasurementStarted {
                 service_request_required,
             } => {
@@ -213,6 +272,10 @@ mod firmware {
                     "{=str}: measurement started, service_request_required={}",
                     prefix, service_request_required
                 );
+                supervise_line(format_args!(
+                    "{}: measurement started, service_request_required={}",
+                    prefix, service_request_required
+                ));
             }
             ResponseAction::AddressChanged { quiet_period } => {
                 if let Some(period) = quiet_period {
@@ -221,10 +284,23 @@ mod firmware {
                         prefix,
                         period.as_micros()
                     );
+                    supervise_line(format_args!(
+                        "{}: address changed, quiet period {} us",
+                        prefix,
+                        period.as_micros()
+                    ));
                 } else {
                     info!("{=str}: address changed", prefix);
+                    supervise_line(format_args!("{}: address changed", prefix));
                 }
             }
+        }
+    }
+
+    fn supervise_line(_args: core::fmt::Arguments<'_>) {
+        #[cfg(feature = "firmware-usb-supervision")]
+        {
+            let _ = usb_supervision::try_log_line(_args);
         }
     }
 }

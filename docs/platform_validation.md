@@ -213,9 +213,9 @@ Current confidence:
   GP16, PIO0 IRQ0, and RTT logs. The recorder examples run
   `sdi12-bringup::run_async_recorder_smoke`; the sensor examples run
   `sdi12-bringup::BringupDemoSensor` through `sdi12_sensor::AsyncResponder`.
-  The recorder example can additionally enable `firmware-usb-supervision` to
-  start an Embassy USB CDC serial log and wait for a host connection before the
-  smoke sequence begins.
+  The recorder and sensor examples can additionally enable
+  `firmware-usb-supervision` to start an Embassy USB CDC serial log and wait for
+  a host connection before the smoke sequence or demo-sensor loop begins.
 - No target hardware timing capture is in the workspace yet; detector arming
   state, IRQ flag allocation, compact-detector no-abort behavior,
   stop-bit/framing margins, response first-byte latency, line release, and
@@ -229,9 +229,9 @@ Resume criteria:
   Pico-family chip using `rp_pico_waveform`, `rp_pico_recorder`, and
   `rp_pico_sensor` with the matching RP2040 or RP235x firmware feature, once
   GP16 wiring, interface circuit, and probe workflow are selected.
-- For recorder-side laptop observation without an extra UART adapter, build
-  `rp_pico_recorder` with `firmware-usb-supervision` and open the enumerated
-  USB CDC serial port before expecting SDI-12 traffic.
+- For laptop observation without an extra UART adapter, build
+  `rp_pico_recorder` and/or `rp_pico_sensor` with `firmware-usb-supervision`
+  and open the enumerated USB CDC serial port before expecting SDI-12 traffic.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter

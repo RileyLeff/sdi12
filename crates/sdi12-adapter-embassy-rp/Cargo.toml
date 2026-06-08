@@ -44,12 +44,23 @@ firmware-rp235x = [
     "dep:panic-probe",
     "panic-probe/print-defmt",
 ]
-firmware-recorder = ["evidence", "sdi12-bringup/async", "dep:sdi12-recorder"]
-firmware-sensor = ["evidence", "sdi12-bringup/async", "dep:sdi12-sensor"]
+firmware-recorder = [
+    "evidence",
+    "sdi12-bringup/async",
+    "dep:heapless",
+    "dep:sdi12-recorder",
+]
+firmware-sensor = [
+    "evidence",
+    "sdi12-bringup/async",
+    "dep:heapless",
+    "dep:sdi12-sensor",
+]
 firmware-waveform = []
 firmware-usb-supervision = [
     "dep:embassy-sync",
     "dep:embassy-usb",
+    "dep:heapless",
     "dep:portable-atomic",
     "dep:static_cell",
     "embassy-usb/max-handler-count-1",
@@ -97,6 +108,7 @@ embassy-executor = { workspace = true, optional = true }
 embassy-sync = { workspace = true, optional = true }
 embassy-time = { workspace = true, optional = true }
 embassy-usb = { workspace = true, optional = true }
+heapless = { workspace = true, optional = true }
 panic-probe = { workspace = true, optional = true }
 pio = { workspace = true, optional = true }
 portable-atomic = { workspace = true, optional = true }
@@ -114,5 +126,4 @@ embassy-rp = { workspace = true, optional = true }
 fixed = { workspace = true, optional = true }
 
 [dev-dependencies]
-heapless.workspace = true
 sdi12-bringup.workspace = true

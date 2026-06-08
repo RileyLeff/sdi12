@@ -1511,6 +1511,153 @@ pub mod pio_programs {
     }
 }
 
+#[cfg(all(target_arch = "arm", feature = "firmware-usb-supervision"))]
+pub mod usb_supervision {
+    use core::fmt::{self, Write as _};
+
+    use embassy_executor::Spawner;
+    use embassy_rp::{Peri, peripherals};
+    use embassy_sync::{
+        blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, signal::Signal,
+    };
+    use embassy_usb::{
+        Builder, Config, UsbDevice,
+        class::cdc_acm::{CdcAcmClass, State},
+    };
+    use heapless::String;
+    use static_cell::StaticCell;
+
+    pub const TEXT_LINE_CAPACITY: usize = 128;
+    pub const TEXT_QUEUE_CAPACITY: usize = 32;
+    /// Bench-only USB identity for example firmware, not a product VID/PID.
+    pub const DEFAULT_VENDOR_ID: u16 = 0xc0de;
+    pub const DEFAULT_PRODUCT_ID: u16 = 0x0012;
+    pub const DEFAULT_MANUFACTURER: &str = "sdi12-rs";
+
+    type UsbDriver = embassy_rp::usb::Driver<'static, peripherals::USB>;
+    type RpUsbDevice = UsbDevice<'static, UsbDriver>;
+    type RpCdc = CdcAcmClass<'static, UsbDriver>;
+
+    #[derive(Debug, Clone, Eq, PartialEq)]
+    pub struct UsbSupervisorLine {
+        text: String<TEXT_LINE_CAPACITY>,
+    }
+
+    impl UsbSupervisorLine {
+        pub fn from_args(args: fmt::Arguments<'_>) -> Result<Self, fmt::Error> {
+            let mut text = String::new();
+            text.write_fmt(args)?;
+            if !text.as_str().ends_with('\n') {
+                text.push('\n').map_err(|_| fmt::Error)?;
+            }
+            Ok(Self { text })
+        }
+
+        pub fn as_bytes(&self) -> &[u8] {
+            self.text.as_bytes()
+        }
+    }
+
+    static USB_LOG_CHANNEL: Channel<
+        CriticalSectionRawMutex,
+        UsbSupervisorLine,
+        TEXT_QUEUE_CAPACITY,
+    > = Channel::new();
+    static USB_HOST_CONNECTED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+    pub fn spawn_text_supervision(
+        spawner: &Spawner,
+        usb: Peri<'static, peripherals::USB>,
+        product: &'static str,
+        serial_number: &'static str,
+        irq: impl embassy_rp::interrupt::typelevel::Binding<
+            <peripherals::USB as embassy_rp::usb::Instance>::Interrupt,
+            embassy_rp::usb::InterruptHandler<peripherals::USB>,
+        > + 'static,
+    ) -> bool {
+        static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
+        static BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
+        static MSOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
+        static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
+        static CDC_STATE: StaticCell<State<'static>> = StaticCell::new();
+
+        let driver = embassy_rp::usb::Driver::new(usb, irq);
+        let mut config = Config::new(DEFAULT_VENDOR_ID, DEFAULT_PRODUCT_ID);
+        config.manufacturer = Some(DEFAULT_MANUFACTURER);
+        config.product = Some(product);
+        config.serial_number = Some(serial_number);
+
+        let mut builder = Builder::new(
+            driver,
+            config,
+            CONFIG_DESCRIPTOR.init([0; 256]),
+            BOS_DESCRIPTOR.init([0; 256]),
+            MSOS_DESCRIPTOR.init([0; 256]),
+            CONTROL_BUF.init([0; 64]),
+        );
+        let cdc_state = CDC_STATE.init(State::new());
+        let class = CdcAcmClass::new(&mut builder, cdc_state, 64);
+        let usb = builder.build();
+
+        let device_spawned = match usb_device_task(usb) {
+            Ok(token) => {
+                spawner.spawn(token);
+                true
+            }
+            Err(_) => false,
+        };
+        let logger_spawned = match usb_log_task(class) {
+            Ok(token) => {
+                spawner.spawn(token);
+                true
+            }
+            Err(_) => false,
+        };
+        device_spawned && logger_spawned
+    }
+
+    pub async fn wait_host() {
+        USB_HOST_CONNECTED.wait().await;
+    }
+
+    pub fn try_log_line(args: fmt::Arguments<'_>) -> bool {
+        match UsbSupervisorLine::from_args(args) {
+            Ok(line) => USB_LOG_CHANNEL.try_send(line).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    #[embassy_executor::task]
+    async fn usb_device_task(mut usb: RpUsbDevice) {
+        usb.run().await;
+    }
+
+    #[embassy_executor::task]
+    async fn usb_log_task(mut class: RpCdc) {
+        loop {
+            class.wait_connection().await;
+            USB_HOST_CONNECTED.signal(());
+            let _ = write_usb_line(&mut class, b"sdi12 USB supervision connected\r\n").await;
+            loop {
+                let line = USB_LOG_CHANNEL.receive().await;
+                if write_usb_line(&mut class, line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    async fn write_usb_line(class: &mut RpCdc, bytes: &[u8]) -> Result<(), ()> {
+        for chunk in bytes.chunks(64) {
+            class.write_packet(chunk).await.map_err(|_| ())?;
+        }
+        if bytes.len() % 64 == 0 {
+            class.write_packet(&[]).await.map_err(|_| ())?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(all(test, feature = "pio-programs"))]
 mod tests {
     use super::pio_programs;
