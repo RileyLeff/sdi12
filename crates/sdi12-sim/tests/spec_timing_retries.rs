@@ -52,6 +52,31 @@ fn spec_7_0_break_and_idle_waits_are_timeout_bounded_by_virtual_time() {
 }
 
 #[test]
+fn send_break_delivers_break_on_spacing_to_marking_transition_without_release() {
+    let mut sim = Simulation::builder().trace(Trace::in_memory()).build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        AsyncBus::send_break(recorder.bus_mut()).await?;
+        Ok::<_, SimError>(())
+    });
+
+    result.unwrap();
+    assert!(sim.trace().events().iter().any(|event| matches!(
+        event,
+        TraceEvent::BreakDelivered { from: 0, duration, .. }
+            if *duration == sdi12_bus::RECORDER_FLOWCHART_BREAK
+    )));
+    assert!(
+        !sim.trace()
+            .events()
+            .iter()
+            .any(|event| matches!(event, TraceEvent::LineReleased { endpoint: 0, .. })),
+        "send_break should leave the recorder actively marking\n{}",
+        sim.trace().pretty()
+    );
+}
+
+#[test]
 fn spec_7_0_short_break_and_missing_mark_are_ignored_then_valid_command_recovers() {
     let address = Address::zero();
     let mut buf = heapless::Vec::<u8, 96>::new();

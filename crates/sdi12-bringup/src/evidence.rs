@@ -29,6 +29,16 @@ pub const DATA_LINE_SPACING_MIN_MV: i32 = 3_500;
 pub const DATA_LINE_SPACING_MAX_MV: i32 = 5_500;
 pub const BUS_POWER_MIN_MV: u32 = 9_600;
 pub const BUS_POWER_MAX_MV: u32 = 16_000;
+/// Section 7 timing values have a +/-0.40 ms tolerance.
+///
+/// This applies to protocol intervals such as break, mark, response start, and
+/// line release timing. It is not used as the baud/bit-period acceptance band.
+pub const SECTION_7_TIMING_TOLERANCE: Duration = Duration::from_micros(400);
+/// Strict project bench gate for measured 1200-baud bit periods.
+///
+/// One 1200-baud bit is about 833 us, so using the Section 7 +/-0.40 ms timing
+/// tolerance as a bit-period band would allow almost half-bit skew. Keep this
+/// gate tight until a platform-specific UART/PIO tolerance policy is added.
 pub const BIT_PERIOD_TOLERANCE: Duration = Duration::from_micros(40);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -294,15 +304,31 @@ impl<'a> SensorHilCase<'a> {
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct TimingEvidence {
+    /// Measured recorder-generated break spacing duration.
     pub recorder_break: Option<Duration>,
+    /// Measured responder-visible break duration.
+    ///
+    /// Do not populate this from a detector that only returns the configured
+    /// recognition threshold; use an external capture or a timestamping backend.
     pub detected_break: Option<Duration>,
+    /// Measured responder-visible post-break marking-idle duration.
+    ///
+    /// Do not populate this from a detector that only returns the configured
+    /// recognition threshold; use an external capture or a timestamping backend.
     pub detected_idle_before_command: Option<Duration>,
+    /// Measured recorder-driven mark before the command bytes.
     pub mark_before_command: Option<Duration>,
+    /// Measured sensor-driven mark before the response bytes.
     pub mark_before_response: Option<Duration>,
+    /// Measured 1200-baud ASCII 7E1 bit period.
     pub ascii_bit_period: Option<Duration>,
+    /// Measured 1200-baud binary 8N1 bit period.
     pub binary_bit_period: Option<Duration>,
+    /// Measured delay from command stop bit to first response start bit.
     pub response_start_latency: Option<Duration>,
+    /// Measured recorder line-release latency after command transmission.
     pub recorder_release: Option<Duration>,
+    /// Measured sensor line-release latency after response transmission.
     pub sensor_release: Option<Duration>,
 }
 
@@ -1990,6 +2016,7 @@ mod tests {
         let maximum = TimingEvidence::maximum_bit_period();
         let expected = TimingEvidence::expected_bit_period();
 
+        assert_eq!(SECTION_7_TIMING_TOLERANCE, Duration::from_micros(400));
         assert_eq!(minimum, expected.saturating_sub(Duration::from_micros(40)));
         assert_eq!(maximum, expected.saturating_add(Duration::from_micros(40)));
 

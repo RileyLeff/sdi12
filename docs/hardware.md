@@ -198,7 +198,9 @@ result in `docs/platform_validation.md`. The evidence record should include:
 - SDI-12 sensor or recorder used for the test.
 - Wiring and bus power arrangement.
 - Command sequence used for recorder mode.
-- Break/idle/response timing measurements.
+- Break/idle/response timing measurements. Detector APIs that report only a
+  configured recognition threshold are useful for firmware control flow, but do
+  not count as measured HIL timing evidence.
 - Frame-mode measurements for 7E1 ASCII and 8N1 binary traffic.
 - Data-line marking and spacing voltage levels, source resistance, release
   resistance, and slew rate.
@@ -219,6 +221,11 @@ timing, and the same electrical measurements. When the responder firmware uses
 print the command text from `BringupDemoSensor::write_command_sequence` or
 `SensorHilCase::write_demo_command_sequence` so the evidence proves the full
 demo command suite was exercised.
+
+For baud evidence, capture the actual 1200-baud bit period separately from the
+Section 7 +/-0.40 ms protocol-interval tolerance. The bring-up evidence checker
+uses a tighter project gate for bit periods because +/-0.40 ms is far too wide
+for a single 1200-baud bit.
 
 If a subtask reaches this checklist and cannot proceed without hardware, it is
 a valid stopping point for that adapter only. Core protocol, fake-time state

@@ -146,19 +146,20 @@ Validation steps:
   release. Use waveform firmware before attaching a real sensor.
 - The `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1 for RX
   with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
-  line-control release IRQ. It logs the command sequence and each smoke step
+  line-control completion IRQ. It logs the command sequence and each smoke step
   over RTT/`defmt`. With `firmware-usb-supervision`, it also binds
   `USBCTRL_IRQ`, enumerates as a USB CDC serial device named
   `SDI-12 Pico recorder`, waits for a host connection, and writes line-oriented
   smoke events over that host serial port.
 - The `rp_pico_sensor` example selects PIO0, GP16, SM0 for TX, SM1 for RX with
   stop-bit capture, SM2 for line control, SM3 as the shared compact detector,
-  and PIO0 IRQ0 for release/detector notification. It logs the demo sensor
+  and PIO0 IRQ0 for line-control/detector notification. It logs the demo sensor
   command sequence and serve outcomes over RTT/`defmt`. With
   `firmware-usb-supervision`, it also exposes the same USB CDC supervision path
   and mirrors serve outcomes and response actions to the host.
 - Use `line_control_program` plus `line_control_loop_count` for the first
-  measured recorder break/release path.
+  measured recorder break-to-marking path, and measure explicit `release_line`
+  timing after the command or response frame.
 - Use `rx_serial_program` for data/parity-only capture or
   `rx_serial_with_stop_program` plus the frame decode helpers when the board
   binding needs stop-bit framing-error classification. Measure the stop-bit
@@ -177,7 +178,8 @@ Validation steps:
   first source-ready route. Its current bus binding reconfigures one detector
   state machine between break and marking-idle detection and reports the
   configured threshold as the detected duration until hardware timestamping is
-  added, so actual margins must be validated on hardware.
+  added. Do not copy those threshold-return values into detected break/idle HIL
+  evidence; actual margins must be validated on hardware.
 - Treat `RUN_ABORTED_IRQ` as a diagnostic signal during bring-up; avoid routing
   it as an unfiltered CPU interrupt during normal data traffic.
 - Arm run-detector state machines while the line is in the opposite state when

@@ -173,7 +173,9 @@ Current confidence:
   capture and data/parity plus stop-bit capture; hardware framing-error
   reporting still needs board binding and measured stop-bit sample margins.
 - The same feature exposes a timed PIO line-control program for spacing drive
-  and release, with duration-to-loop-count helpers for recorder break bring-up.
+  followed by active marking, with duration-to-loop-count helpers for recorder
+  break bring-up. Explicit `release_line` calls still perform the post-command
+  or post-response line release.
 - The same feature exposes PIO spacing-run and marking-run detector programs
   for break and post-break idle detection, plus threshold-to-loop-count helpers.
   The detector state machines preload the threshold once and re-arm from OSR;
@@ -194,12 +196,16 @@ Current confidence:
 - The same target features expose `AsyncRpPioRecorderBus`, a recorder-mode
   async `sdi12-bus` implementation over Embassy RP PIO TX, RX, and
   line-control state machines. It uses the line-control PIO program for
-  spacing-delay/release timing and Embassy time for marking delays and
+  spacing-delay-to-marking timing and Embassy time for marking delays and
   byte-read timeouts.
 - The same target features also expose `AsyncRpPioResponderBus`, a first
   responder-mode async `sdi12-bus` implementation over Embassy RP PIO TX, RX,
   line-control, and one shared compact detector state machine. The detector is
-  reconfigured between break detection and marking-idle detection.
+  reconfigured between break detection and marking-idle detection. Its compact
+  detector results report the configured recognition threshold, not an
+  independently measured elapsed run; scope or logic-analyzer captures remain
+  required for `TimingEvidence::detected_break` and
+  `TimingEvidence::detected_idle_before_command`.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:

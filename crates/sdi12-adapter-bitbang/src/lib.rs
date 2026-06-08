@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn break_drives_spacing_then_releases_to_marking() {
+    fn break_drives_spacing_then_marks() {
         let mut bus = BitBangTxBus::new(MockPin::default(), MockDelay::default());
         bus.send_break().unwrap();
         let (pin, delay) = bus.into_parts();

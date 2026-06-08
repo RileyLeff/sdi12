@@ -110,21 +110,38 @@ pub trait ReleaseLine: ErrorType {
     fn release_line(&mut self) -> Result<(), Self::Error>;
 }
 
-pub trait SendBreak: DriveLine + ReleaseLine + Delay {
+/// Generate the recorder break pulse and leave the bus actively marking.
+///
+/// SDI-12 commands are sent as break spacing followed by at least one character
+/// time of marking before the command bytes. Releasing the line belongs after
+/// the command frame, not between the break and the post-break mark.
+pub trait SendBreak: DriveLine + Delay {
     fn send_break(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Spacing)?;
         self.delay(RECORDER_FLOWCHART_BREAK)?;
-        self.release_line()
+        self.drive_line(LineState::Marking)
     }
 }
 
-impl<T> SendBreak for T where T: DriveLine + ReleaseLine + Delay {}
+impl<T> SendBreak for T where T: DriveLine + Delay {}
 
 pub trait DetectBreak: ErrorType {
+    /// Wait for a continuous spacing run.
+    ///
+    /// Implementations that only recognize a configured threshold may return
+    /// that threshold duration. Such values are useful protocol events, but
+    /// should not be copied into hardware evidence as measured timing unless
+    /// the backend actually measured the elapsed run.
     fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
 }
 
 pub trait DetectIdle: ErrorType {
+    /// Wait for a continuous marking run.
+    ///
+    /// Implementations that only recognize a configured threshold may return
+    /// that threshold duration. Such values are useful protocol events, but
+    /// should not be copied into hardware evidence as measured timing unless
+    /// the backend actually measured the elapsed run.
     fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
 }
 
@@ -289,10 +306,14 @@ pub trait AsyncBus:
     + AsyncReadByte
     + AsyncFlush
 {
+    /// Generate the recorder break pulse and leave the bus actively marking.
+    ///
+    /// Callers normally follow this with [`AsyncBus::mark_before_command`] and
+    /// release the line only after the command bytes have been flushed.
     async fn send_break(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Spacing).await?;
         self.delay(RECORDER_FLOWCHART_BREAK).await?;
-        self.release_line().await
+        self.drive_line(LineState::Marking).await
     }
 
     async fn mark_before_command(&mut self) -> Result<(), Self::Error> {
@@ -338,11 +359,23 @@ pub trait AsyncWaitForEvent: ErrorType {
 
 #[cfg(feature = "async")]
 pub trait AsyncDetectBreak: ErrorType {
+    /// Wait for a continuous spacing run.
+    ///
+    /// Implementations that only recognize a configured threshold may return
+    /// that threshold duration. Such values are useful protocol events, but
+    /// should not be copied into hardware evidence as measured timing unless
+    /// the backend actually measured the elapsed run.
     async fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
 }
 
 #[cfg(feature = "async")]
 pub trait AsyncDetectIdle: ErrorType {
+    /// Wait for a continuous marking run.
+    ///
+    /// Implementations that only recognize a configured threshold may return
+    /// that threshold duration. Such values are useful protocol events, but
+    /// should not be copied into hardware evidence as measured timing unless
+    /// the backend actually measured the elapsed run.
     async fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error>;
 }
 
@@ -720,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn break_drives_spacing_then_releases() {
+    fn break_drives_spacing_then_marks() {
         let mut bus = FakeBus::new();
         SendBreak::send_break(&mut bus).unwrap();
         assert_eq!(
@@ -728,7 +761,7 @@ mod tests {
             &[
                 WriteOp::Drive(LineState::Spacing),
                 WriteOp::Delay(RECORDER_FLOWCHART_BREAK),
-                WriteOp::Release
+                WriteOp::Drive(LineState::Marking)
             ]
         );
     }

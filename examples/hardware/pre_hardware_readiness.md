@@ -73,7 +73,7 @@ The current family examples are mostly host-runnable checks. The RP adapter now
 has first Pico-family waveform, recorder, and sensor firmware examples for both
 RP2040 and RP235x boards, but they are still bench bring-up binaries rather
 than validated hardware adapters. They select PIO0, GP16, SM0 for TX, SM1 for
-RX, SM2 for line control, and IRQ0 for timed line-release or detector
+RX, SM2 for line control, and IRQ0 for timed line-control completion or detector
 notification. The sensor examples also use SM3 as a shared compact run-detector
 state machine.
 
@@ -222,8 +222,9 @@ real board binaries for the selected targets that:
 For RP sensor/responder mode, `rp_pico_sensor` binds the compact full-responder
 allocation through `AsyncRpPioResponderBus` and runs `BringupDemoSensor` against
 an RP recorder board first. Its detector returns the configured recognition
-threshold as the observed break/idle duration until richer hardware timestamping
-is added, so scope captures remain the authority for actual margins.
+threshold as the protocol event duration until richer hardware timestamping is
+added, so scope captures remain the authority for actual margins and should be
+used for detected break/idle `TimingEvidence` fields.
 
 ## First Board To Flash
 
@@ -236,7 +237,7 @@ building blocks and can be measured directly. Start the board binary from:
 - `PioTimingPlan::new(system_clock_hz)` for the initial clock divider and loop
   counts.
 
-- `line_control_program` for break generation and release timing.
+- `line_control_program` for break generation followed by active marking.
 - `tx_serial_program` for transmitted 7E1 ASCII and 8N1 binary bytes.
 - `rx_serial_with_stop_program` for response bytes and stop-bit classification.
 
@@ -283,6 +284,10 @@ record checked through `RecorderHilCase::check_evidence` or
 
 High-volume binary validation additionally requires captured 8N1 binary bit
 period evidence.
+
+The Section 7 +/-0.40 ms timing tolerance applies to protocol intervals, not the
+1200-baud bit-period gate. Capture bit periods directly and check them against
+the tighter evidence band.
 
 ## Toolchain Note
 

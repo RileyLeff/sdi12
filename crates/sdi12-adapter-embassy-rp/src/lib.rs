@@ -208,6 +208,15 @@ pub const VALIDATION_STEPS: &[&str] = &[
     "verify line release through the external SDI-12 interface circuit",
 ];
 
+/// The compact RP PIO responder detectors report the configured recognition
+/// threshold, not an independently measured elapsed break or idle duration.
+///
+/// Use these values to drive protocol state machines. For
+/// `sdi12_bringup::evidence::TimingEvidence`, populate detected break/idle
+/// fields from external captures or a backend that truly timestamps the run.
+#[cfg(feature = "pio-programs")]
+pub const RP_PIO_DETECTOR_REPORTS_RECOGNITION_THRESHOLD_ONLY: bool = true;
+
 #[cfg(feature = "pio-programs")]
 pub mod pio_programs {
     //! Compile-time assembled RP PIO building blocks for SDI-12 bring-up.
@@ -233,15 +242,15 @@ pub mod pio_programs {
     pub const MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
     pub const COMPACT_SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 7;
     pub const COMPACT_MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 6;
-    /// PIO IRQ flag raised by [`line_control_program`] after release.
+    /// PIO IRQ flag raised by [`line_control_program`] after the timed pulse.
     ///
     /// PIO IRQ flags are shared across a PIO block, so firmware that co-loads
     /// multiple programs must allocate state machines and IRQ handlers with
     /// these flag numbers in mind.
-    pub const LINE_CONTROL_RELEASE_IRQ: u8 = 0;
+    pub const LINE_CONTROL_DONE_IRQ: u8 = 0;
     /// PIO IRQ flag raised by the run-detector programs when the threshold is reached.
     ///
-    /// This intentionally matches [`LINE_CONTROL_RELEASE_IRQ`]; use separate
+    /// This intentionally matches [`LINE_CONTROL_DONE_IRQ`]; use separate
     /// PIO blocks or explicit IRQ demultiplexing if both events are active.
     pub const RUN_DETECTED_IRQ: u8 = 0;
     /// PIO IRQ flag raised by the run-detector programs when a run aborts early.
@@ -405,7 +414,7 @@ pub mod pio_programs {
         use fixed::{FixedU32, types::extra::U8};
 
         use super::{
-            LINE_CONTROL_RELEASE_IRQ, PioTimingPlan, RUN_DETECTED_IRQ, SERIAL_PROGRAM_HZ,
+            LINE_CONTROL_DONE_IRQ, PioTimingPlan, RUN_DETECTED_IRQ, SERIAL_PROGRAM_HZ,
             compact_marking_run_detector_program, compact_spacing_run_detector_program,
             decode_ascii_frame_bits, decode_binary_frame_bits, encode_ascii_data_bits,
             encode_binary_data_bits, line_control_loop_count, line_control_program,
@@ -502,7 +511,7 @@ pub mod pio_programs {
             line: StateMachine<'d, PIO, LINE_SM>,
             data_pin: Pin<'d, PIO>,
             irq_flags: IrqFlags<'d, PIO>,
-            release_irq: Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+            line_control_done_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
             mode: sdi12_bus::FrameMode,
             driven_state: Option<sdi12_bus::LineState>,
         }
@@ -516,7 +525,7 @@ pub mod pio_programs {
                 mut line: StateMachine<'d, PIO, LINE_SM>,
                 data_pin: Pin<'d, PIO>,
                 irq_flags: IrqFlags<'d, PIO>,
-                release_irq: Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+                line_control_done_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
                 programs: &RpPioRecorderPrograms<'d, PIO>,
                 timing: PioTimingPlan,
             ) -> Self {
@@ -545,7 +554,7 @@ pub mod pio_programs {
                     line,
                     data_pin,
                     irq_flags,
-                    release_irq,
+                    line_control_done_irq,
                     mode: sdi12_bus::FrameMode::Ascii7E1,
                     driven_state: None,
                 }
@@ -559,7 +568,7 @@ pub mod pio_programs {
                 StateMachine<'d, PIO, LINE_SM>,
                 Pin<'d, PIO>,
                 IrqFlags<'d, PIO>,
-                Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+                Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
             ) {
                 (
                     self.tx,
@@ -567,7 +576,7 @@ pub mod pio_programs {
                     self.line,
                     self.data_pin,
                     self.irq_flags,
-                    self.release_irq,
+                    self.line_control_done_irq,
                 )
             }
 
@@ -598,7 +607,7 @@ pub mod pio_programs {
             }
 
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
-                self.irq_flags.clear(LINE_CONTROL_RELEASE_IRQ as usize);
+                self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
                 self.line.clear_fifos();
                 self.line.restart();
                 self.line.clkdiv_restart();
@@ -606,8 +615,8 @@ pub mod pio_programs {
                     .tx()
                     .wait_push(line_control_loop_count(duration))
                     .await;
-                self.release_irq.wait().await;
-                self.driven_state = None;
+                self.line_control_done_irq.wait().await;
+                self.driven_state = Some(sdi12_bus::LineState::Marking);
             }
 
             async fn byte_time_delay(&mut self) {
@@ -629,7 +638,7 @@ pub mod pio_programs {
             detector: StateMachine<'d, PIO, DETECT_SM>,
             data_pin: Pin<'d, PIO>,
             irq_flags: IrqFlags<'d, PIO>,
-            event_irq: Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+            event_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
             programs: RpPioResponderPrograms<'d, PIO>,
             timing: PioTimingPlan,
             mode: sdi12_bus::FrameMode,
@@ -652,7 +661,7 @@ pub mod pio_programs {
                 mut detector: StateMachine<'d, PIO, DETECT_SM>,
                 data_pin: Pin<'d, PIO>,
                 irq_flags: IrqFlags<'d, PIO>,
-                event_irq: Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+                event_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
                 programs: RpPioResponderPrograms<'d, PIO>,
                 timing: PioTimingPlan,
             ) -> Self {
@@ -704,7 +713,7 @@ pub mod pio_programs {
                 StateMachine<'d, PIO, DETECT_SM>,
                 Pin<'d, PIO>,
                 IrqFlags<'d, PIO>,
-                Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+                Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
                 RpPioResponderPrograms<'d, PIO>,
             ) {
                 (
@@ -732,7 +741,7 @@ pub mod pio_programs {
             }
 
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
-                self.irq_flags.clear(LINE_CONTROL_RELEASE_IRQ as usize);
+                self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
                 self.line.clear_fifos();
                 self.line.restart();
                 self.line.clkdiv_restart();
@@ -741,7 +750,7 @@ pub mod pio_programs {
                     .wait_push(line_control_loop_count(duration))
                     .await;
                 self.event_irq.wait().await;
-                self.driven_state = None;
+                self.driven_state = Some(sdi12_bus::LineState::Marking);
             }
 
             async fn byte_time_delay(&mut self) {
@@ -795,7 +804,7 @@ pub mod pio_programs {
             async fn wait_for_configured_run(
                 &mut self,
                 loop_count: u32,
-                detected_duration: sdi12_bus::Duration,
+                reported_threshold_duration: sdi12_bus::Duration,
                 timeout: sdi12_bus::Duration,
             ) -> Option<sdi12_bus::Duration> {
                 self.irq_flags.clear(RUN_DETECTED_IRQ as usize);
@@ -812,7 +821,7 @@ pub mod pio_programs {
 
                 self.detector.set_enable(false);
                 self.irq_flags.clear(RUN_DETECTED_IRQ as usize);
-                detected.then_some(detected_duration)
+                detected.then_some(reported_threshold_duration)
             }
         }
 
@@ -1394,12 +1403,12 @@ pub mod pio_programs {
         .program
     }
 
-    /// PIO program for timed spacing drive followed by line release.
+    /// PIO program for timed spacing drive followed by active marking.
     ///
     /// Push [`line_control_loop_count`] into the TX FIFO before starting the
     /// state machine. The program drives the configured pin to spacing, waits
-    /// for the requested loop count, briefly returns the output latch to marking,
-    /// releases the pin direction, and raises [`LINE_CONTROL_RELEASE_IRQ`].
+    /// for the requested loop count, drives marking, keeps the pin direction as
+    /// output, and raises [`LINE_CONTROL_DONE_IRQ`].
     /// The final hardware timing must still be measured with the selected
     /// state-machine configuration and external SDI-12 interface circuit.
     pub fn line_control_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
@@ -1412,7 +1421,7 @@ pub mod pio_programs {
             "drive_loop:",
             "jmp x-- drive_loop",
             "set pins, 0",
-            "set pindirs, 0",
+            "set pindirs, 1",
             "irq 0",
             ".wrap",
             options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
@@ -1777,7 +1786,7 @@ mod tests {
         assert_eq!(compact_marking_detector.wrap.target, 1);
         assert_eq!(pio_programs::MARK_PIN_LEVEL, 0);
         assert_eq!(pio_programs::SPACE_PIN_LEVEL, 1);
-        assert_eq!(pio_programs::LINE_CONTROL_RELEASE_IRQ, 0);
+        assert_eq!(pio_programs::LINE_CONTROL_DONE_IRQ, 0);
         assert_eq!(pio_programs::RUN_DETECTED_IRQ, 0);
         assert_eq!(pio_programs::RUN_ABORTED_IRQ, 1);
     }

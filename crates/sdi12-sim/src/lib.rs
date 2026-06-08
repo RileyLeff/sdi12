@@ -1165,6 +1165,32 @@ impl Inner {
             duration,
         })
     }
+
+    fn finish_drive_for_transition(&mut self, endpoint: usize) -> Result<(), SimError> {
+        let Some(drive) = self.endpoint_mut(endpoint)?.drive.take() else {
+            return Ok(());
+        };
+        let duration = self.now.saturating_sub(drive.started_at);
+        match drive.state {
+            LineState::Spacing => {
+                self.deliver_line_event(endpoint, BusEvent::Break(duration));
+                self.push_trace(TraceEvent::BreakDelivered {
+                    at: self.now,
+                    from: endpoint,
+                    duration,
+                })
+            }
+            LineState::Marking if !drive.idle_reported => {
+                self.deliver_line_event(endpoint, BusEvent::Idle(duration));
+                self.push_trace(TraceEvent::IdleDelivered {
+                    at: self.now,
+                    from: endpoint,
+                    duration,
+                })
+            }
+            LineState::Marking => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1302,7 +1328,18 @@ impl AsyncDriveLine for SimEndpoint {
     async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
         let mut inner = self.shared.borrow_mut();
         let now = inner.now;
-        inner.finish_mark_if_needed(self.endpoint)?;
+        if inner
+            .endpoint_mut(self.endpoint)?
+            .drive
+            .is_some_and(|drive| drive.state == state)
+        {
+            return inner.push_trace(TraceEvent::LineDriven {
+                at: now,
+                endpoint: self.endpoint,
+                state,
+            });
+        }
+        inner.finish_drive_for_transition(self.endpoint)?;
         if inner.line_contention_active(self.endpoint, state) {
             inner.mark_inflight_contention();
             inner.deliver_bus_event(self.endpoint, BusEvent::BusContention, now);
@@ -1328,29 +1365,7 @@ impl AsyncReleaseLine for SimEndpoint {
     async fn release_line(&mut self) -> Result<(), Self::Error> {
         let mut inner = self.shared.borrow_mut();
         let now = inner.now;
-        if let Some(drive) = inner.endpoint_mut(self.endpoint)?.drive.take() {
-            match drive.state {
-                LineState::Spacing => {
-                    let duration = now.saturating_sub(drive.started_at);
-                    inner.deliver_line_event(self.endpoint, BusEvent::Break(duration));
-                    inner.push_trace(TraceEvent::BreakDelivered {
-                        at: now,
-                        from: self.endpoint,
-                        duration,
-                    })?;
-                }
-                LineState::Marking if !drive.idle_reported => {
-                    let duration = now.saturating_sub(drive.started_at);
-                    inner.deliver_line_event(self.endpoint, BusEvent::Idle(duration));
-                    inner.push_trace(TraceEvent::IdleDelivered {
-                        at: now,
-                        from: self.endpoint,
-                        duration,
-                    })?;
-                }
-                LineState::Marking => {}
-            }
-        }
+        inner.finish_drive_for_transition(self.endpoint)?;
         inner.push_trace(TraceEvent::LineReleased {
             at: now,
             endpoint: self.endpoint,
