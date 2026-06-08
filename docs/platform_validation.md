@@ -155,6 +155,8 @@ Current confidence:
   helpers and clock-divider tests.
 - The same feature exposes a timed PIO line-control program for spacing drive
   and release, with duration-to-loop-count helpers for recorder break bring-up.
+- The same feature exposes PIO spacing-run and marking-run detector programs
+  for break and post-break idle detection, plus threshold-to-loop-count helpers.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:
@@ -167,7 +169,8 @@ Current confidence:
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
 - No Embassy state-machine binding or target hardware timing capture is in the
-  workspace yet.
+  workspace yet; the detector IRQ thresholds and margins must be measured on
+  hardware before claiming responder validation.
 
 Resume criteria:
 

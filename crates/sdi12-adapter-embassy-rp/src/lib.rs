@@ -7,9 +7,10 @@
 //! checklist next to the API.
 //!
 //! With `pio-programs`, this crate also exposes compile-time assembled PIO
-//! building blocks and SDI-12 negative-logic data-bit helpers. These programs
-//! are source-ready for the board adapter, but they are not timing-validated
-//! until waveforms have been captured on RP2040/RP2350 hardware.
+//! building blocks and SDI-12 negative-logic data-bit helpers for serial
+//! traffic, line control, and break/idle run detection. These programs are
+//! source-ready for the board adapter, but they are not timing-validated until
+//! waveforms have been captured on RP2040/RP2350 hardware.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -178,6 +179,9 @@ pub mod pio_programs {
     pub const MARK_PIN_LEVEL: u8 = 0;
     pub const SPACE_PIN_LEVEL: u8 = 1;
     pub const SERIAL_PROGRAM_HZ: u32 = BAUD_RATE * CYCLES_PER_BIT;
+    pub const RUN_DETECTOR_CYCLES_PER_LOOP: u32 = 2;
+    pub const RUN_DETECTED_IRQ: u8 = 0;
+    pub const RUN_ABORTED_IRQ: u8 = 1;
 
     /// Returns the RP PIO 16.8 fixed-point clock divider for 1200 baud.
     ///
@@ -209,6 +213,19 @@ pub mod pio_programs {
         // `jmp x--` executes once with X = 0 before falling through, so the
         // FIFO value is one less than the requested loop-cycle count.
         duration_to_serial_cycles(duration).saturating_sub(1)
+    }
+
+    /// Returns the loop counter value consumed by the run-detector programs.
+    ///
+    /// The detector loops below spend two PIO cycles per sampled line-state
+    /// iteration. This rounds up and then subtracts one for the `jmp x--`
+    /// fall-through behavior, so a run must be at least the requested duration
+    /// before [`RUN_DETECTED_IRQ`] is raised. Board firmware should preload this
+    /// value before starting the detector state machine.
+    pub const fn line_run_detector_loop_count(duration: Duration) -> u32 {
+        duration_to_serial_cycles(duration)
+            .div_ceil(RUN_DETECTOR_CYCLES_PER_LOOP)
+            .saturating_sub(1)
     }
 
     /// Encodes an ASCII byte as the eight physical data/parity bits consumed by
@@ -290,6 +307,63 @@ pub mod pio_programs {
         )
         .program
     }
+
+    /// PIO program for detecting a continuous spacing run.
+    ///
+    /// This is intended for responder break detection. Push
+    /// [`line_run_detector_loop_count`] for the target threshold before
+    /// starting the state machine. The program waits for spacing, samples the
+    /// pin while it remains spacing, raises [`RUN_DETECTED_IRQ`] once the
+    /// threshold is reached, and raises [`RUN_ABORTED_IRQ`] when the line leaves
+    /// spacing too early. The exact recognition margin must still be measured
+    /// with the selected clock divider, pin mapping, and external circuit.
+    pub fn spacing_run_detector_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
+        pio::pio_asm!(
+            ".wrap_target",
+            "start:",
+            "wait 1 pin 0",
+            "pull block",
+            "mov x, osr",
+            "spacing_loop:",
+            "jmp pin spacing_still_high",
+            "irq 1",
+            "jmp start",
+            "spacing_still_high:",
+            "jmp x-- spacing_loop",
+            "irq 0",
+            ".wrap",
+            options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
+        )
+        .program
+    }
+
+    /// PIO program for detecting a continuous marking run.
+    ///
+    /// This is intended for post-break marking-idle detection. Push
+    /// [`line_run_detector_loop_count`] for the target threshold before
+    /// starting the state machine. The program waits for marking, samples the
+    /// pin while it remains marking, raises [`RUN_DETECTED_IRQ`] once the
+    /// threshold is reached, and raises [`RUN_ABORTED_IRQ`] when spacing appears
+    /// too early.
+    pub fn marking_run_detector_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
+        pio::pio_asm!(
+            ".wrap_target",
+            "start:",
+            "wait 0 pin 0",
+            "pull block",
+            "mov x, osr",
+            "marking_loop:",
+            "jmp pin marking_ended",
+            "jmp x-- marking_loop",
+            "irq 0",
+            "jmp start",
+            "marking_ended:",
+            "irq 1",
+            ".wrap",
+            options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
+        )
+        .program
+    }
 }
 
 #[cfg(all(test, feature = "pio-programs"))]
@@ -315,6 +389,22 @@ mod tests {
     }
 
     #[test]
+    fn pio_run_detector_counts_round_up_to_two_cycle_loops() {
+        assert_eq!(
+            pio_programs::duration_to_serial_cycles(sdi12_bus::BREAK_RECOGNIZE_ALWAYS),
+            116
+        );
+        assert_eq!(
+            pio_programs::line_run_detector_loop_count(sdi12_bus::BREAK_RECOGNIZE_ALWAYS),
+            57
+        );
+        assert_eq!(
+            pio_programs::line_run_detector_loop_count(sdi12_bus::MARK_BEFORE_COMMAND),
+            39
+        );
+    }
+
+    #[test]
     fn pio_data_bit_helpers_round_trip_ascii_and_binary() {
         let encoded = pio_programs::encode_ascii_data_bits(b'A').unwrap();
         assert_eq!(pio_programs::decode_ascii_data_bits(encoded), Ok(b'A'));
@@ -328,15 +418,23 @@ mod tests {
         let tx = pio_programs::tx_serial_program();
         let rx = pio_programs::rx_serial_program();
         let line_control = pio_programs::line_control_program();
+        let spacing_detector = pio_programs::spacing_run_detector_program();
+        let marking_detector = pio_programs::marking_run_detector_program();
 
         assert!(!tx.code.is_empty());
         assert!(!rx.code.is_empty());
         assert!(!line_control.code.is_empty());
+        assert!(!spacing_detector.code.is_empty());
+        assert!(!marking_detector.code.is_empty());
         assert_eq!(tx.wrap.target, 0);
         assert_eq!(rx.wrap.target, 0);
         assert_eq!(line_control.wrap.target, 0);
+        assert_eq!(spacing_detector.wrap.target, 0);
+        assert_eq!(marking_detector.wrap.target, 0);
         assert_eq!(pio_programs::MARK_PIN_LEVEL, 0);
         assert_eq!(pio_programs::SPACE_PIN_LEVEL, 1);
+        assert_eq!(pio_programs::RUN_DETECTED_IRQ, 0);
+        assert_eq!(pio_programs::RUN_ABORTED_IRQ, 1);
     }
 }
 
