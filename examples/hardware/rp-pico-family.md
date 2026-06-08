@@ -63,6 +63,8 @@ Pinout:
 
 - Choose one data GPIO connected through an external SDI-12 line interface.
 - Start with PIO0 unless the application already reserves it.
+- Configure both the PIO input-pin base used by `wait ... pin 0` and the
+  `jmp pin` selector to the SDI-12 data GPIO when using run detectors.
 - Keep the SDI-12 data conductor, ground, and 12 V sensor power documented in
   the firmware README for the specific harness.
 
@@ -82,6 +84,13 @@ Validation steps:
 - Use `spacing_run_detector_program`, `marking_run_detector_program`, and
   `line_run_detector_loop_count` for the first measured responder break and
   post-break marking-idle detection path.
+- Allocate PIO instruction memory per bring-up subset. The current
+  recorder-oriented and detector-oriented subsets fit in one PIO block, but all
+  TX/RX/line-control and detector programs together do not.
+- Treat `RUN_ABORTED_IRQ` as a diagnostic signal during bring-up; avoid routing
+  it as an unfiltered CPU interrupt during normal data traffic.
+- Arm run-detector state machines while the line is in the opposite state when
+  transition-relative timing matters.
 - Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real PIO
   bus and record the result as `BringupEvidence`.
 - Capture recorder break duration and release timing.

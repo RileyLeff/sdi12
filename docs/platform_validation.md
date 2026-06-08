@@ -157,6 +157,13 @@ Current confidence:
   and release, with duration-to-loop-count helpers for recorder break bring-up.
 - The same feature exposes PIO spacing-run and marking-run detector programs
   for break and post-break idle detection, plus threshold-to-loop-count helpers.
+  The detector state machines preload the threshold once and re-arm from OSR;
+  the HAL binding must map both the PIO input-pin base and `jmp pin` selector
+  to the SDI-12 data line.
+- The current PIO program set fits recorder-oriented and detector-oriented
+  subsets in one PIO instruction memory, but all TX/RX/line-control/detector
+  programs together exceed one RP PIO block and must be split or reduced during
+  board binding.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:
@@ -169,8 +176,9 @@ Current confidence:
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
 - No Embassy state-machine binding or target hardware timing capture is in the
-  workspace yet; the detector IRQ thresholds and margins must be measured on
-  hardware before claiming responder validation.
+  workspace yet; detector arming state, IRQ flag allocation, abort-interrupt
+  masking, thresholds, and margins must be measured on hardware before claiming
+  responder validation.
 
 Resume criteria:
 
