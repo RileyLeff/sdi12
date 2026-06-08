@@ -30,6 +30,10 @@ Flashable firmware examples:
 - The same example names build for RP235x/Pico 2 with the
   `firmware-rp235x-waveform`, `firmware-rp235x-recorder`, and
   `firmware-rp235x-sensor` features.
+- Add `firmware-usb-supervision` to `rp_pico_recorder` when the recorder board
+  should expose an Embassy USB CDC serial log to the host. This is a bench
+  supervision channel only; it does not carry SDI-12 traffic and the recorder
+  waits for the host to open the CDC interface before starting the smoke run.
 
 Facade features:
 
@@ -64,6 +68,15 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable 
 probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_recorder
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_sensor --no-default-features --features firmware-rp235x-sensor
 probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_sensor
+```
+
+USB CDC supervised recorder builds:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder,firmware-usb-supervision
+probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_recorder --no-default-features --features firmware-rp235x-recorder,firmware-usb-supervision
+probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_recorder
 ```
 
 Facade target checks that compile today:
@@ -128,7 +141,10 @@ Validation steps:
 - The `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1 for RX
   with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
   line-control release IRQ. It logs the command sequence and each smoke step
-  over RTT/`defmt`.
+  over RTT/`defmt`. With `firmware-usb-supervision`, it also binds
+  `USBCTRL_IRQ`, enumerates as a USB CDC serial device named
+  `SDI-12 Pico recorder`, waits for a host connection, and writes line-oriented
+  smoke events over that host serial port.
 - The `rp_pico_sensor` example selects PIO0, GP16, SM0 for TX, SM1 for RX with
   stop-bit capture, SM2 for line control, SM3 as the shared compact detector,
   and PIO0 IRQ0 for release/detector notification. It logs the demo sensor

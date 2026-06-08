@@ -117,10 +117,11 @@ Tasks:
   `sdi12-bringup::BringupDemoSensor` as the default demo profile.
 - Add `ignored` or feature-gated hardware-in-the-loop test entry points, but do
   not make them part of default CI yet.
-- Add a simple host supervision path for at least one recorder-side firmware
-  once the board-to-board path is stable: USB CDC, UART, RTT, or a small ESP
-  Wi-Fi diagnostic endpoint can expose command progress without changing the
-  SDI-12 physical bus.
+- Keep a simple host supervision path for at least one recorder-side firmware:
+  the Pico-family recorder can enable `firmware-usb-supervision` to expose
+  Embassy USB CDC smoke-event logs to the laptop without changing the SDI-12
+  physical bus. UART, RTT, or ESP Wi-Fi diagnostics can be added later where
+  they make a specific bench setup easier.
 - Record each real bench run with `sdi12-bringup::evidence` so the board
   profile, command suite, scope captures, timing measurements, electrical
   measurements, limitations, and next action are checked against one typed
@@ -198,8 +199,9 @@ Tasks:
 - Run `aD0!` data collection, including no-break `D0` where applicable.
 - Run CRC measurement, continuous read, metadata, high-volume ASCII, and
   high-volume binary flows supported by `BringupDemoSensor`.
-- Add a recorder-side host log/control link if needed to make the run easy to
-  observe from a laptop.
+- Use the Pico recorder's optional USB CDC supervision when a host-visible
+  smoke log is useful. It waits for the laptop to open the CDC interface before
+  starting the recorder command suite.
 
 Completion check:
 

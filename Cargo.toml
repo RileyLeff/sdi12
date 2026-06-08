@@ -34,15 +34,19 @@ embedded-hal = { version = "1.0.0", default-features = false }
 defmt = { version = "1.1.0", default-features = false }
 defmt-rtt = { version = "1.2.0", default-features = false }
 embassy-executor = { version = "0.10.0", default-features = false }
+embassy-sync = { version = "0.8.0", default-features = false }
 embassy-time = { version = "0.5.1", default-features = false }
+embassy-usb = { version = "0.6.0", default-features = false }
 fixed = { version = "1.28.0", default-features = false }
 gpiocdev = { version = "0.8.0", default-features = false, features = ["uapi_v2"] }
 nb = "1.1.0"
 panic-probe = { version = "1.0.0", default-features = false }
 pio = "0.3.0"
+portable-atomic = { version = "1.13.1", default-features = false }
 proptest = "1.11.0"
 rppal = { version = "0.22.1", default-features = false }
 serialport = { version = "4.9.0", default-features = false }
+static_cell = { version = "2.1.1", default-features = false }
 trybuild = "1.0.116"
 sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features = false }
 sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }

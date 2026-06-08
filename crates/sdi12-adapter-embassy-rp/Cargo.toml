@@ -47,6 +47,15 @@ firmware-rp235x = [
 firmware-recorder = ["evidence", "sdi12-bringup/async", "dep:sdi12-recorder"]
 firmware-sensor = ["evidence", "sdi12-bringup/async", "dep:sdi12-sensor"]
 firmware-waveform = []
+firmware-usb-supervision = [
+    "dep:embassy-sync",
+    "dep:embassy-usb",
+    "dep:portable-atomic",
+    "dep:static_cell",
+    "embassy-usb/max-handler-count-1",
+    "embassy-usb/max-interface-count-2",
+    "portable-atomic/critical-section",
+]
 firmware-rp2040-recorder = [
     "firmware-rp2040",
     "firmware-recorder",
@@ -85,15 +94,19 @@ required-features = ["firmware-sensor"]
 defmt = { workspace = true, optional = true }
 defmt-rtt = { workspace = true, optional = true }
 embassy-executor = { workspace = true, optional = true }
+embassy-sync = { workspace = true, optional = true }
 embassy-time = { workspace = true, optional = true }
+embassy-usb = { workspace = true, optional = true }
 panic-probe = { workspace = true, optional = true }
 pio = { workspace = true, optional = true }
+portable-atomic = { workspace = true, optional = true }
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 sdi12-core.workspace = true
 sdi12-recorder = { workspace = true, optional = true }
 sdi12-sensor = { workspace = true, optional = true }
+static_cell = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m-rt = { workspace = true, optional = true }
