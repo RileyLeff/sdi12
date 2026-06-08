@@ -207,11 +207,11 @@ Current confidence:
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
-- `sdi12-adapter-embassy-rp` includes first flashable RP2040 waveform,
-  recorder, and sensor examples behind `firmware-rp2040-waveform`,
-  `firmware-rp2040-recorder`, and `firmware-rp2040-sensor`. They use Embassy,
-  PIO0, GP16, PIO0 IRQ0, and RTT logs. The recorder example runs
-  `sdi12-bringup::run_async_recorder_smoke`; the sensor example runs
+- `sdi12-adapter-embassy-rp` includes first flashable Pico-family waveform,
+  recorder, and sensor examples for RP2040 and RP235x behind
+  `firmware-rp2040-*` and `firmware-rp235x-*` features. They use Embassy, PIO0,
+  GP16, PIO0 IRQ0, and RTT logs. The recorder examples run
+  `sdi12-bringup::run_async_recorder_smoke`; the sensor examples run
   `sdi12-bringup::BringupDemoSensor` through `sdi12_sensor::AsyncResponder`.
 - No target hardware timing capture is in the workspace yet; detector arming
   state, IRQ flag allocation, compact-detector no-abort behavior,
@@ -222,9 +222,10 @@ Current confidence:
 
 Resume criteria:
 
-- Build and flash `rp_pico_waveform`, then `rp_pico_recorder`, then
-  `rp_pico_sensor`, once a Pico reference board, GP16 wiring, interface
-  circuit, and probe workflow are selected.
+- Build and flash waveform, recorder, then sensor firmware for the selected
+  Pico-family chip using `rp_pico_waveform`, `rp_pico_recorder`, and
+  `rp_pico_sensor` with the matching RP2040 or RP235x firmware feature, once
+  GP16 wiring, interface circuit, and probe workflow are selected.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter

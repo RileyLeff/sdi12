@@ -1,10 +1,31 @@
-#![cfg_attr(all(target_arch = "arm", feature = "firmware-rp2040-recorder"), no_std)]
 #![cfg_attr(
-    all(target_arch = "arm", feature = "firmware-rp2040-recorder"),
+    all(
+        target_arch = "arm",
+        any(
+            feature = "firmware-rp2040-recorder",
+            feature = "firmware-rp235x-recorder"
+        )
+    ),
+    no_std
+)]
+#![cfg_attr(
+    all(
+        target_arch = "arm",
+        any(
+            feature = "firmware-rp2040-recorder",
+            feature = "firmware-rp235x-recorder"
+        )
+    ),
     no_main
 )]
 
-#[cfg(all(target_arch = "arm", feature = "firmware-rp2040-recorder"))]
+#[cfg(all(
+    target_arch = "arm",
+    any(
+        feature = "firmware-rp2040-recorder",
+        feature = "firmware-rp235x-recorder"
+    )
+))]
 mod firmware {
     use defmt_rtt as _;
     use panic_probe as _;
@@ -181,10 +202,17 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(target_arch = "arm", feature = "firmware-rp2040-recorder")))]
+#[cfg(not(all(
+    target_arch = "arm",
+    any(
+        feature = "firmware-rp2040-recorder",
+        feature = "firmware-rp235x-recorder"
+    )
+)))]
 fn main() {
     println!(
-        "Build this example for RP2040 with \
-         --target thumbv6m-none-eabi --features firmware-rp2040-recorder"
+        "Build this example for RP2040/RP235x with \
+         --target thumbv6m-none-eabi --features firmware-rp2040-recorder or \
+         --target thumbv8m.main-none-eabihf --features firmware-rp235x-recorder"
     );
 }

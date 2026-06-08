@@ -1,10 +1,31 @@
-#![cfg_attr(all(target_arch = "arm", feature = "firmware-rp2040-waveform"), no_std)]
 #![cfg_attr(
-    all(target_arch = "arm", feature = "firmware-rp2040-waveform"),
+    all(
+        target_arch = "arm",
+        any(
+            feature = "firmware-rp2040-waveform",
+            feature = "firmware-rp235x-waveform"
+        )
+    ),
+    no_std
+)]
+#![cfg_attr(
+    all(
+        target_arch = "arm",
+        any(
+            feature = "firmware-rp2040-waveform",
+            feature = "firmware-rp235x-waveform"
+        )
+    ),
     no_main
 )]
 
-#[cfg(all(target_arch = "arm", feature = "firmware-rp2040-waveform"))]
+#[cfg(all(
+    target_arch = "arm",
+    any(
+        feature = "firmware-rp2040-waveform",
+        feature = "firmware-rp235x-waveform"
+    )
+))]
 mod firmware {
     use defmt_rtt as _;
     use panic_probe as _;
@@ -91,10 +112,17 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(target_arch = "arm", feature = "firmware-rp2040-waveform")))]
+#[cfg(not(all(
+    target_arch = "arm",
+    any(
+        feature = "firmware-rp2040-waveform",
+        feature = "firmware-rp235x-waveform"
+    )
+)))]
 fn main() {
     println!(
-        "Build this example for RP2040 with \
-         --target thumbv6m-none-eabi --features firmware-rp2040-waveform"
+        "Build this example for RP2040/RP235x with \
+         --target thumbv6m-none-eabi --features firmware-rp2040-waveform or \
+         --target thumbv8m.main-none-eabihf --features firmware-rp235x-waveform"
     );
 }

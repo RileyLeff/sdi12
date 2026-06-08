@@ -22,11 +22,14 @@ Compile-checked bring-up example:
 
 - `cargo run -p sdi12-adapter-embassy-rp --example rp_bringup`
 
-Flashable RP2040 firmware examples:
+Flashable firmware examples:
 
 - `rp_pico_waveform` behind the `firmware-rp2040-waveform` feature.
 - `rp_pico_recorder` behind the `firmware-rp2040-recorder` feature.
 - `rp_pico_sensor` behind the `firmware-rp2040-sensor` feature.
+- The same example names build for RP235x/Pico 2 with the
+  `firmware-rp235x-waveform`, `firmware-rp235x-recorder`, and
+  `firmware-rp235x-sensor` features.
 
 Facade features:
 
@@ -48,10 +51,6 @@ Target triples:
 
 Board-binary build shape:
 
-The first three commands below compile today for Pico/Pico W waveform,
-recorder, and sensor mode. The Pico 2 commands are still templates for
-additional RP235x firmware binaries.
-
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_waveform --no-default-features --features firmware-rp2040-waveform
 probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
@@ -59,8 +58,12 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable 
 probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_sensor --no-default-features --features firmware-rp2040-sensor
 probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
-cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,recorder,async
-cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,sensor,async
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_waveform --no-default-features --features firmware-rp235x-waveform
+probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_waveform
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_recorder --no-default-features --features firmware-rp235x-recorder
+probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_sensor --no-default-features --features firmware-rp235x-sensor
+probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_sensor
 ```
 
 Facade target checks that compile today:
@@ -119,17 +122,17 @@ Validation steps:
   `pio_programs::embassy::load_compact_responder_programs` and wrap the
   selected TX, RX, line-control, shared detector state machines, PIO pin, IRQ
   flags, and event IRQ in `pio_programs::embassy::AsyncRpPioResponderBus`.
-- The current `rp_pico_waveform` example emits a repeated break, mark,
-  diagnostic ASCII 7E1 pattern, release, break, mark, diagnostic binary 8N1
-  pattern, and release. Use it before attaching a real sensor.
-- The current `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1
-  for RX with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
+- The `rp_pico_waveform` example emits a repeated break, mark, diagnostic ASCII
+  7E1 pattern, release, break, mark, diagnostic binary 8N1 pattern, and
+  release. Use waveform firmware before attaching a real sensor.
+- The `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1 for RX
+  with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
   line-control release IRQ. It logs the command sequence and each smoke step
   over RTT/`defmt`.
-- The current `rp_pico_sensor` example selects PIO0, GP16, SM0 for TX, SM1 for
-  RX with stop-bit capture, SM2 for line control, SM3 as the shared compact
-  detector, and PIO0 IRQ0 for release/detector notification. It logs the demo
-  sensor command sequence and serve outcomes over RTT/`defmt`.
+- The `rp_pico_sensor` example selects PIO0, GP16, SM0 for TX, SM1 for RX with
+  stop-bit capture, SM2 for line control, SM3 as the shared compact detector,
+  and PIO0 IRQ0 for release/detector notification. It logs the demo sensor
+  command sequence and serve outcomes over RTT/`defmt`.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
 - Use `rx_serial_program` for data/parity-only capture or

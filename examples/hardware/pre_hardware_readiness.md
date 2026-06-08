@@ -36,13 +36,14 @@ to flash onto a connected board.
   bring-up. The responder bus uses one shared detector state machine and
   reconfigures it between spacing-run break detection and marking-idle
   detection.
-- `sdi12-adapter-embassy-rp` includes opt-in RP2040 firmware examples:
+- `sdi12-adapter-embassy-rp` includes opt-in Pico-family firmware examples:
   `rp_pico_waveform` behind `firmware-rp2040-waveform` for pre-sensor
   oscilloscope validation, `rp_pico_recorder` behind
   `firmware-rp2040-recorder` for the shared async recorder smoke workload, and
   `rp_pico_sensor` behind `firmware-rp2040-sensor` for the demo sensor
-  responder workload. They initialize Embassy RP, bind PIO0 IRQ0, map GP16 into
-  PIO state machines, and log over RTT.
+  responder workload. The same example names provide the same roles behind
+  `firmware-rp235x-*` features for Pico 2 / 2 W. They initialize Embassy RP,
+  bind PIO0 IRQ0, map GP16 into PIO state machines, and log over RTT.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
@@ -51,11 +52,12 @@ to flash onto a connected board.
 ## Flashable Firmware Status
 
 The current family examples are mostly host-runnable checks. The RP adapter now
-has first Pico-family waveform, recorder, and sensor firmware examples, but
-they are still bench bring-up binaries rather than validated hardware adapters.
-They select PIO0, GP16, SM0 for TX, SM1 for RX, SM2 for line control, and IRQ0
-for timed line-release or detector notification. The sensor example also uses
-SM3 as a shared compact run-detector state machine.
+has first Pico-family waveform, recorder, and sensor firmware examples for both
+RP2040 and RP235x boards, but they are still bench bring-up binaries rather
+than validated hardware adapters. They select PIO0, GP16, SM0 for TX, SM1 for
+RX, SM2 for line control, and IRQ0 for timed line-release or detector
+notification. The sensor examples also use SM3 as a shared compact run-detector
+state machine.
 
 Build the waveform diagnostic first:
 
@@ -84,6 +86,24 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
   --no-default-features --features firmware-rp2040-sensor
 ```
 
+For Pico 2 / 2 W, use the same role-specific commands with the RP235x target
+and features:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
+  --target thumbv8m.main-none-eabihf --example rp_pico_waveform \
+  --no-default-features --features firmware-rp235x-waveform
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
+  --target thumbv8m.main-none-eabihf --example rp_pico_recorder \
+  --no-default-features --features firmware-rp235x-recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
+  --target thumbv8m.main-none-eabihf --example rp_pico_sensor \
+  --no-default-features --features firmware-rp235x-sensor
+```
+
 Before plugging in a board and expecting an SDI-12 exchange, confirm or adjust
 the selected pin and interface circuit, then flash this example with your chosen
 `probe-rs` runner. The firmware logs over RTT through `defmt-rtt`.
@@ -108,6 +128,10 @@ Typical first demo sensor flash command:
 probe-rs run --chip RP2040 \
   target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
 ```
+
+Use `--chip RP2350` and the `thumbv8m.main-none-eabihf` artifact paths for Pico
+2 / 2 W, adjusting the probe chip name if your `probe-rs` installation uses a
+more specific RP235x variant.
 
 For the remaining board families and modes, add real board binaries for the
 selected targets that:

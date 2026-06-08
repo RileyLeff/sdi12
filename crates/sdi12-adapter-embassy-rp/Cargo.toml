@@ -29,34 +29,57 @@ firmware-rp2040 = [
     "dep:panic-probe",
     "panic-probe/print-defmt",
 ]
+firmware-rp235x = [
+    "async",
+    "embassy-rp235x",
+    "embassy-rp/critical-section-impl",
+    "embassy-rp/time-driver",
+    "embassy-executor/executor-thread",
+    "embassy-executor/platform-cortex-m",
+    "embassy-time/defmt",
+    "dep:cortex-m-rt",
+    "dep:defmt",
+    "dep:defmt-rtt",
+    "dep:embassy-executor",
+    "dep:panic-probe",
+    "panic-probe/print-defmt",
+]
+firmware-recorder = ["evidence", "sdi12-bringup/async", "dep:sdi12-recorder"]
+firmware-sensor = ["evidence", "sdi12-bringup/async", "dep:sdi12-sensor"]
+firmware-waveform = []
 firmware-rp2040-recorder = [
     "firmware-rp2040",
-    "evidence",
-    "sdi12-bringup/async",
-    "dep:sdi12-recorder",
+    "firmware-recorder",
 ]
 firmware-rp2040-sensor = [
     "firmware-rp2040",
-    "evidence",
-    "sdi12-bringup/async",
-    "dep:sdi12-sensor",
+    "firmware-sensor",
 ]
-firmware-rp2040-waveform = ["firmware-rp2040"]
+firmware-rp2040-waveform = ["firmware-rp2040", "firmware-waveform"]
+firmware-rp235x-recorder = [
+    "firmware-rp235x",
+    "firmware-recorder",
+]
+firmware-rp235x-sensor = [
+    "firmware-rp235x",
+    "firmware-sensor",
+]
+firmware-rp235x-waveform = ["firmware-rp235x", "firmware-waveform"]
 
 [[example]]
 name = "rp_pico_waveform"
 path = "examples/rp_pico_waveform.rs"
-required-features = ["firmware-rp2040-waveform"]
+required-features = ["firmware-waveform"]
 
 [[example]]
 name = "rp_pico_recorder"
 path = "examples/rp_pico_recorder.rs"
-required-features = ["firmware-rp2040-recorder"]
+required-features = ["firmware-recorder"]
 
 [[example]]
 name = "rp_pico_sensor"
 path = "examples/rp_pico_sensor.rs"
-required-features = ["firmware-rp2040-sensor"]
+required-features = ["firmware-sensor"]
 
 [dependencies]
 defmt = { workspace = true, optional = true }
