@@ -81,8 +81,10 @@ Validation steps:
   state machine.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
-- Treat `rx_serial_program` as data/parity capture until the board binding adds
-  stop-bit sampling or another framing-error check.
+- Use `rx_serial_program` for data/parity-only capture or
+  `rx_serial_with_stop_program` plus the frame decode helpers when the board
+  binding needs stop-bit framing-error classification. Measure the stop-bit
+  sample margin on hardware before claiming validation.
 - Use `spacing_run_detector_program`, `marking_run_detector_program`, and
   `line_run_detector_loop_count` for the first measured responder break and
   post-break marking-idle detection path.

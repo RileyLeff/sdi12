@@ -270,12 +270,43 @@ pub mod pio_programs {
         unpack_7e1_from_8n1(!physical_bits)
     }
 
+    /// Decodes the low eight data/parity bits and verifies the captured stop bit.
+    ///
+    /// [`rx_serial_with_stop_program`] pushes the physical data/parity bits in
+    /// the low byte and the physical stop-bit sample in bit 8. Because SDI-12
+    /// physical marking is low, a valid stop bit is [`MARK_PIN_LEVEL`].
+    pub fn decode_ascii_frame_bits(physical_bits_with_stop: u16) -> Result<u8, sdi12_core::Error> {
+        if captured_stop_bit(physical_bits_with_stop) != MARK_PIN_LEVEL {
+            return Err(sdi12_core::Error::FramingError);
+        }
+        decode_ascii_data_bits(captured_data_bits(physical_bits_with_stop))
+    }
+
     pub const fn encode_binary_data_bits(byte: u8) -> u8 {
         !byte
     }
 
     pub const fn decode_binary_data_bits(physical_bits: u8) -> u8 {
         !physical_bits
+    }
+
+    pub const fn decode_binary_frame_bits(
+        physical_bits_with_stop: u16,
+    ) -> Result<u8, sdi12_core::Error> {
+        if captured_stop_bit(physical_bits_with_stop) != MARK_PIN_LEVEL {
+            return Err(sdi12_core::Error::FramingError);
+        }
+        Ok(decode_binary_data_bits(captured_data_bits(
+            physical_bits_with_stop,
+        )))
+    }
+
+    pub const fn captured_data_bits(physical_bits_with_stop: u16) -> u8 {
+        physical_bits_with_stop as u8
+    }
+
+    pub const fn captured_stop_bit(physical_bits_with_stop: u16) -> u8 {
+        ((physical_bits_with_stop >> 8) & 1) as u8
     }
 
     pub fn tx_serial_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
@@ -296,15 +327,39 @@ pub mod pio_programs {
 
     /// PIO program for capturing the eight physical data/parity bits of a byte.
     ///
-    /// This source-ready block does not sample the stop bit yet. ASCII parity
-    /// can be checked after [`decode_ascii_data_bits`], but framing-error
-    /// reporting still needs a stop-bit sample in a later PIO/HAL binding.
+    /// ASCII parity can be checked after [`decode_ascii_data_bits`]. Use
+    /// [`rx_serial_with_stop_program`] when the board binding also wants a
+    /// source-ready stop-bit sample for framing-error reporting.
     pub fn rx_serial_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
         pio::pio_asm!(
             ".wrap_target",
             "wait 1 pin 0",
             // Wait cycle + set delay + first in cycle centers the first data-bit sample.
             "set x, 7 [10]",
+            "bitloop:",
+            "in pins, 1 [6]",
+            "jmp x-- bitloop",
+            "push block",
+            ".wrap",
+            options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
+        )
+        .program
+    }
+
+    /// PIO program for capturing data/parity bits plus the physical stop bit.
+    ///
+    /// The pushed word has data/parity in the low eight bits and the stop-bit
+    /// sample in bit 8. Board firmware can pass that value to
+    /// [`decode_ascii_frame_bits`] or [`decode_binary_frame_bits`]. The helper
+    /// can classify a spacing stop bit as a framing error; the exact sample
+    /// margin still needs a hardware timing capture for the selected state
+    /// machine, pin mapping, clock divider, and interface circuit.
+    pub fn rx_serial_with_stop_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
+        pio::pio_asm!(
+            ".wrap_target",
+            "wait 1 pin 0",
+            // Wait cycle + set delay + first in cycle centers the first data-bit sample.
+            "set x, 8 [10]",
             "bitloop:",
             "in pins, 1 [6]",
             "jmp x-- bitloop",
@@ -448,26 +503,46 @@ mod tests {
     fn pio_data_bit_helpers_round_trip_ascii_and_binary() {
         let encoded = pio_programs::encode_ascii_data_bits(b'A').unwrap();
         assert_eq!(pio_programs::decode_ascii_data_bits(encoded), Ok(b'A'));
+        let ascii_frame = encoded as u16 | ((pio_programs::MARK_PIN_LEVEL as u16) << 8);
+        let bad_ascii_frame = encoded as u16 | ((pio_programs::SPACE_PIN_LEVEL as u16) << 8);
+        assert_eq!(pio_programs::decode_ascii_frame_bits(ascii_frame), Ok(b'A'));
+        assert_eq!(
+            pio_programs::decode_ascii_frame_bits(bad_ascii_frame),
+            Err(sdi12_core::Error::FramingError)
+        );
 
         let binary = pio_programs::encode_binary_data_bits(0b1010_0101);
         assert_eq!(pio_programs::decode_binary_data_bits(binary), 0b1010_0101);
+        let binary_frame = binary as u16 | ((pio_programs::MARK_PIN_LEVEL as u16) << 8);
+        let bad_binary_frame = binary as u16 | ((pio_programs::SPACE_PIN_LEVEL as u16) << 8);
+        assert_eq!(
+            pio_programs::decode_binary_frame_bits(binary_frame),
+            Ok(0b1010_0101)
+        );
+        assert_eq!(
+            pio_programs::decode_binary_frame_bits(bad_binary_frame),
+            Err(sdi12_core::Error::FramingError)
+        );
     }
 
     #[test]
     fn pio_programs_assemble_with_expected_pin_levels() {
         let tx = pio_programs::tx_serial_program();
         let rx = pio_programs::rx_serial_program();
+        let rx_with_stop = pio_programs::rx_serial_with_stop_program();
         let line_control = pio_programs::line_control_program();
         let spacing_detector = pio_programs::spacing_run_detector_program();
         let marking_detector = pio_programs::marking_run_detector_program();
 
         assert!(!tx.code.is_empty());
         assert!(!rx.code.is_empty());
+        assert!(!rx_with_stop.code.is_empty());
         assert!(!line_control.code.is_empty());
         assert!(!spacing_detector.code.is_empty());
         assert!(!marking_detector.code.is_empty());
         assert_eq!(tx.wrap.target, 0);
         assert_eq!(rx.wrap.target, 0);
+        assert_eq!(rx_with_stop.wrap.target, 0);
         assert_eq!(line_control.wrap.target, 0);
         assert_eq!(spacing_detector.wrap.target, 1);
         assert_eq!(marking_detector.wrap.target, 1);
@@ -482,19 +557,22 @@ mod tests {
     fn pio_program_memory_fits_common_bringup_subsets() {
         let tx = pio_programs::tx_serial_program();
         let rx = pio_programs::rx_serial_program();
+        let rx_with_stop = pio_programs::rx_serial_with_stop_program();
         let line_control = pio_programs::line_control_program();
         let spacing_detector = pio_programs::spacing_run_detector_program();
         let marking_detector = pio_programs::marking_run_detector_program();
 
         assert_eq!(tx.code.len(), 6);
         assert_eq!(rx.code.len(), 5);
+        assert_eq!(rx_with_stop.code.len(), 5);
         assert_eq!(line_control.code.len(), 8);
         assert_eq!(spacing_detector.code.len(), 8);
         assert_eq!(marking_detector.code.len(), 8);
 
-        let recorder_program_words = tx.code.len() + rx.code.len() + line_control.code.len();
+        let recorder_program_words =
+            tx.code.len() + rx_with_stop.code.len() + line_control.code.len();
         let detector_program_words =
-            rx.code.len() + spacing_detector.code.len() + marking_detector.code.len();
+            rx_with_stop.code.len() + spacing_detector.code.len() + marking_detector.code.len();
         let all_program_words =
             recorder_program_words + spacing_detector.code.len() + marking_detector.code.len();
 

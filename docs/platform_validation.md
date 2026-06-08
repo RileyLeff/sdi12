@@ -161,8 +161,9 @@ Current confidence:
   Pico-family profiles and validation steps.
 - `sdi12-adapter-embassy-rp` exposes compile-time assembled PIO serial TX/RX
   building blocks behind `pio-programs`, plus SDI-12 negative-logic data-bit
-  helpers and clock-divider tests. The RX block captures data/parity bits only;
-  stop-bit sampling and hardware framing-error reporting remain binding work.
+  helpers and clock-divider tests. It includes RX blocks for data/parity-only
+  capture and data/parity plus stop-bit capture; hardware framing-error
+  reporting still needs board binding and measured stop-bit sample margins.
 - The same feature exposes a timed PIO line-control program for spacing drive
   and release, with duration-to-loop-count helpers for recorder break bring-up.
 - The same feature exposes PIO spacing-run and marking-run detector programs
@@ -187,7 +188,7 @@ Current confidence:
   recorder smoke/evidence shape for the first real bench run.
 - No Embassy state-machine binding or target hardware timing capture is in the
   workspace yet; detector arming state, IRQ flag allocation, abort-interrupt
-  masking, stop-bit/framing capture, thresholds, and margins must be measured
+  masking, stop-bit/framing margins, and detector thresholds must be measured
   on hardware before claiming responder validation.
 
 Resume criteria:
