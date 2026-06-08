@@ -27,10 +27,14 @@ hardware phases:
   text expected by recorder evidence checks.
 - `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
   identification, ordinary measurement, CRC measurement, continuous data,
-  metadata, high-volume ASCII, and high-volume binary behavior.
+  metadata, high-volume ASCII, and high-volume binary behavior. Its
+  `write_command_sequence` method and
+  `write_bringup_demo_sensor_command_sequence` produce the exact command text
+  expected by demo-sensor evidence checks.
 - `RecorderHilCase` and `SensorHilCase` wrap the recorder and responder smoke
   entry points so board firmware can share the same blocking or async HIL
-  harness shape.
+  harness shape. Use `SensorHilCase::check_demo_sensor_evidence` when the
+  responder firmware is `BringupDemoSensor`.
 - Family adapter crates expose an opt-in `evidence` feature that maps their
   local RP, STM32, or ESP target profiles into the shared `HardwareProfile`
   type. Use that in board binaries to avoid duplicating board, role, backend,

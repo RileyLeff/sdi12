@@ -214,7 +214,11 @@ write the canonical command-sequence text with
 entries with `EvidenceField::label()`.
 For responder bring-up, use `SensorHilCase::check_evidence` to require detected
 break timing, detected idle timing, response mark, first-byte latency, release
-timing, and the same electrical measurements.
+timing, and the same electrical measurements. When the responder firmware uses
+`BringupDemoSensor`, prefer `SensorHilCase::check_demo_sensor_evidence` and
+print the command text from `BringupDemoSensor::write_command_sequence` or
+`SensorHilCase::write_demo_command_sequence` so the evidence proves the full
+demo command suite was exercised.
 
 If a subtask reaches this checklist and cannot proceed without hardware, it is
 a valid stopping point for that adapter only. Core protocol, fake-time state

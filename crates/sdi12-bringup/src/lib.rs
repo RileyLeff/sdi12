@@ -42,6 +42,8 @@ const SMOKE_CONTINUOUS_VALUES: usize = 16;
 pub const RECORDER_SMOKE_STEP_COUNT: u8 = 9;
 pub const RECORDER_SMOKE_MAX_COMMANDS_PER_STEP: usize = 2;
 pub const RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY: usize = 96;
+pub const BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY: usize =
+    RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RecorderSmokeStep {
@@ -388,6 +390,13 @@ impl RecorderSmokeOptions {
         }
         Ok(())
     }
+}
+
+pub fn write_bringup_demo_sensor_command_sequence<const N: usize>(
+    address: Address,
+    out: &mut String<N>,
+) -> sdi12_core::Result<()> {
+    RecorderSmokeOptions::full(address).write_command_sequence(out)
 }
 
 fn write_commands_to<const N: usize>(
@@ -934,6 +943,13 @@ impl BringupDemoSensor {
         self
     }
 
+    pub fn write_command_sequence<const N: usize>(
+        &self,
+        out: &mut String<N>,
+    ) -> sdi12_core::Result<()> {
+        write_bringup_demo_sensor_command_sequence(self.address, out)
+    }
+
     fn identification_parts(&self) -> IdentificationParts<'_> {
         IdentificationParts {
             compatibility: Version::new(1, 4),
@@ -1319,6 +1335,27 @@ mod tests {
         assert_eq!(
             full.write_command_sequence(&mut short_sequence),
             Err(sdi12_core::Error::TooLong)
+        );
+    }
+
+    #[test]
+    fn bringup_demo_sensor_writes_canonical_command_sequence() {
+        let address = Address::zero();
+        let sensor = BringupDemoSensor::new(address);
+        let mut sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
+
+        sensor.write_command_sequence(&mut sequence).unwrap();
+
+        assert_eq!(
+            sequence.as_str(),
+            "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!"
+        );
+
+        sequence.clear();
+        write_bringup_demo_sensor_command_sequence(address, &mut sequence).unwrap();
+        assert_eq!(
+            sequence.as_str(),
+            "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!"
         );
     }
 

@@ -13,8 +13,9 @@ use sdi12_bus::{
 #[cfg(feature = "async")]
 use crate::run_async_recorder_smoke;
 use crate::{
-    NoopObserver, RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeObserver,
-    RecorderSmokeOptions, RecorderSmokeSummary, run_recorder_smoke,
+    BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, NoopObserver,
+    RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeObserver, RecorderSmokeOptions,
+    RecorderSmokeSummary, run_recorder_smoke, write_bringup_demo_sensor_command_sequence,
 };
 
 pub const TRANSMITTER_ON_SOURCE_RESISTANCE_MIN_OHMS: u32 = 1_000;
@@ -1058,6 +1059,14 @@ impl<'a> RecorderHilCase<'a> {
 }
 
 impl<'a> SensorHilCase<'a> {
+    pub fn write_demo_command_sequence<const N: usize>(
+        &self,
+        address: sdi12_core::Address,
+        out: &mut String<N>,
+    ) -> sdi12_core::Result<()> {
+        write_bringup_demo_sensor_command_sequence(address, out)
+    }
+
     pub fn missing_required_evidence_fields<const N: usize>(
         &self,
         evidence: &BringupEvidence<'_>,
@@ -1070,6 +1079,24 @@ impl<'a> SensorHilCase<'a> {
         count + evidence.missing_required_fields(out)
     }
 
+    pub fn missing_required_demo_sensor_evidence_fields<const N: usize>(
+        &self,
+        address: sdi12_core::Address,
+        evidence: &BringupEvidence<'_>,
+        out: &mut Vec<EvidenceField, N>,
+    ) -> usize {
+        let mut count = self.missing_required_evidence_fields(evidence, out);
+        if matches!(evidence.profile.role, HardwareRole::Sensor)
+            && evidence.command_sequence.is_some_and(|commands| {
+                required_text_is_present(Some(commands))
+                    && !demo_sensor_command_sequence_matches(address, commands)
+            })
+        {
+            push_issue(out, &mut count, EvidenceField::CommandSequence);
+        }
+        count
+    }
+
     pub fn check_evidence<const MISSING: usize, const TIMING: usize, const ELECTRICAL: usize>(
         &self,
         evidence: &BringupEvidence<'_>,
@@ -1079,6 +1106,26 @@ impl<'a> SensorHilCase<'a> {
     ) -> EvidenceCheckSummary {
         EvidenceCheckSummary {
             missing_required_fields: self.missing_required_evidence_fields(evidence, missing),
+            timing_limit_issues: evidence.timing.check_limits(timing_issues),
+            electrical_limit_issues: evidence.electrical.check_limits(electrical_issues),
+        }
+    }
+
+    pub fn check_demo_sensor_evidence<
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        address: sdi12_core::Address,
+        evidence: &BringupEvidence<'_>,
+        missing: &mut Vec<EvidenceField, MISSING>,
+        timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceCheckSummary {
+        EvidenceCheckSummary {
+            missing_required_fields: self
+                .missing_required_demo_sensor_evidence_fields(address, evidence, missing),
             timing_limit_issues: evidence.timing.check_limits(timing_issues),
             electrical_limit_issues: evidence.electrical.check_limits(electrical_issues),
         }
@@ -1318,6 +1365,12 @@ fn recorder_command_sequence_matches_options(
     options.write_command_sequence(&mut expected).is_ok() && sequence.trim() == expected.as_str()
 }
 
+fn demo_sensor_command_sequence_matches(address: sdi12_core::Address, sequence: &str) -> bool {
+    let mut expected = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
+    write_bringup_demo_sensor_command_sequence(address, &mut expected).is_ok()
+        && sequence.trim() == expected.as_str()
+}
+
 fn push_issue<T: Copy, const N: usize>(out: &mut Vec<T, N>, count: &mut usize, issue: T) {
     *count += 1;
     let _ = out.push(issue);
@@ -1394,7 +1447,9 @@ mod tests {
             .with_hal_or_runtime("embassy-rp")
             .with_pinout("GP16 data")
             .with_wiring("shared ground, current-limited 12 V")
-            .with_command_sequence("0!, 0I!, ?!, 0M!, 0D0!")
+            .with_command_sequence(
+                "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!",
+            )
             .with_parsed_output("known-good recorder accepted demo sensor")
             .with_scope_captures("scope/rp-sensor")
             .with_limitations("bench-only single-drop harness")
@@ -1760,6 +1815,59 @@ mod tests {
         assert!(missing.is_empty());
         assert!(timing.is_empty());
         assert!(electrical.is_empty());
+    }
+
+    #[test]
+    fn sensor_hil_case_writes_demo_command_sequence() {
+        let address = Address::zero();
+        let case = SensorHilCase::new(sensor_profile());
+        let mut sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
+
+        case.write_demo_command_sequence(address, &mut sequence)
+            .unwrap();
+
+        assert_eq!(
+            sequence.as_str(),
+            "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!"
+        );
+    }
+
+    #[test]
+    fn sensor_hil_case_checks_complete_demo_sensor_evidence() {
+        let address = Address::zero();
+        let case = SensorHilCase::new(sensor_profile());
+        let evidence = complete_sensor_evidence();
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+
+        let summary = case.check_demo_sensor_evidence(
+            address,
+            &evidence,
+            &mut missing,
+            &mut timing,
+            &mut electrical,
+        );
+
+        assert!(summary.passed());
+        assert!(missing.is_empty());
+        assert!(timing.is_empty());
+        assert!(electrical.is_empty());
+    }
+
+    #[test]
+    fn sensor_hil_case_rejects_inconsistent_demo_command_sequence() {
+        let address = Address::zero();
+        let case = SensorHilCase::new(sensor_profile());
+        let mut evidence = complete_sensor_evidence();
+        evidence.command_sequence = Some("0!, 0I!, 0M!, 0D0!");
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count =
+            case.missing_required_demo_sensor_evidence_fields(address, &evidence, &mut missing);
+
+        assert_eq!(count, 1);
+        assert_eq!(missing.as_slice(), &[EvidenceField::CommandSequence]);
     }
 
     #[test]
