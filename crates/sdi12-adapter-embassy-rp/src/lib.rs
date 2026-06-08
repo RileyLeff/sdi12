@@ -118,6 +118,8 @@ pub mod pio_programs {
 
     /// Returns the loop counter value consumed by [`line_control_program`].
     pub const fn line_control_loop_count(duration: Duration) -> u32 {
+        // `jmp x--` executes once with X = 0 before falling through, so the
+        // FIFO value is one less than the requested loop-cycle count.
         duration_to_serial_cycles(duration).saturating_sub(1)
     }
 
@@ -163,6 +165,7 @@ pub mod pio_programs {
         pio::pio_asm!(
             ".wrap_target",
             "wait 1 pin 0",
+            // Wait cycle + set delay + first in cycle centers the first data-bit sample.
             "set x, 7 [10]",
             "bitloop:",
             "in pins, 1 [6]",

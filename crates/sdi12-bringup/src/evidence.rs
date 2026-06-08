@@ -22,6 +22,7 @@ pub const TRANSMITTER_OFF_RESISTANCE_MAX_OHMS: u32 = 360_000;
 pub const MAX_DATA_LINE_SLEW_RATE_MV_PER_US: u32 = 1_500;
 pub const BUS_POWER_MIN_MV: u32 = 9_600;
 pub const BUS_POWER_MAX_MV: u32 = 16_000;
+pub const BIT_PERIOD_TOLERANCE: Duration = Duration::from_micros(400);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum HardwareRole {
@@ -169,6 +170,14 @@ impl TimingEvidence {
         Duration::from_micros(BIT_TIME_US)
     }
 
+    pub const fn minimum_bit_period() -> Duration {
+        Self::expected_bit_period().saturating_sub(BIT_PERIOD_TOLERANCE)
+    }
+
+    pub const fn maximum_bit_period() -> Duration {
+        Self::expected_bit_period().saturating_add(BIT_PERIOD_TOLERANCE)
+    }
+
     pub fn check_limits<const N: usize>(&self, out: &mut Vec<TimingLimitIssue, N>) -> usize {
         let mut count = 0;
         if let Some(duration) = self.recorder_break {
@@ -231,6 +240,13 @@ impl TimingEvidence {
                 );
             }
         }
+        check_bit_period(self.ascii_bit_period, BitPeriodKind::Ascii, out, &mut count);
+        check_bit_period(
+            self.binary_bit_period,
+            BitPeriodKind::Binary,
+            out,
+            &mut count,
+        );
         if let Some(duration) = self.response_start_latency {
             if duration.as_micros() > RESPONSE_START_MAX.as_micros() {
                 push_issue(
@@ -293,6 +309,22 @@ pub enum TimingLimitIssue {
         measured: Duration,
         minimum: Duration,
     },
+    AsciiBitPeriodTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    AsciiBitPeriodTooLong {
+        measured: Duration,
+        maximum: Duration,
+    },
+    BinaryBitPeriodTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    BinaryBitPeriodTooLong {
+        measured: Duration,
+        maximum: Duration,
+    },
     ResponseStartTooLate {
         measured: Duration,
         maximum: Duration,
@@ -305,6 +337,41 @@ pub enum TimingLimitIssue {
         measured: Duration,
         maximum: Duration,
     },
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum BitPeriodKind {
+    Ascii,
+    Binary,
+}
+
+fn check_bit_period<const N: usize>(
+    measured: Option<Duration>,
+    kind: BitPeriodKind,
+    out: &mut Vec<TimingLimitIssue, N>,
+    count: &mut usize,
+) {
+    let Some(measured) = measured else {
+        return;
+    };
+    let minimum = TimingEvidence::minimum_bit_period();
+    let maximum = TimingEvidence::maximum_bit_period();
+    if measured.as_micros() < minimum.as_micros() {
+        let issue = match kind {
+            BitPeriodKind::Ascii => TimingLimitIssue::AsciiBitPeriodTooShort { measured, minimum },
+            BitPeriodKind::Binary => {
+                TimingLimitIssue::BinaryBitPeriodTooShort { measured, minimum }
+            }
+        };
+        push_issue(out, count, issue);
+    }
+    if measured.as_micros() > maximum.as_micros() {
+        let issue = match kind {
+            BitPeriodKind::Ascii => TimingLimitIssue::AsciiBitPeriodTooLong { measured, maximum },
+            BitPeriodKind::Binary => TimingLimitIssue::BinaryBitPeriodTooLong { measured, maximum },
+        };
+        push_issue(out, count, issue);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
@@ -753,6 +820,8 @@ mod tests {
         let evidence = TimingEvidence {
             recorder_break: Some(Duration::from_millis(11)),
             mark_before_command: Some(Duration::from_micros(8_000)),
+            ascii_bit_period: Some(Duration::from_micros(400)),
+            binary_bit_period: Some(Duration::from_micros(1_300)),
             response_start_latency: Some(Duration::from_millis(16)),
             recorder_release: Some(Duration::from_micros(8_000)),
             ..TimingEvidence::default()
@@ -761,10 +830,20 @@ mod tests {
 
         let count = evidence.check_limits(&mut issues);
 
-        assert_eq!(count, 4);
+        assert_eq!(count, 6);
         assert!(matches!(
             issues[0],
             TimingLimitIssue::RecorderBreakTooShort { .. }
         ));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| matches!(issue, TimingLimitIssue::AsciiBitPeriodTooShort { .. }))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| matches!(issue, TimingLimitIssue::BinaryBitPeriodTooLong { .. }))
+        );
     }
 }
