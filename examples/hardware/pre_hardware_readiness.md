@@ -4,6 +4,9 @@ This file is the bench handoff checklist for the current hardware bring-up
 state. It distinguishes host-verified bring-up code from firmware that is ready
 to flash onto a connected board.
 
+Use `first_bench_runbook.md` as the operator checklist for the first measured
+RP owned-board recorder/sensor exchange once the bench hardware is connected.
+
 ## Host-Verified Today
 
 - Core SDI-12 command/response parsing, recorder flows, responder flows, retry

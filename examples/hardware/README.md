@@ -49,6 +49,8 @@ Current board guides:
 
 - `pre_hardware_readiness.md`: what is host-verified today, what is not
   flashable yet, and the first bench evidence record to produce.
+- `first_bench_runbook.md`: the operator checklist for the first measured RP
+  owned-board recorder/sensor exchange and evidence record.
 - `rp-pico-family.md`: Raspberry Pi Pico, Pico W, Pico 2, and Pico 2 W.
 - `stm32-nucleo-h7s3l8.md`: STM32 NUCLEO-H7S3L8.
 - `esp32-s3-wroom-1.md`: ESP32-S3-WROOM-1 boards.
