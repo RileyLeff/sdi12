@@ -23,12 +23,12 @@ fn main() {
         let recorder_hardware = recorder_profile.evidence_profile(
             "rp pico recorder smoke",
             "bench interface rev A",
-            Counterpart::KnownGoodSensor("replace with sensor make/model"),
+            Counterpart::Unknown,
         );
         let sensor_hardware = sensor_profile.evidence_profile(
             "rp pico sensor smoke",
             "bench interface rev A",
-            Counterpart::KnownGoodRecorder("replace with recorder make/model"),
+            Counterpart::Unknown,
         );
         let recorder_case = RecorderHilCase::new(recorder_hardware, recorder_smoke);
         let sensor_case = SensorHilCase::new(sensor_hardware);
@@ -38,6 +38,7 @@ fn main() {
         let missing_count = recorder_case.missing_required_evidence_fields(&evidence, &mut missing);
 
         assert!(missing_count > 0);
+        assert!(missing.contains(&EvidenceField::Counterpart));
         assert!(missing.contains(&EvidenceField::GitCommit));
         assert!(missing.contains(&EvidenceField::DataLineMarkingVoltage));
         assert!(missing.contains(&EvidenceField::DataLineSpacingVoltage));
