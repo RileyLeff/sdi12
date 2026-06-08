@@ -12,7 +12,9 @@
 //! source-ready for the board adapter, but they are not timing-validated until
 //! waveforms have been captured on RP2040/RP2350 hardware. A recorder
 //! TX/RX/line-control subset and an RX/detector subset fit in one PIO block;
-//! all programs together do not.
+//! all programs together do not. A complete responder binding will need TX/RX,
+//! detectors, and a release strategy, so it may split work across PIO blocks or
+//! use a board-specific release path.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -100,39 +102,39 @@ impl RpPioProfile {
         }
     }
 
-    pub const fn evidence_data_pin(self) -> &'static str {
+    pub const fn evidence_data_pin(self) -> Option<&'static str> {
         match self.data_pin {
-            0 => "GP0",
-            1 => "GP1",
-            2 => "GP2",
-            3 => "GP3",
-            4 => "GP4",
-            5 => "GP5",
-            6 => "GP6",
-            7 => "GP7",
-            8 => "GP8",
-            9 => "GP9",
-            10 => "GP10",
-            11 => "GP11",
-            12 => "GP12",
-            13 => "GP13",
-            14 => "GP14",
-            15 => "GP15",
-            16 => "GP16",
-            17 => "GP17",
-            18 => "GP18",
-            19 => "GP19",
-            20 => "GP20",
-            21 => "GP21",
-            22 => "GP22",
-            23 => "GP23",
-            24 => "GP24",
-            25 => "GP25",
-            26 => "GP26",
-            27 => "GP27",
-            28 => "GP28",
-            29 => "GP29",
-            _ => "GP?",
+            0 => Some("GP0"),
+            1 => Some("GP1"),
+            2 => Some("GP2"),
+            3 => Some("GP3"),
+            4 => Some("GP4"),
+            5 => Some("GP5"),
+            6 => Some("GP6"),
+            7 => Some("GP7"),
+            8 => Some("GP8"),
+            9 => Some("GP9"),
+            10 => Some("GP10"),
+            11 => Some("GP11"),
+            12 => Some("GP12"),
+            13 => Some("GP13"),
+            14 => Some("GP14"),
+            15 => Some("GP15"),
+            16 => Some("GP16"),
+            17 => Some("GP17"),
+            18 => Some("GP18"),
+            19 => Some("GP19"),
+            20 => Some("GP20"),
+            21 => Some("GP21"),
+            22 => Some("GP22"),
+            23 => Some("GP23"),
+            24 => Some("GP24"),
+            25 => Some("GP25"),
+            26 => Some("GP26"),
+            27 => Some("GP27"),
+            28 => Some("GP28"),
+            29 => Some("GP29"),
+            _ => None,
         }
     }
 
@@ -142,17 +144,24 @@ impl RpPioProfile {
         interface_circuit: &'static str,
         counterpart: sdi12_bringup::evidence::Counterpart<'static>,
     ) -> sdi12_bringup::evidence::HardwareProfile<'static> {
-        sdi12_bringup::evidence::HardwareProfile::new(
+        let profile = sdi12_bringup::evidence::HardwareProfile::new(
             label,
             self.evidence_board(),
             self.evidence_role(),
             "sdi12-adapter-embassy-rp",
         )
         .with_backend(self.evidence_backend())
+        .with_backend_detail(sdi12_bringup::evidence::BackendDetail::RpPio {
+            pio: self.evidence_backend(),
+        })
         .with_target_triple(self.evidence_target_triple())
-        .with_data_pin(self.evidence_data_pin())
         .with_interface_circuit(interface_circuit)
-        .with_counterpart(counterpart)
+        .with_counterpart(counterpart);
+
+        match self.evidence_data_pin() {
+            Some(data_pin) => profile.with_data_pin(data_pin),
+            None => profile,
+        }
     }
 }
 
@@ -285,6 +294,11 @@ pub mod pio_programs {
         .program
     }
 
+    /// PIO program for capturing the eight physical data/parity bits of a byte.
+    ///
+    /// This source-ready block does not sample the stop bit yet. ASCII parity
+    /// can be checked after [`decode_ascii_data_bits`], but framing-error
+    /// reporting still needs a stop-bit sample in a later PIO/HAL binding.
     pub fn rx_serial_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
         pio::pio_asm!(
             ".wrap_target",
@@ -507,8 +521,23 @@ mod evidence_tests {
         assert_eq!(profile.role, HardwareRole::Recorder);
         assert_eq!(profile.adapter_crate, "sdi12-adapter-embassy-rp");
         assert_eq!(profile.backend, Some("PIO0"));
+        assert_eq!(
+            profile.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::RpPio { pio: "PIO0" })
+        );
         assert_eq!(profile.target_triple, Some("thumbv8m.main-none-eabihf"));
         assert_eq!(profile.data_pin, Some("GP16"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+    }
+
+    #[test]
+    fn invalid_rp_data_pin_does_not_satisfy_evidence_pin() {
+        let profile = RpPioProfile::recorder(RpBoard::Pico, 40).evidence_profile(
+            "invalid pin recorder",
+            "bench interface rev A",
+            Counterpart::KnownGoodSensor("bench sensor"),
+        );
+
+        assert_eq!(profile.data_pin, None);
     }
 }

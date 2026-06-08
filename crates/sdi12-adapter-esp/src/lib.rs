@@ -133,6 +133,10 @@ impl EspProfile {
             "sdi12-adapter-esp",
         )
         .with_backend(self.evidence_backend())
+        .with_backend_detail(sdi12_bringup::evidence::BackendDetail::EspUartRmt {
+            uart: self.uart,
+            rmt_channel: self.rmt_channel,
+        })
         .with_target_triple(self.evidence_target_triple())
         .with_data_pin(self.data_pin)
         .with_interface_circuit(interface_circuit)
@@ -167,6 +171,13 @@ mod evidence_tests {
         assert_eq!(profile.role, HardwareRole::Recorder);
         assert_eq!(profile.adapter_crate, "sdi12-adapter-esp");
         assert_eq!(profile.backend, Some("RMT/GPIO"));
+        assert_eq!(
+            profile.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::EspUartRmt {
+                uart: "UART1",
+                rmt_channel: Some("RMT0"),
+            })
+        );
         assert_eq!(profile.target_triple, Some("xtensa-esp32s3-none-elf"));
         assert_eq!(profile.data_pin, Some("GPIO4"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));

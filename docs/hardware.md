@@ -194,6 +194,7 @@ For each hardware-facing adapter, record the bench run in
 result in `docs/platform_validation.md`. The evidence record should include:
 
 - Board, MCU or host, OS if relevant, and exact adapter circuit.
+- Exact backend resources, such as PIO block, UART, timer, or RMT channel.
 - SDI-12 sensor or recorder used for the test.
 - Wiring and bus power arrangement.
 - Command sequence used for recorder mode.

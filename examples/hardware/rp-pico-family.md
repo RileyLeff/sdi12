@@ -81,12 +81,17 @@ Validation steps:
   state machine.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
+- Treat `rx_serial_program` as data/parity capture until the board binding adds
+  stop-bit sampling or another framing-error check.
 - Use `spacing_run_detector_program`, `marking_run_detector_program`, and
   `line_run_detector_loop_count` for the first measured responder break and
   post-break marking-idle detection path.
 - Allocate PIO instruction memory per bring-up subset. The current
   recorder-oriented and detector-oriented subsets fit in one PIO block, but all
   TX/RX/line-control and detector programs together do not.
+- Plan full responder allocation explicitly: a responder needs RX, TX,
+  break/idle detectors, and a release strategy, so it may need both PIO blocks
+  or a board-specific release path.
 - Treat `RUN_ABORTED_IRQ` as a diagnostic signal during bring-up; avoid routing
   it as an unfiltered CPU interrupt during normal data traffic.
 - Arm run-detector state machines while the line is in the opposite state when

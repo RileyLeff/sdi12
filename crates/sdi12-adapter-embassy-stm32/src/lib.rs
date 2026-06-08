@@ -133,6 +133,10 @@ impl Stm32Profile {
             "sdi12-adapter-embassy-stm32",
         )
         .with_backend(self.evidence_backend())
+        .with_backend_detail(sdi12_bringup::evidence::BackendDetail::Stm32UsartTimer {
+            uart: self.uart,
+            timer: self.timer,
+        })
         .with_target_triple(self.evidence_target_triple())
         .with_data_pin(self.data_pin)
         .with_interface_circuit(interface_circuit)
@@ -166,6 +170,13 @@ mod evidence_tests {
         assert_eq!(profile.role, HardwareRole::Sensor);
         assert_eq!(profile.adapter_crate, "sdi12-adapter-embassy-stm32");
         assert_eq!(profile.backend, Some("USART/GPIO/timer"));
+        assert_eq!(
+            profile.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::Stm32UsartTimer {
+                uart: "USART1",
+                timer: "TIM2",
+            },)
+        );
         assert_eq!(profile.target_triple, Some("thumbv7em-none-eabihf"));
         assert_eq!(profile.data_pin, Some("PA9"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));

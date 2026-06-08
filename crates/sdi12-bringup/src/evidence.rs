@@ -28,7 +28,7 @@ pub const DATA_LINE_SPACING_MIN_MV: i32 = 3_500;
 pub const DATA_LINE_SPACING_MAX_MV: i32 = 5_500;
 pub const BUS_POWER_MIN_MV: u32 = 9_600;
 pub const BUS_POWER_MAX_MV: u32 = 16_000;
-pub const BIT_PERIOD_TOLERANCE: Duration = Duration::from_micros(400);
+pub const BIT_PERIOD_TOLERANCE: Duration = Duration::from_micros(40);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum HardwareRole {
@@ -62,12 +62,29 @@ pub enum Counterpart<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum BackendDetail<'a> {
+    RpPio {
+        pio: &'a str,
+    },
+    Stm32UsartTimer {
+        uart: &'a str,
+        timer: &'a str,
+    },
+    EspUartRmt {
+        uart: &'a str,
+        rmt_channel: Option<&'a str>,
+    },
+    Other(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct HardwareProfile<'a> {
     pub label: &'a str,
     pub board: BoardFamily<'a>,
     pub role: HardwareRole,
     pub adapter_crate: &'a str,
     pub backend: Option<&'a str>,
+    pub backend_detail: Option<BackendDetail<'a>>,
     pub target_triple: Option<&'a str>,
     pub data_pin: Option<&'a str>,
     pub interface_circuit: Option<&'a str>,
@@ -87,6 +104,7 @@ impl<'a> HardwareProfile<'a> {
             role,
             adapter_crate,
             backend: None,
+            backend_detail: None,
             target_triple: None,
             data_pin: None,
             interface_circuit: None,
@@ -96,6 +114,11 @@ impl<'a> HardwareProfile<'a> {
 
     pub const fn with_backend(mut self, backend: &'a str) -> Self {
         self.backend = Some(backend);
+        self
+    }
+
+    pub const fn with_backend_detail(mut self, backend_detail: BackendDetail<'a>) -> Self {
+        self.backend_detail = Some(backend_detail);
         self
     }
 
@@ -832,6 +855,9 @@ impl<'a> BringupEvidence<'a> {
         if self.profile.backend.is_none() {
             push_issue(out, &mut count, EvidenceField::Backend);
         }
+        if requires_backend_detail(self.profile.board) && self.profile.backend_detail.is_none() {
+            push_issue(out, &mut count, EvidenceField::BackendDetail);
+        }
         if self.profile.data_pin.is_none() {
             push_issue(out, &mut count, EvidenceField::DataPin);
         }
@@ -943,6 +969,13 @@ impl<'a> BringupEvidence<'a> {
     ) -> usize {
         let mut count = self.missing_required_fields(out);
         if matches!(self.profile.role, HardwareRole::Recorder)
+            && self
+                .recorder_smoke_summary
+                .is_some_and(|summary| !recorder_smoke_summary_matches_options(summary, options))
+        {
+            push_issue(out, &mut count, EvidenceField::RecorderSmokeSummary);
+        }
+        if matches!(self.profile.role, HardwareRole::Recorder)
             && options.high_volume_binary
             && self.timing.binary_bit_period.is_none()
         {
@@ -990,7 +1023,11 @@ impl<'a> RecorderHilCase<'a> {
         evidence: &BringupEvidence<'_>,
         out: &mut Vec<EvidenceField, N>,
     ) -> usize {
-        evidence.missing_required_fields_for_recorder_options(self.options, out)
+        let mut count = 0;
+        if !hardware_profiles_match(&self.profile, &evidence.profile) {
+            push_issue(out, &mut count, EvidenceField::Profile);
+        }
+        count + evidence.missing_required_fields_for_recorder_options(self.options, out)
     }
 
     pub fn check_evidence<const MISSING: usize, const TIMING: usize, const ELECTRICAL: usize>(
@@ -1000,7 +1037,11 @@ impl<'a> RecorderHilCase<'a> {
         timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
         electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
     ) -> EvidenceCheckSummary {
-        evidence.check_for_recorder_options(self.options, missing, timing_issues, electrical_issues)
+        EvidenceCheckSummary {
+            missing_required_fields: self.missing_required_evidence_fields(evidence, missing),
+            timing_limit_issues: evidence.timing.check_limits(timing_issues),
+            electrical_limit_issues: evidence.electrical.check_limits(electrical_issues),
+        }
     }
 }
 
@@ -1010,7 +1051,11 @@ impl<'a> SensorHilCase<'a> {
         evidence: &BringupEvidence<'_>,
         out: &mut Vec<EvidenceField, N>,
     ) -> usize {
-        evidence.missing_required_fields(out)
+        let mut count = 0;
+        if !hardware_profiles_match(&self.profile, &evidence.profile) {
+            push_issue(out, &mut count, EvidenceField::Profile);
+        }
+        count + evidence.missing_required_fields(out)
     }
 
     pub fn check_evidence<const MISSING: usize, const TIMING: usize, const ELECTRICAL: usize>(
@@ -1020,14 +1065,20 @@ impl<'a> SensorHilCase<'a> {
         timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
         electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
     ) -> EvidenceCheckSummary {
-        evidence.check(missing, timing_issues, electrical_issues)
+        EvidenceCheckSummary {
+            missing_required_fields: self.missing_required_evidence_fields(evidence, missing),
+            timing_limit_issues: evidence.timing.check_limits(timing_issues),
+            electrical_limit_issues: evidence.electrical.check_limits(electrical_issues),
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EvidenceField {
+    Profile,
     TargetTriple,
     Backend,
+    BackendDetail,
     DataPin,
     InterfaceCircuit,
     Counterpart,
@@ -1060,6 +1111,133 @@ pub enum EvidenceField {
     LoadedBusPower,
 }
 
+fn requires_backend_detail(board: BoardFamily<'_>) -> bool {
+    matches!(
+        board,
+        BoardFamily::RpPico
+            | BoardFamily::RpPicoW
+            | BoardFamily::RpPico2
+            | BoardFamily::RpPico2W
+            | BoardFamily::Stm32NucleoH7s3l8
+            | BoardFamily::Esp32S3Wroom1
+    )
+}
+
+fn hardware_profiles_match(left: &HardwareProfile<'_>, right: &HardwareProfile<'_>) -> bool {
+    left.label == right.label
+        && board_family_matches(left.board, right.board)
+        && left.role == right.role
+        && left.adapter_crate == right.adapter_crate
+        && left.backend == right.backend
+        && backend_detail_matches(left.backend_detail, right.backend_detail)
+        && left.target_triple == right.target_triple
+        && left.data_pin == right.data_pin
+        && left.interface_circuit == right.interface_circuit
+        && counterpart_matches(left.counterpart, right.counterpart)
+}
+
+fn board_family_matches(left: BoardFamily<'_>, right: BoardFamily<'_>) -> bool {
+    match (left, right) {
+        (BoardFamily::RpPico, BoardFamily::RpPico)
+        | (BoardFamily::RpPicoW, BoardFamily::RpPicoW)
+        | (BoardFamily::RpPico2, BoardFamily::RpPico2)
+        | (BoardFamily::RpPico2W, BoardFamily::RpPico2W)
+        | (BoardFamily::Stm32NucleoH7s3l8, BoardFamily::Stm32NucleoH7s3l8)
+        | (BoardFamily::Esp32S3Wroom1, BoardFamily::Esp32S3Wroom1)
+        | (BoardFamily::LinuxSbc, BoardFamily::LinuxSbc)
+        | (BoardFamily::HostSerial, BoardFamily::HostSerial) => true,
+        (BoardFamily::Other(left), BoardFamily::Other(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn counterpart_matches(left: Counterpart<'_>, right: Counterpart<'_>) -> bool {
+    match (left, right) {
+        (Counterpart::KnownGoodSensor(left), Counterpart::KnownGoodSensor(right))
+        | (Counterpart::KnownGoodRecorder(left), Counterpart::KnownGoodRecorder(right)) => {
+            left == right
+        }
+        (
+            Counterpart::Board {
+                family: left_family,
+                role: left_role,
+                label: left_label,
+            },
+            Counterpart::Board {
+                family: right_family,
+                role: right_role,
+                label: right_label,
+            },
+        ) => {
+            board_family_matches(left_family, right_family)
+                && left_role == right_role
+                && left_label == right_label
+        }
+        (Counterpart::Unknown, Counterpart::Unknown) => true,
+        _ => false,
+    }
+}
+
+fn backend_detail_matches(
+    left: Option<BackendDetail<'_>>,
+    right: Option<BackendDetail<'_>>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(BackendDetail::RpPio { pio: left }), Some(BackendDetail::RpPio { pio: right })) => {
+            left == right
+        }
+        (
+            Some(BackendDetail::Stm32UsartTimer {
+                uart: left_uart,
+                timer: left_timer,
+            }),
+            Some(BackendDetail::Stm32UsartTimer {
+                uart: right_uart,
+                timer: right_timer,
+            }),
+        ) => left_uart == right_uart && left_timer == right_timer,
+        (
+            Some(BackendDetail::EspUartRmt {
+                uart: left_uart,
+                rmt_channel: left_rmt,
+            }),
+            Some(BackendDetail::EspUartRmt {
+                uart: right_uart,
+                rmt_channel: right_rmt,
+            }),
+        ) => left_uart == right_uart && left_rmt == right_rmt,
+        (Some(BackendDetail::Other(left)), Some(BackendDetail::Other(right))) => left == right,
+        _ => false,
+    }
+}
+
+fn recorder_smoke_summary_matches_options(
+    summary: RecorderSmokeSummary,
+    options: RecorderSmokeOptions,
+) -> bool {
+    let expected_attempted = recorder_smoke_attempted_steps(options);
+    summary.attempted == expected_attempted
+        && summary.succeeded == expected_attempted
+        && summary.skipped == summary.total_steps().saturating_sub(expected_attempted)
+}
+
+fn recorder_smoke_attempted_steps(options: RecorderSmokeOptions) -> u8 {
+    option_step(options.address_query)
+        + option_step(options.acknowledge)
+        + option_step(options.identify)
+        + option_step(options.measurement)
+        + option_step(options.crc_measurement)
+        + option_step(options.continuous)
+        + option_step(options.metadata)
+        + option_step(options.high_volume_ascii)
+        + option_step(options.high_volume_binary)
+}
+
+const fn option_step(enabled: bool) -> u8 {
+    if enabled { 1 } else { 0 }
+}
+
 fn push_issue<T: Copy, const N: usize>(out: &mut Vec<T, N>, count: &mut usize, issue: T) {
     *count += 1;
     let _ = out.push(issue);
@@ -1078,6 +1256,7 @@ mod tests {
             "sdi12-adapter-embassy-rp",
         )
         .with_backend("PIO0 SM0")
+        .with_backend_detail(BackendDetail::RpPio { pio: "PIO0 SM0" })
         .with_target_triple("thumbv6m-none-eabi")
         .with_data_pin("GP16")
         .with_interface_circuit("bench rev A")
@@ -1092,6 +1271,7 @@ mod tests {
             "sdi12-adapter-embassy-rp",
         )
         .with_backend("PIO0 SM1")
+        .with_backend_detail(BackendDetail::RpPio { pio: "PIO0 SM1" })
         .with_target_triple("thumbv6m-none-eabi")
         .with_data_pin("GP16")
         .with_interface_circuit("bench rev A")
@@ -1108,12 +1288,12 @@ mod tests {
             .with_command_sequence("?!, 0!, 0I!, 0M!, 0D0!")
             .with_parsed_output("address 0, three values")
             .with_scope_captures("scope/rp-recorder")
-            .with_limitations("known-good sensor lacks high-volume binary")
+            .with_limitations("full smoke all commands passed")
             .with_next_action("run RP sensor mode")
             .with_recorder_smoke_summary(RecorderSmokeSummary {
-                attempted: 4,
-                succeeded: 4,
-                skipped: 5,
+                attempted: 9,
+                succeeded: 9,
+                skipped: 0,
             })
             .with_timing(TimingEvidence {
                 recorder_break: Some(BREAK_MIN),
@@ -1169,6 +1349,56 @@ mod tests {
     }
 
     #[test]
+    fn mcu_evidence_requires_backend_detail() {
+        let evidence = BringupEvidence::new(
+            HardwareProfile::new(
+                "pico recorder",
+                BoardFamily::RpPico,
+                HardwareRole::Recorder,
+                "sdi12-adapter-embassy-rp",
+            )
+            .with_backend("PIO0")
+            .with_target_triple("thumbv6m-none-eabi")
+            .with_data_pin("GP16")
+            .with_interface_circuit("bench rev A")
+            .with_counterpart(Counterpart::KnownGoodSensor("bench sensor")),
+        );
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        evidence.missing_required_fields(&mut missing);
+
+        assert!(missing.contains(&EvidenceField::BackendDetail));
+    }
+
+    #[test]
+    fn recorder_hil_case_rejects_wrong_profile_evidence() {
+        let case = RecorderHilCase::new(
+            recorder_profile(),
+            RecorderSmokeOptions::full(Address::zero()),
+        );
+        let mut evidence = complete_recorder_evidence();
+        evidence.timing.binary_bit_period = Some(TimingEvidence::expected_bit_period());
+        evidence.profile = HardwareProfile::new(
+            "other recorder",
+            BoardFamily::RpPicoW,
+            HardwareRole::Recorder,
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend("PIO1 SM0")
+        .with_backend_detail(BackendDetail::RpPio { pio: "PIO1 SM0" })
+        .with_target_triple("thumbv6m-none-eabi")
+        .with_data_pin("GP17")
+        .with_interface_circuit("bench rev A")
+        .with_counterpart(Counterpart::KnownGoodSensor("bench sensor"));
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = case.missing_required_evidence_fields(&evidence, &mut missing);
+
+        assert_eq!(count, 1);
+        assert_eq!(missing.as_slice(), &[EvidenceField::Profile]);
+    }
+
+    #[test]
     fn full_recorder_hil_case_requires_binary_bit_period_evidence() {
         let address = Address::zero();
         let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::full(address));
@@ -1188,6 +1418,25 @@ mod tests {
             0
         );
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn recorder_hil_case_rejects_inconsistent_smoke_summary() {
+        let address = Address::zero();
+        let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::full(address));
+        let mut evidence = complete_recorder_evidence();
+        evidence.timing.binary_bit_period = Some(TimingEvidence::expected_bit_period());
+        evidence.recorder_smoke_summary = Some(RecorderSmokeSummary {
+            attempted: 9,
+            succeeded: 8,
+            skipped: 0,
+        });
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = case.missing_required_evidence_fields(&evidence, &mut missing);
+
+        assert_eq!(count, 1);
+        assert_eq!(missing.as_slice(), &[EvidenceField::RecorderSmokeSummary]);
     }
 
     #[test]
@@ -1286,6 +1535,30 @@ mod tests {
     }
 
     #[test]
+    fn sensor_hil_case_rejects_wrong_profile_evidence() {
+        let case = SensorHilCase::new(sensor_profile());
+        let mut evidence = complete_sensor_evidence();
+        evidence.profile = HardwareProfile::new(
+            "other sensor",
+            BoardFamily::RpPico2,
+            HardwareRole::Sensor,
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend("PIO1 SM1")
+        .with_backend_detail(BackendDetail::RpPio { pio: "PIO1 SM1" })
+        .with_target_triple("thumbv8m.main-none-eabihf")
+        .with_data_pin("GP17")
+        .with_interface_circuit("bench rev A")
+        .with_counterpart(Counterpart::KnownGoodRecorder("bench recorder"));
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = case.missing_required_evidence_fields(&evidence, &mut missing);
+
+        assert_eq!(count, 1);
+        assert_eq!(missing.as_slice(), &[EvidenceField::Profile]);
+    }
+
+    #[test]
     fn sensor_hil_case_reports_sensor_timing_limit_failures() {
         let case = SensorHilCase::new(sensor_profile());
         let mut evidence = complete_sensor_evidence();
@@ -1373,5 +1646,34 @@ mod tests {
                 .iter()
                 .any(|issue| matches!(issue, TimingLimitIssue::BinaryBitPeriodTooLong { .. }))
         );
+    }
+
+    #[test]
+    fn bit_period_tolerance_is_a_tight_bench_gate() {
+        let minimum = TimingEvidence::minimum_bit_period();
+        let maximum = TimingEvidence::maximum_bit_period();
+        let expected = TimingEvidence::expected_bit_period();
+
+        assert_eq!(minimum, expected.saturating_sub(Duration::from_micros(40)));
+        assert_eq!(maximum, expected.saturating_add(Duration::from_micros(40)));
+
+        let evidence = TimingEvidence {
+            ascii_bit_period: Some(expected.saturating_sub(Duration::from_micros(41))),
+            binary_bit_period: Some(expected.saturating_add(Duration::from_micros(41))),
+            ..TimingEvidence::default()
+        };
+        let mut issues = Vec::<TimingLimitIssue, 4>::new();
+
+        let count = evidence.check_limits(&mut issues);
+
+        assert_eq!(count, 2);
+        assert!(matches!(
+            issues[0],
+            TimingLimitIssue::AsciiBitPeriodTooShort { .. }
+        ));
+        assert!(matches!(
+            issues[1],
+            TimingLimitIssue::BinaryBitPeriodTooLong { .. }
+        ));
     }
 }
