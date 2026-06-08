@@ -25,8 +25,8 @@ Apache-2.0, at your option.
 - `sdi12-adapter-embedded-io`: byte-stream adapter over `embedded-io` traits
   for transports that do not expose SDI-12 line control.
 - `sdi12-adapter-embassy-rp`: RP2040/RP2350 Embassy RP PIO bring-up boundary
-  with compile-checked Pico-family profiles, PIO program building blocks, and
-  validation steps.
+  with compile-checked Pico-family profiles, PIO serial and line-control
+  building blocks, and validation steps.
 - `sdi12-adapter-embassy-stm32`: Embassy STM32 UART/GPIO/timer bring-up
   boundary with an STM32H7 Nucleo profile and validation steps.
 - `sdi12-adapter-esp`: ESP32-family UART/RMT bring-up boundary with an ESP32-S3

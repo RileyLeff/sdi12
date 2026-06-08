@@ -83,12 +83,13 @@ pub mod pio_programs {
     //! normal SDI-12 byte bits before they are pushed to or after they are read
     //! from PIO FIFOs.
 
-    use sdi12_bus::BAUD_RATE;
+    use sdi12_bus::{BAUD_RATE, Duration};
     use sdi12_core::{pack_7e1_as_8n1, unpack_7e1_from_8n1};
 
     pub const CYCLES_PER_BIT: u32 = 8;
     pub const MARK_PIN_LEVEL: u8 = 0;
     pub const SPACE_PIN_LEVEL: u8 = 1;
+    pub const SERIAL_PROGRAM_HZ: u32 = BAUD_RATE * CYCLES_PER_BIT;
 
     /// Returns the RP PIO 16.8 fixed-point clock divider for 1200 baud.
     ///
@@ -97,9 +98,27 @@ pub mod pio_programs {
     /// 1/256 tick and is intended to be translated into the selected HAL's PIO
     /// clock-divider type by the board adapter.
     pub const fn clock_divider_16_8(system_clock_hz: u32) -> (u16, u8) {
-        let denominator = BAUD_RATE as u64 * CYCLES_PER_BIT as u64;
+        let denominator = SERIAL_PROGRAM_HZ as u64;
         let raw = ((system_clock_hz as u64 * 256) + (denominator / 2)) / denominator;
         ((raw / 256) as u16, (raw % 256) as u8)
+    }
+
+    /// Converts a duration to PIO state-machine cycles at the serial program
+    /// clock.
+    ///
+    /// This rounds up so generated breaks and marking intervals are not shorter
+    /// than requested before hardware-specific setup/turnaround cycles are
+    /// accounted for.
+    pub const fn duration_to_serial_cycles(duration: Duration) -> u32 {
+        let numerator = duration
+            .as_micros()
+            .saturating_mul(SERIAL_PROGRAM_HZ as u64);
+        numerator.div_ceil(1_000_000) as u32
+    }
+
+    /// Returns the loop counter value consumed by [`line_control_program`].
+    pub const fn line_control_loop_count(duration: Duration) -> u32 {
+        duration_to_serial_cycles(duration).saturating_sub(1)
     }
 
     /// Encodes an ASCII byte as the eight physical data/parity bits consumed by
@@ -154,6 +173,32 @@ pub mod pio_programs {
         )
         .program
     }
+
+    /// PIO program for timed spacing drive followed by line release.
+    ///
+    /// Push [`line_control_loop_count`] into the TX FIFO before starting the
+    /// state machine. The program drives the configured pin to spacing, waits
+    /// for the requested loop count, briefly returns the output latch to marking,
+    /// releases the pin direction, and raises IRQ 0. The final hardware timing
+    /// must still be measured with the selected state-machine configuration and
+    /// external SDI-12 interface circuit.
+    pub fn line_control_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
+        pio::pio_asm!(
+            ".wrap_target",
+            "pull block",
+            "mov x, osr",
+            "set pins, 1",
+            "set pindirs, 1",
+            "drive_loop:",
+            "jmp x-- drive_loop",
+            "set pins, 0",
+            "set pindirs, 0",
+            "irq 0",
+            ".wrap",
+            options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
+        )
+        .program
+    }
 }
 
 #[cfg(all(test, feature = "pio-programs"))]
@@ -163,6 +208,19 @@ mod tests {
     #[test]
     fn pio_clock_divider_targets_1200_baud_with_eight_cycles_per_bit() {
         assert_eq!(pio_programs::clock_divider_16_8(125_000_000), (13_020, 213));
+        assert_eq!(pio_programs::SERIAL_PROGRAM_HZ, 9_600);
+    }
+
+    #[test]
+    fn pio_line_control_counts_round_up_to_serial_program_cycles() {
+        assert_eq!(
+            pio_programs::duration_to_serial_cycles(sdi12_bus::RECORDER_FLOWCHART_BREAK),
+            120
+        );
+        assert_eq!(
+            pio_programs::line_control_loop_count(sdi12_bus::RECORDER_FLOWCHART_BREAK),
+            119
+        );
     }
 
     #[test]
@@ -178,11 +236,14 @@ mod tests {
     fn pio_programs_assemble_with_expected_pin_levels() {
         let tx = pio_programs::tx_serial_program();
         let rx = pio_programs::rx_serial_program();
+        let line_control = pio_programs::line_control_program();
 
         assert!(!tx.code.is_empty());
         assert!(!rx.code.is_empty());
+        assert!(!line_control.code.is_empty());
         assert_eq!(tx.wrap.target, 0);
         assert_eq!(rx.wrap.target, 0);
+        assert_eq!(line_control.wrap.target, 0);
         assert_eq!(pio_programs::MARK_PIN_LEVEL, 0);
         assert_eq!(pio_programs::SPACE_PIN_LEVEL, 1);
     }

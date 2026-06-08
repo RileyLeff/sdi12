@@ -141,6 +141,8 @@ Current confidence:
 - `sdi12-adapter-embassy-rp` exposes compile-time assembled PIO serial TX/RX
   building blocks behind `pio-programs`, plus SDI-12 negative-logic data-bit
   helpers and clock-divider tests.
+- The same feature exposes a timed PIO line-control program for spacing drive
+  and release, with duration-to-loop-count helpers for recorder break bring-up.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:

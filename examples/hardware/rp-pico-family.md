@@ -15,7 +15,8 @@ Roles:
 Adapter crate:
 
 - `sdi12-adapter-embassy-rp`
-- Enable `pio-programs` for compile-time assembled PIO TX/RX building blocks.
+- Enable `pio-programs` for compile-time assembled PIO TX/RX and line-control
+  building blocks.
 
 Compile-checked bring-up example:
 
@@ -76,6 +77,8 @@ Validation steps:
 
 - Bind `sdi12_adapter_embassy_rp::pio_programs` to the selected Embassy RP PIO
   state machine.
+- Use `line_control_program` plus `line_control_loop_count` for the first
+  measured recorder break/release path.
 - Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real PIO
   bus and record the result as `BringupEvidence`.
 - Capture recorder break duration and release timing.
