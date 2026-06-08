@@ -39,7 +39,7 @@ const SMOKE_BINARY_TOTAL: usize = 32;
 const SMOKE_BINARY_PACKET_VALUES: usize = 16;
 const SMOKE_METADATA_FIELDS: usize = 8;
 const SMOKE_CONTINUOUS_VALUES: usize = 16;
-const RECORDER_SMOKE_STEPS: u8 = 9;
+pub const RECORDER_SMOKE_STEP_COUNT: u8 = 9;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RecorderSmokeStep {
@@ -52,6 +52,34 @@ pub enum RecorderSmokeStep {
     Metadata,
     HighVolumeAscii,
     HighVolumeBinary,
+}
+
+pub const RECORDER_SMOKE_STEP_ORDER: [RecorderSmokeStep; RECORDER_SMOKE_STEP_COUNT as usize] = [
+    RecorderSmokeStep::AddressQuery,
+    RecorderSmokeStep::Acknowledge,
+    RecorderSmokeStep::Identify,
+    RecorderSmokeStep::Measurement,
+    RecorderSmokeStep::CrcMeasurement,
+    RecorderSmokeStep::Continuous,
+    RecorderSmokeStep::Metadata,
+    RecorderSmokeStep::HighVolumeAscii,
+    RecorderSmokeStep::HighVolumeBinary,
+];
+
+impl RecorderSmokeStep {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AddressQuery => "address query",
+            Self::Acknowledge => "acknowledge active",
+            Self::Identify => "identify",
+            Self::Measurement => "measurement",
+            Self::CrcMeasurement => "CRC measurement",
+            Self::Continuous => "continuous data",
+            Self::Metadata => "metadata",
+            Self::HighVolumeAscii => "high-volume ASCII",
+            Self::HighVolumeBinary => "high-volume binary",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -88,7 +116,14 @@ impl RecorderSmokeSummary {
     }
 
     pub const fn total_steps(self) -> u8 {
-        RECORDER_SMOKE_STEPS
+        RECORDER_SMOKE_STEP_COUNT
+    }
+
+    pub const fn matches_options(self, options: RecorderSmokeOptions) -> bool {
+        let expected_attempted = options.attempted_steps();
+        self.attempted == expected_attempted
+            && self.succeeded == expected_attempted
+            && self.skipped == self.total_steps().saturating_sub(expected_attempted)
     }
 }
 
@@ -154,6 +189,36 @@ impl RecorderSmokeOptions {
             high_volume_ascii: true,
             high_volume_binary: true,
         }
+    }
+
+    pub const fn step_enabled(self, step: RecorderSmokeStep) -> bool {
+        match step {
+            RecorderSmokeStep::AddressQuery => self.address_query,
+            RecorderSmokeStep::Acknowledge => self.acknowledge,
+            RecorderSmokeStep::Identify => self.identify,
+            RecorderSmokeStep::Measurement => self.measurement,
+            RecorderSmokeStep::CrcMeasurement => self.crc_measurement,
+            RecorderSmokeStep::Continuous => self.continuous,
+            RecorderSmokeStep::Metadata => self.metadata,
+            RecorderSmokeStep::HighVolumeAscii => self.high_volume_ascii,
+            RecorderSmokeStep::HighVolumeBinary => self.high_volume_binary,
+        }
+    }
+
+    pub const fn attempted_steps(self) -> u8 {
+        let mut attempted = 0;
+        let mut index = 0;
+        while index < RECORDER_SMOKE_STEP_ORDER.len() {
+            if self.step_enabled(RECORDER_SMOKE_STEP_ORDER[index]) {
+                attempted += 1;
+            }
+            index += 1;
+        }
+        attempted
+    }
+
+    pub const fn skipped_steps(self) -> u8 {
+        RECORDER_SMOKE_STEP_COUNT.saturating_sub(self.attempted_steps())
     }
 }
 
@@ -994,6 +1059,35 @@ mod tests {
             assert_eq!(data.values.len(), 4);
             self.binary_collections += 1;
         }
+    }
+
+    #[test]
+    fn recorder_smoke_options_expose_canonical_step_plan() {
+        let address = Address::zero();
+        let minimal = RecorderSmokeOptions::minimal(address);
+        let standard = RecorderSmokeOptions::standard(address);
+        let full = RecorderSmokeOptions::full(address);
+
+        assert_eq!(
+            RECORDER_SMOKE_STEP_ORDER.len(),
+            usize::from(RECORDER_SMOKE_STEP_COUNT)
+        );
+        assert_eq!(minimal.attempted_steps(), 3);
+        assert_eq!(minimal.skipped_steps(), 6);
+        assert_eq!(standard.attempted_steps(), 6);
+        assert_eq!(standard.skipped_steps(), 3);
+        assert_eq!(full.attempted_steps(), RECORDER_SMOKE_STEP_COUNT);
+        assert_eq!(full.skipped_steps(), 0);
+
+        assert!(!minimal.step_enabled(RecorderSmokeStep::AddressQuery));
+        assert!(minimal.step_enabled(RecorderSmokeStep::Acknowledge));
+        assert!(standard.step_enabled(RecorderSmokeStep::CrcMeasurement));
+        assert!(!standard.step_enabled(RecorderSmokeStep::Metadata));
+        assert!(full.step_enabled(RecorderSmokeStep::HighVolumeBinary));
+        assert_eq!(
+            RecorderSmokeStep::HighVolumeBinary.label(),
+            "high-volume binary"
+        );
     }
 
     #[test]

@@ -19,6 +19,9 @@ hardware phases:
 - `RecorderSmokeLog` is a bounded `no_std` observer for recording smoke events
   in board firmware. Use it, or a custom `RecorderSmokeObserver`, to correlate
   serial logs with scope or logic-analyzer captures.
+- `RECORDER_SMOKE_STEP_ORDER` and `RecorderSmokeOptions::step_enabled` expose
+  the canonical smoke-step checklist so board firmware can print the same step
+  names it is about to run.
 - `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
   identification, ordinary measurement, CRC measurement, continuous data,
   metadata, high-volume ASCII, and high-volume binary behavior.

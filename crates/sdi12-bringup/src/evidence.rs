@@ -1252,26 +1252,7 @@ fn recorder_smoke_summary_matches_options(
     summary: RecorderSmokeSummary,
     options: RecorderSmokeOptions,
 ) -> bool {
-    let expected_attempted = recorder_smoke_attempted_steps(options);
-    summary.attempted == expected_attempted
-        && summary.succeeded == expected_attempted
-        && summary.skipped == summary.total_steps().saturating_sub(expected_attempted)
-}
-
-fn recorder_smoke_attempted_steps(options: RecorderSmokeOptions) -> u8 {
-    option_step(options.address_query)
-        + option_step(options.acknowledge)
-        + option_step(options.identify)
-        + option_step(options.measurement)
-        + option_step(options.crc_measurement)
-        + option_step(options.continuous)
-        + option_step(options.metadata)
-        + option_step(options.high_volume_ascii)
-        + option_step(options.high_volume_binary)
-}
-
-const fn option_step(enabled: bool) -> u8 {
-    if enabled { 1 } else { 0 }
+    summary.matches_options(options)
 }
 
 fn push_issue<T: Copy, const N: usize>(out: &mut Vec<T, N>, count: &mut usize, issue: T) {

@@ -1,7 +1,7 @@
 use heapless::Vec;
 use sdi12_bringup::{
-    RecorderSmokeEvent, RecorderSmokeLog, RecorderSmokeOptions, RecorderSmokeStep,
-    run_recorder_smoke,
+    RECORDER_SMOKE_STEP_ORDER, RecorderSmokeEvent, RecorderSmokeLog, RecorderSmokeOptions,
+    RecorderSmokeStep, run_recorder_smoke,
 };
 use sdi12_bus::fake::FakeBus;
 use sdi12_core::{Address, AsciiValue, MeasurementKind, ValuesFieldLimit};
@@ -58,13 +58,17 @@ fn main() {
     let mut recorder = Recorder::new(bus);
     let mut buf: Vec<u8, 96> = Vec::new();
     let mut log = RecorderSmokeLog::<16>::new();
-    let summary = run_recorder_smoke(
-        &mut recorder,
-        RecorderSmokeOptions::minimal(address),
-        &mut buf,
-        &mut log,
-    )
-    .unwrap();
+    let options = RecorderSmokeOptions::minimal(address);
+
+    assert_eq!(options.attempted_steps(), 3);
+    assert_eq!(
+        RECORDER_SMOKE_STEP_ORDER
+            .iter()
+            .filter(|step| options.step_enabled(**step))
+            .count(),
+        usize::from(options.attempted_steps())
+    );
+    let summary = run_recorder_smoke(&mut recorder, options, &mut buf, &mut log).unwrap();
 
     assert_eq!(summary.succeeded, 3);
     assert_eq!(log.dropped(), 0);

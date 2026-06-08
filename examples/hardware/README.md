@@ -14,6 +14,9 @@ The board examples use the same core recorder/sensor application shape:
 - Use `sdi12-bringup::RecorderSmokeLog` or a custom
   `RecorderSmokeObserver` to capture smoke-step events for serial output and
   scope-capture correlation.
+- Use `sdi12-bringup::RECORDER_SMOKE_STEP_ORDER` with
+  `RecorderSmokeOptions::step_enabled` when firmware wants to print the exact
+  smoke checklist before a run.
 - Use `sdi12-bringup::evidence::RecorderHilCase` and `SensorHilCase` when a
   board binary wants one reusable HIL wrapper around the smoke sequence or
   responder runtime.
