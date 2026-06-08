@@ -60,6 +60,10 @@ to flash onto a connected board.
   `thumbv7em-none-eabihf`. They check Embassy STM32 initialization, USART frame
   configuration, typed HIL cases, and command-sequence logging, but they do not
   yet implement the real SDI-12 bus binding.
+- The ESP32-S3-WROOM-1 preflight recorder and demo-sensor examples build for
+  `xtensa-esp32s3-none-elf`. They check `esp-hal` initialization, UART/RMT SDI-12
+  configuration helpers, typed HIL cases, and command-sequence logging, but they
+  do not yet implement the real SDI-12 bus binding.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
   profile mapping plus recorder/demo-sensor command sequence generation.
 
@@ -169,8 +173,39 @@ Use `--chip RP2350` and the `thumbv8m.main-none-eabihf` artifact paths for Pico
 2 / 2 W, adjusting the probe chip name if your `probe-rs` installation uses a
 more specific RP235x variant.
 
-For the remaining board families and modes, add real board binaries for the
-selected targets that:
+Build the STM32 NUCLEO-H7S3L8 preflight binaries with:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
+  --target thumbv7em-none-eabihf \
+  --example stm32_nucleo_recorder_preflight \
+  --no-default-features --features firmware-h7s3l8-recorder-preflight
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
+  --target thumbv7em-none-eabihf \
+  --example stm32_nucleo_sensor_preflight \
+  --no-default-features --features firmware-h7s3l8-sensor-preflight
+```
+
+Build the ESP32-S3-WROOM-1 preflight binaries with:
+
+```sh
+. ~/export-esp.sh
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release \
+  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
+  --example esp32s3_recorder_preflight \
+  --no-default-features --features firmware-esp32s3-recorder-preflight
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release \
+  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
+  --example esp32s3_sensor_preflight \
+  --no-default-features --features firmware-esp32s3-sensor-preflight
+```
+
+For the remaining board families and modes, extend the preflight binaries into
+real board binaries for the selected targets that:
 
 - Initializes the board HAL and clock tree.
 - Selects the SDI-12 data pin and the external interface circuit revision.

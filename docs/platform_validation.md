@@ -339,15 +339,24 @@ Current confidence:
   ESP32-S3-WROOM-1 profile and validation steps. Its evidence profiles require
   backend-matched UART/timer or RMT-channel details before bench evidence can
   pass.
+- `esp32s3_recorder_preflight` and `esp32s3_sensor_preflight` build for
+  `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-preflight` features.
+  They initialize `esp-hal`, compile-check UART/RMT SDI-12 configuration,
+  construct typed HIL cases, and print command-sequence/evidence preflight logs.
+  They do not yet implement the real SDI-12 bus binding.
 - The local ESP toolchain has been updated with
   `espup update --targets esp32s3 --export-file ~/export-esp.sh`. Target checks
-  require sourcing that export file, forcing Cargo to use the `esp` rustc, and
-  building `core` from source:
+  and preflight firmware builds require sourcing that export file, forcing Cargo
+  to use the `esp` rustc, and building `core` from source. The repo-local
+  `.cargo/config.toml` selects `linkall.x`, the aggregate ESP32-S3 linker
+  script expected by `esp-hal 1.1.1`:
 
   ```sh
   . ~/export-esp.sh
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --no-default-features --features esp32s3
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_preflight --no-default-features --features firmware-esp32s3-recorder-preflight
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_preflight --no-default-features --features firmware-esp32s3-sensor-preflight
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
@@ -369,7 +378,7 @@ Resume criteria:
 
 - Use ESP32-S3-WROOM-1 as the first reference target unless hardware findings
   force a different board.
-- Add a target-specific ESP32-S3 board binary after selecting exact data GPIO,
-  UART, RMT TX/RX channels, USB/UART/Wi-Fi supervision choice, panic/probe
-  setup, and flashing workflow.
+- Extend the preflight examples into a real ESP32-S3 bus binding after selecting
+  exact data GPIO, UART, RMT TX/RX channels, USB/UART/Wi-Fi supervision choice,
+  and flashing workflow.
 - Capture recorder-mode UART/RMT timing first.

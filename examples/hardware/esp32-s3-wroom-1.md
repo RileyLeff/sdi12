@@ -18,12 +18,22 @@ Compile-checked bring-up example:
 
 - `cargo run -p sdi12-adapter-esp --example esp_bringup`
 
+Target-built preflight firmware examples:
+
+- `esp32s3_recorder_preflight` behind
+  `firmware-esp32s3-recorder-preflight`.
+- `esp32s3_sensor_preflight` behind `firmware-esp32s3-sensor-preflight`.
+
 Facade features:
 
 - `esp-rmt` for RMT-assisted waveform work.
 - `esp-uart` for UART-assisted frame work.
 - `esp32s3` when target-checking the exact ESP32-S3 chip support through
   `esp-hal`.
+- `firmware-esp32s3-recorder-preflight` for the target-built recorder
+  preflight binary.
+- `firmware-esp32s3-sensor-preflight` for the target-built demo-sensor
+  preflight binary.
 - `recorder` for logger firmware.
 - `sensor` for responder firmware.
 - `async` if the selected runtime uses async tasks.
@@ -32,18 +42,23 @@ Target triple:
 
 - `xtensa-esp32s3-none-elf`
 
-Future board-binary build shape:
+Preflight firmware build shape:
 
-These commands are templates for the eventual board firmware crates or binaries.
-They are not directly runnable from the workspace root until a concrete ESP32-S3
-board binary selects pins, UART/RMT resources, panic/probe setup, memory layout,
-and the real ESP adapter implementation. The host-runnable `esp_bringup`
-example only checks the profile plus shared smoke/demo wiring.
+These commands build concrete ESP32-S3 no-std examples from this workspace.
+They initialize `esp-hal`, compile-check UART and RMT SDI-12 configuration
+helpers, construct the typed recorder or demo-sensor HIL case, and print the
+shared smoke command sequence over `esp-println`.
+
+They are preflight binaries, not complete SDI-12 bus firmware. The real
+hardware bus binding still needs exact pin muxing, GPIO release behavior, RMT
+polarity, interrupt latency, and electrical evidence from the bench circuit.
+The repo-local `.cargo/config.toml` selects the ESP32-S3 linker script expected
+by `esp-hal 1.1.1`.
 
 ```sh
 . ~/export-esp.sh
-RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf --features esp32s3,recorder
-RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf --features esp32s3,sensor
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_preflight --no-default-features --features firmware-esp32s3-recorder-preflight
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_preflight --no-default-features --features firmware-esp32s3-sensor-preflight
 ```
 
 Toolchain:
@@ -79,6 +94,8 @@ UART and RMT target checks:
   `esp_hal::rmt` with a 1 MHz tick plan, a 12.5 ms recorder break, and an
   8.33 ms mark-before-command interval.
 - RMT is behind `esp-hal/unstable` in `esp-hal 1.1.1`.
+- `esp32s3_recorder_preflight` and `esp32s3_sensor_preflight` target-build the
+  same profile/config/HIL-case wiring into no-std ESP32-S3 firmware examples.
 - These checks prove the HAL-facing symbols compile for ESP32-S3. They do not
   prove pin mux, GPIO release, physical polarity, interrupt latency, or
   electrical compliance.
@@ -106,6 +123,9 @@ Validation steps:
 
 - Target-check `esp-hal` UART frame configs and RMT pulse/config types for
   ESP32-S3.
+- Build and flash `esp32s3_recorder_preflight` and
+  `esp32s3_sensor_preflight` after selecting the exact data GPIO, RMT channel,
+  and supervision channel.
 - Validate UART 1200-baud 7E1 support or packed 8N1 operation.
 - Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real ESP
   bus and record the result as `BringupEvidence`.
