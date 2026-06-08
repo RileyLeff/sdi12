@@ -291,6 +291,32 @@ impl EspProfile {
         .with_interface_circuit(interface_circuit)
         .with_counterpart(counterpart)
     }
+
+    pub const fn recorder_hil_case(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+        options: sdi12_bringup::RecorderSmokeOptions,
+    ) -> sdi12_bringup::evidence::RecorderHilCase<'static> {
+        sdi12_bringup::evidence::RecorderHilCase::new(
+            self.evidence_profile(label, interface_circuit, counterpart),
+            options,
+        )
+    }
+
+    pub const fn demo_sensor_hil_case(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+    ) -> sdi12_bringup::evidence::SensorHilCase<'static> {
+        sdi12_bringup::evidence::SensorHilCase::new(self.evidence_profile(
+            label,
+            interface_circuit,
+            counterpart,
+        ))
+    }
 }
 
 pub const VALIDATION_STEPS: &[&str] = &[
@@ -307,7 +333,10 @@ pub const VALIDATION_STEPS: &[&str] = &[
 #[cfg(all(test, feature = "evidence"))]
 mod evidence_tests {
     use super::*;
-    use sdi12_bringup::evidence::{BoardFamily, Counterpart, HardwareRole};
+    use sdi12_bringup::evidence::{
+        BoardFamily, BringupEvidence, Counterpart, EvidenceField, HardwareRole,
+    };
+    use sdi12_core::Address;
 
     #[test]
     fn esp_profile_maps_to_shared_hardware_evidence_profile() {
@@ -373,6 +402,56 @@ mod evidence_tests {
                 },
             )
         );
+    }
+
+    #[test]
+    fn esp_profiles_create_recorder_and_demo_sensor_hil_cases() {
+        let address = Address::zero();
+        let recorder = EspProfile::esp32_s3_wroom1_recorder("GPIO4", "RMT0").recorder_hil_case(
+            "esp recorder",
+            "bench interface rev A",
+            Counterpart::Board {
+                family: BoardFamily::Esp32S3Wroom1,
+                role: HardwareRole::Sensor,
+                label: "esp demo sensor",
+            },
+            sdi12_bringup::RecorderSmokeOptions::full(address),
+        );
+        let sensor = EspProfile::esp32_s3_wroom1_sensor("GPIO4", "RMT4").demo_sensor_hil_case(
+            "esp demo sensor",
+            "bench interface rev A",
+            Counterpart::Board {
+                family: BoardFamily::Esp32S3Wroom1,
+                role: HardwareRole::Recorder,
+                label: "esp recorder",
+            },
+        );
+        let mut recorder_commands =
+            heapless::String::<{ sdi12_bringup::RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY }>::new();
+        let mut sensor_commands = heapless::String::<
+            { sdi12_bringup::BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY },
+        >::new();
+        let mut missing = heapless::Vec::<EvidenceField, 32>::new();
+
+        recorder
+            .write_command_sequence(&mut recorder_commands)
+            .unwrap();
+        sensor
+            .write_demo_command_sequence(address, &mut sensor_commands)
+            .unwrap();
+
+        assert_eq!(recorder_commands.as_str(), sensor_commands.as_str());
+        assert!(recorder_commands.as_str().contains("0I!"));
+        assert_eq!(
+            recorder.missing_required_evidence_fields(
+                &BringupEvidence::new(recorder.profile),
+                &mut missing,
+            ),
+            missing.len(),
+        );
+        assert!(missing.contains(&EvidenceField::GitCommit));
+        assert!(missing.contains(&EvidenceField::RecorderBreakTiming));
+        assert!(missing.contains(&EvidenceField::RecorderSmokeSummary));
     }
 }
 

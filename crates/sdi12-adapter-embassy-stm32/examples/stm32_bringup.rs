@@ -1,8 +1,6 @@
 use sdi12_adapter_embassy_stm32::{Role, Stm32Profile, VALIDATION_STEPS};
 #[cfg(feature = "evidence")]
-use sdi12_bringup::evidence::{
-    BringupEvidence, Counterpart, EvidenceField, RecorderHilCase, SensorHilCase,
-};
+use sdi12_bringup::evidence::{BringupEvidence, Counterpart, EvidenceField};
 use sdi12_bringup::{
     BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
     RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
@@ -13,7 +11,7 @@ fn main() {
     let address = Address::zero();
     let recorder_profile = Stm32Profile::nucleo_h7s3l8_recorder("USART1", "PA9", "TIM2");
     let sensor_profile = Stm32Profile::nucleo_h7s3l8_sensor("USART1", "PA9", "TIM2");
-    let recorder_smoke = RecorderSmokeOptions::standard(address);
+    let recorder_smoke = RecorderSmokeOptions::full(address);
     let demo_sensor = BringupDemoSensor::new(address);
     let mut demo_command_sequence =
         heapless::String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
@@ -30,19 +28,18 @@ fn main() {
 
     #[cfg(feature = "evidence")]
     {
-        let recorder_hardware = recorder_profile.evidence_profile(
+        let recorder_case = recorder_profile.recorder_hil_case(
             "nucleo h7s3l8 recorder smoke",
             "bench interface rev A",
             Counterpart::Unknown,
+            recorder_smoke,
         );
-        let sensor_hardware = sensor_profile.evidence_profile(
+        let sensor_case = sensor_profile.demo_sensor_hil_case(
             "nucleo h7s3l8 sensor smoke",
             "bench interface rev A",
             Counterpart::Unknown,
         );
-        let recorder_case = RecorderHilCase::new(recorder_hardware, recorder_smoke);
-        let sensor_case = SensorHilCase::new(sensor_hardware);
-        let recorder_evidence = BringupEvidence::new(recorder_hardware);
+        let recorder_evidence = BringupEvidence::new(recorder_case.profile);
         let mut recorder_command_sequence =
             heapless::String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut sensor_command_sequence =
@@ -70,7 +67,7 @@ fn main() {
         assert!(missing.contains(&EvidenceField::DataLineMarkingVoltage));
         assert!(missing.contains(&EvidenceField::DataLineSpacingVoltage));
 
-        let sensor_evidence = BringupEvidence::new(sensor_hardware);
+        let sensor_evidence = BringupEvidence::new(sensor_case.profile);
         missing.clear();
         let sensor_missing_count = sensor_case.missing_required_demo_sensor_evidence_fields(
             address,

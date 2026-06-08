@@ -39,6 +39,10 @@ hardware phases:
   local RP, STM32, or ESP target profiles into the shared `HardwareProfile`
   type. Use that in board binaries to avoid duplicating board, role, backend,
   target-triple, data-pin, and counterpart metadata by hand.
+- Those profiles also expose `recorder_hil_case` and `demo_sensor_hil_case`
+  helpers behind the same `evidence` feature. Use these helpers in board
+  binaries so recorder smoke command sequences, demo-sensor command sequences,
+  and missing-evidence checks remain identical across RP, STM32, and ESP.
 - CI checks those evidence feature bundles directly for the RP, STM32, and ESP
   adapter crates, and also checks the RP and STM32 bundles on stock rustup
   embedded targets.
@@ -207,6 +211,10 @@ Current confidence:
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
+- `RpPioProfile::recorder_hil_case` and `RpPioProfile::demo_sensor_hil_case`
+  create typed recorder/sensor HIL cases from the selected Pico-family profile
+  so board firmware does not duplicate evidence metadata or command sequence
+  logic.
 - `sdi12-adapter-embassy-rp` includes first flashable Pico-family waveform,
   recorder, and sensor examples for RP2040 and RP235x behind
   `firmware-rp2040-*` and `firmware-rp235x-*` features. They use Embassy, PIO0,
@@ -269,6 +277,9 @@ Current confidence:
   configurations against `embassy_stm32::usart::Config`: 1200-baud 7E1 for
   ASCII command/response traffic and 1200-baud 8N1 for high-volume binary
   traffic.
+- `Stm32Profile::recorder_hil_case` and `Stm32Profile::demo_sensor_hil_case`
+  create typed recorder/sensor HIL cases from the selected NUCLEO profile and
+  ensure command sequences are checked through the shared evidence contract.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
@@ -341,6 +352,9 @@ Current confidence:
   the GPIO levels that correspond to physical spacing/marking through the
   selected interface circuit, and still must release the line after the RMT
   transaction.
+- `EspProfile::recorder_hil_case` and `EspProfile::demo_sensor_hil_case`
+  create typed recorder/sensor HIL cases from the selected ESP32-S3 profile and
+  ensure command sequences are checked through the shared evidence contract.
 - Family differences require target hardware before claiming a validated UART or
   RMT implementation.
 

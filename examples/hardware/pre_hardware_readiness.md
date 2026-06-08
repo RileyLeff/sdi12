@@ -18,6 +18,11 @@ to flash onto a connected board.
   `BringupDemoSensor` command sequence.
 - RP, STM32, and ESP family adapter crates expose typed board profiles and
   evidence mappings.
+- RP, STM32, and ESP profiles expose `recorder_hil_case` and
+  `demo_sensor_hil_case` helpers behind their `evidence` features. These helpers
+  build the shared `RecorderHilCase`/`SensorHilCase`, write the expected command
+  sequence, and reject incomplete evidence records with the same missing-field
+  vocabulary used by `sdi12-bringup`.
 - RP PIO source programs assemble in host tests for serial TX, serial RX with
   stop-bit capture, line control, spacing-run detection, and marking-run
   detection.
@@ -168,7 +173,9 @@ selected targets that:
 - Binds RP PIO, STM32 USART/timer/GPIO, or ESP RMT/UART/GPIO resources to an
   adapter implementing the required `sdi12-bus` traits.
 - Prints the recorder smoke command sequence and/or demo-sensor command
-  sequence before the run.
+  sequence before the run. Prefer the adapter profile's `recorder_hil_case` or
+  `demo_sensor_hil_case` helper so the printed sequence is the same sequence
+  checked by the evidence record.
 - Logs smoke-step events and missing evidence fields over a debug channel.
 - Leaves enough timing markers in the log to correlate serial output with
   oscilloscope or logic-analyzer captures.

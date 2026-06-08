@@ -31,6 +31,10 @@ The board examples use the same core recorder/sensor application shape:
   should populate `sdi12-bringup::evidence::HardwareProfile` directly,
   including exact backend details such as the PIO block, UART, timer, or RMT
   channel selected by the board wrapper.
+- Use the family profile's `recorder_hil_case` or `demo_sensor_hil_case` helper
+  to bind that profile to the shared recorder smoke workload or demo-sensor
+  evidence check. The helpers keep command-sequence generation and missing
+  evidence checks consistent across RP, STM32, and ESP board wrappers.
 - Use `sdi12-bringup::BringupDemoSensor` as the first responder firmware
   profile unless a board-specific sensor behavior is being tested.
 - Prefer an out-of-band Embassy USB CDC supervision channel for Embassy-based
