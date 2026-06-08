@@ -24,6 +24,8 @@ to flash onto a connected board.
 - RP PIO program allocation and timing helpers expose which bring-up subsets fit
   in one PIO block plus the initial clock-divider and loop-count values for a
   selected system clock.
+- Optional RP2040/RP235x Embassy bridge features compile target-checked
+  `embassy_rp::pio::Config` helpers for those PIO programs.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
@@ -112,5 +114,5 @@ On this machine, `cargo` may resolve to Homebrew `rustc` before rustup
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
   rustup run stable cargo check -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --no-default-features --features evidence,pio-programs
+  --target thumbv6m-none-eabi --no-default-features --features evidence,embassy-rp2040
 ```

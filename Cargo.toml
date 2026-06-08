@@ -30,6 +30,7 @@ heapless = { version = "0.9.3", default-features = false }
 embedded-io = { version = "0.7.1", default-features = false }
 embedded-io-async = { version = "0.7.0", default-features = false }
 embedded-hal = { version = "1.0.0", default-features = false }
+fixed = { version = "1.28.0", default-features = false }
 gpiocdev = { version = "0.8.0", default-features = false, features = ["uapi_v2"] }
 nb = "1.1.0"
 pio = "0.3.0"
@@ -52,3 +53,7 @@ sdi12-adapter-packed-uart = { path = "crates/sdi12-adapter-packed-uart", version
 sdi12-adapter-rppal = { path = "crates/sdi12-adapter-rppal", version = "0.1.0", default-features = false }
 sdi12-adapter-serialport = { path = "crates/sdi12-adapter-serialport", version = "0.1.0", default-features = false }
 sdi12-bringup = { path = "crates/sdi12-bringup", version = "0.1.0", default-features = false }
+
+[workspace.dependencies.embassy-rp]
+version = "0.10.0"
+default-features = false

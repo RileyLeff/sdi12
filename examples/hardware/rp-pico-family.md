@@ -25,6 +25,10 @@ Compile-checked bring-up example:
 Facade features:
 
 - `embassy-rp-pio`
+- `embassy-rp2040` for target checks or firmware using the real Embassy RP2040
+  PIO HAL bridge.
+- `embassy-rp235x` for target checks or firmware using the real Embassy RP235x
+  PIO HAL bridge.
 - `recorder` for logger firmware.
 - `sensor` for responder firmware.
 - `async` when using Embassy tasks.
@@ -52,8 +56,8 @@ cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,sensor,
 Facade target checks that compile today:
 
 ```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv6m-none-eabi --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv8m.main-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv6m-none-eabi --no-default-features --features bringup,recorder,sensor,async,embassy-rp2040
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv8m.main-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-rp235x
 ```
 
 The explicit `RUSTC=...` form avoids accidentally mixing rustup-installed
@@ -88,6 +92,11 @@ Validation steps:
   divider, recorder-break loop count, break-detector loop count, and
   marking-idle detector loop count before translating those values into Embassy
   RP HAL register types.
+- With `embassy-rp2040` or `embassy-rp235x`, use
+  `pio_programs::embassy::{tx_serial_config, rx_serial_with_stop_config,
+  line_control_config, run_detector_config}` to produce target-checked
+  `embassy_rp::pio::Config` values from loaded programs, a PIO data pin, and
+  the timing plan.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
 - Use `rx_serial_program` for data/parity-only capture or

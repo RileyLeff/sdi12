@@ -11,6 +11,8 @@ default = []
 std = []
 evidence = ["dep:sdi12-bringup"]
 pio-programs = ["dep:pio"]
+embassy-rp2040 = ["pio-programs", "dep:embassy-rp", "dep:fixed", "embassy-rp/rp2040"]
+embassy-rp235x = ["pio-programs", "dep:embassy-rp", "dep:fixed", "embassy-rp/rp235xa"]
 
 [dependencies]
 pio = { workspace = true, optional = true }
@@ -18,6 +20,10 @@ sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 sdi12-core.workspace = true
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+embassy-rp = { workspace = true, optional = true }
+fixed = { workspace = true, optional = true }
 
 [dev-dependencies]
 heapless.workspace = true

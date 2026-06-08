@@ -322,6 +322,96 @@ pub mod pio_programs {
         }
     }
 
+    #[cfg(all(
+        target_arch = "arm",
+        any(feature = "embassy-rp2040", feature = "embassy-rp235x")
+    ))]
+    pub mod embassy {
+        //! Embassy-RP PIO configuration helpers.
+        //!
+        //! These helpers intentionally stop at `embassy_rp::pio::Config`.
+        //! Board firmware still owns HAL initialization, PIO program loading,
+        //! state-machine selection, pin ownership, interrupts, logging, and the
+        //! measured timing/electrical validation record.
+
+        use embassy_rp::pio::{Config, FifoJoin, Instance, LoadedProgram, Pin, ShiftDirection};
+        use fixed::{FixedU32, types::extra::U8};
+
+        use super::{PioTimingPlan, SERIAL_PROGRAM_HZ};
+
+        pub type EmbassyClockDivider = FixedU32<U8>;
+
+        pub const fn clock_divider(plan: PioTimingPlan) -> EmbassyClockDivider {
+            FixedU32::from_bits(
+                ((plan.clock_divider_integer as u32) << 8) | plan.clock_divider_fractional as u32,
+            )
+        }
+
+        pub const fn serial_program_hz() -> u32 {
+            SERIAL_PROGRAM_HZ
+        }
+
+        pub fn tx_serial_config<'d, PIO: Instance>(
+            program: &LoadedProgram<'d, PIO>,
+            data_pin: &Pin<'d, PIO>,
+            timing: PioTimingPlan,
+        ) -> Config<'d, PIO> {
+            let mut config = base_config(program, timing);
+            config.set_set_pins(&[data_pin]);
+            config.set_out_pins(&[data_pin]);
+            config.shift_out.direction = ShiftDirection::Right;
+            config.shift_out.auto_fill = false;
+            config.fifo_join = FifoJoin::TxOnly;
+            config
+        }
+
+        pub fn rx_serial_with_stop_config<'d, PIO: Instance>(
+            program: &LoadedProgram<'d, PIO>,
+            data_pin: &Pin<'d, PIO>,
+            timing: PioTimingPlan,
+        ) -> Config<'d, PIO> {
+            let mut config = base_config(program, timing);
+            config.set_in_pins(&[data_pin]);
+            config.shift_in.direction = ShiftDirection::Right;
+            config.shift_in.auto_fill = false;
+            config.fifo_join = FifoJoin::RxOnly;
+            config
+        }
+
+        pub fn line_control_config<'d, PIO: Instance>(
+            program: &LoadedProgram<'d, PIO>,
+            data_pin: &Pin<'d, PIO>,
+            timing: PioTimingPlan,
+        ) -> Config<'d, PIO> {
+            let mut config = base_config(program, timing);
+            config.set_set_pins(&[data_pin]);
+            config.fifo_join = FifoJoin::TxOnly;
+            config
+        }
+
+        pub fn run_detector_config<'d, PIO: Instance>(
+            program: &LoadedProgram<'d, PIO>,
+            data_pin: &Pin<'d, PIO>,
+            timing: PioTimingPlan,
+        ) -> Config<'d, PIO> {
+            let mut config = base_config(program, timing);
+            config.set_in_pins(&[data_pin]);
+            config.set_jmp_pin(data_pin);
+            config.fifo_join = FifoJoin::TxOnly;
+            config
+        }
+
+        fn base_config<'d, PIO: Instance>(
+            program: &LoadedProgram<'d, PIO>,
+            timing: PioTimingPlan,
+        ) -> Config<'d, PIO> {
+            let mut config = Config::default();
+            config.use_program(program, &[]);
+            config.clock_divider = clock_divider(timing);
+            config
+        }
+    }
+
     /// Returns the RP PIO 16.8 fixed-point clock divider for 1200 baud.
     ///
     /// The PIO programs below use eight state-machine cycles per SDI-12 bit.

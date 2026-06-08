@@ -15,8 +15,8 @@
 //! hardware smoke flows and a demo sensor profile. Optional ecosystem features
 //! such as `std`, `serde`, `defmt`, `async`, and adapter features such as
 //! `packed-uart`, `bitbang`, `gpio`, `linux-gpio`, `rppal`, `serialport`, and
-//! family bring-up features such as `embassy-rp-pio`, `embassy-stm32-uart`,
-//! `esp-uart`, and `esp-rmt` are
+//! family bring-up features such as `embassy-rp-pio`, `embassy-rp2040`,
+//! `embassy-rp235x`, `embassy-stm32-uart`, `esp-uart`, and `esp-rmt` are
 //! forwarded to the lower-level crates without becoming defaults.
 
 #![cfg_attr(not(feature = "std"), no_std)]
