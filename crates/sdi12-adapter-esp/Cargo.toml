@@ -17,5 +17,6 @@ sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 
 [dev-dependencies]
+heapless.workspace = true
 sdi12-bringup.workspace = true
 sdi12-core.workspace = true

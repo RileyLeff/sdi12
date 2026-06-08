@@ -920,6 +920,7 @@ dependencies = [
 name = "sdi12-adapter-embassy-rp"
 version = "0.1.0"
 dependencies = [
+ "heapless",
  "pio",
  "sdi12-adapter-gpio",
  "sdi12-bringup",
@@ -931,6 +932,7 @@ dependencies = [
 name = "sdi12-adapter-embassy-stm32"
 version = "0.1.0"
 dependencies = [
+ "heapless",
  "sdi12-adapter-gpio",
  "sdi12-bringup",
  "sdi12-bus",
@@ -951,6 +953,7 @@ dependencies = [
 name = "sdi12-adapter-esp"
 version = "0.1.0"
 dependencies = [
+ "heapless",
  "sdi12-adapter-gpio",
  "sdi12-bringup",
  "sdi12-bus",

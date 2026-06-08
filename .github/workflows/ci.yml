@@ -54,6 +54,12 @@ jobs:
       - name: Build simulator examples
         run: cargo test -p sdi12-sim --examples --all-features
 
+      - name: Run hardware bring-up examples
+        run: |
+          cargo run -p sdi12-adapter-embassy-rp --example rp_bringup --all-features
+          cargo run -p sdi12-adapter-embassy-stm32 --example stm32_bringup --all-features
+          cargo run -p sdi12-adapter-esp --example esp_bringup --all-features
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 

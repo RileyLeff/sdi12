@@ -20,4 +20,5 @@ sdi12-bringup = { workspace = true, optional = true }
 sdi12-core.workspace = true
 
 [dev-dependencies]
+heapless.workspace = true
 sdi12-bringup.workspace = true
