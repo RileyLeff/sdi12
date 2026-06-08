@@ -191,6 +191,12 @@ pub mod pio_programs {
     pub const SPACE_PIN_LEVEL: u8 = 1;
     pub const SERIAL_PROGRAM_HZ: u32 = BAUD_RATE * CYCLES_PER_BIT;
     pub const RUN_DETECTOR_CYCLES_PER_LOOP: u32 = 2;
+    pub const TX_SERIAL_PROGRAM_WORDS: usize = 6;
+    pub const RX_SERIAL_PROGRAM_WORDS: usize = 5;
+    pub const RX_SERIAL_WITH_STOP_PROGRAM_WORDS: usize = 5;
+    pub const LINE_CONTROL_PROGRAM_WORDS: usize = 8;
+    pub const SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
+    pub const MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
     /// PIO IRQ flag raised by [`line_control_program`] after release.
     ///
     /// PIO IRQ flags are shared across a PIO block, so firmware that co-loads
@@ -208,6 +214,113 @@ pub mod pio_programs {
     /// can produce many early-abort events, so production firmware should not
     /// route this flag to a CPU interrupt unless it also filters or masks it.
     pub const RUN_ABORTED_IRQ: u8 = 1;
+
+    #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+    pub struct PioProgramAllocation {
+        pub tx_serial: bool,
+        pub rx_serial: bool,
+        pub rx_serial_with_stop: bool,
+        pub line_control: bool,
+        pub spacing_run_detector: bool,
+        pub marking_run_detector: bool,
+    }
+
+    impl PioProgramAllocation {
+        pub const fn recorder_smoke() -> Self {
+            Self {
+                tx_serial: true,
+                rx_serial: false,
+                rx_serial_with_stop: true,
+                line_control: true,
+                spacing_run_detector: false,
+                marking_run_detector: false,
+            }
+        }
+
+        pub const fn responder_detector() -> Self {
+            Self {
+                tx_serial: false,
+                rx_serial: false,
+                rx_serial_with_stop: true,
+                line_control: false,
+                spacing_run_detector: true,
+                marking_run_detector: true,
+            }
+        }
+
+        pub const fn responder_full() -> Self {
+            Self {
+                tx_serial: true,
+                rx_serial: false,
+                rx_serial_with_stop: true,
+                line_control: true,
+                spacing_run_detector: true,
+                marking_run_detector: true,
+            }
+        }
+
+        pub const fn instruction_words(self) -> usize {
+            let mut words = 0;
+            if self.tx_serial {
+                words += TX_SERIAL_PROGRAM_WORDS;
+            }
+            if self.rx_serial {
+                words += RX_SERIAL_PROGRAM_WORDS;
+            }
+            if self.rx_serial_with_stop {
+                words += RX_SERIAL_WITH_STOP_PROGRAM_WORDS;
+            }
+            if self.line_control {
+                words += LINE_CONTROL_PROGRAM_WORDS;
+            }
+            if self.spacing_run_detector {
+                words += SPACING_RUN_DETECTOR_PROGRAM_WORDS;
+            }
+            if self.marking_run_detector {
+                words += MARKING_RUN_DETECTOR_PROGRAM_WORDS;
+            }
+            words
+        }
+
+        pub const fn fits_in_one_pio_block(self) -> bool {
+            self.instruction_words() <= pio::RP2040_MAX_PROGRAM_SIZE
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    pub struct PioTimingPlan {
+        pub system_clock_hz: u32,
+        pub clock_divider_integer: u16,
+        pub clock_divider_fractional: u8,
+        pub recorder_break_loop_count: u32,
+        pub break_detector_loop_count: u32,
+        pub mark_detector_loop_count: u32,
+    }
+
+    impl PioTimingPlan {
+        pub const fn new(system_clock_hz: u32) -> Self {
+            let (clock_divider_integer, clock_divider_fractional) =
+                clock_divider_16_8(system_clock_hz);
+            Self {
+                system_clock_hz,
+                clock_divider_integer,
+                clock_divider_fractional,
+                recorder_break_loop_count: line_control_loop_count(
+                    sdi12_bus::RECORDER_FLOWCHART_BREAK,
+                ),
+                break_detector_loop_count: line_run_detector_loop_count(
+                    sdi12_bus::BREAK_RECOGNIZE_ALWAYS,
+                ),
+                mark_detector_loop_count: line_run_detector_loop_count(
+                    sdi12_bus::MARK_BEFORE_COMMAND,
+                ),
+            }
+        }
+
+        pub const fn clock_divider_16_8(self) -> (u16, u8) {
+            (self.clock_divider_integer, self.clock_divider_fractional)
+        }
+    }
 
     /// Returns the RP PIO 16.8 fixed-point clock divider for 1200 baud.
     ///
@@ -562,12 +675,24 @@ mod tests {
         let spacing_detector = pio_programs::spacing_run_detector_program();
         let marking_detector = pio_programs::marking_run_detector_program();
 
-        assert_eq!(tx.code.len(), 6);
-        assert_eq!(rx.code.len(), 5);
-        assert_eq!(rx_with_stop.code.len(), 5);
-        assert_eq!(line_control.code.len(), 8);
-        assert_eq!(spacing_detector.code.len(), 8);
-        assert_eq!(marking_detector.code.len(), 8);
+        assert_eq!(tx.code.len(), pio_programs::TX_SERIAL_PROGRAM_WORDS);
+        assert_eq!(rx.code.len(), pio_programs::RX_SERIAL_PROGRAM_WORDS);
+        assert_eq!(
+            rx_with_stop.code.len(),
+            pio_programs::RX_SERIAL_WITH_STOP_PROGRAM_WORDS
+        );
+        assert_eq!(
+            line_control.code.len(),
+            pio_programs::LINE_CONTROL_PROGRAM_WORDS
+        );
+        assert_eq!(
+            spacing_detector.code.len(),
+            pio_programs::SPACING_RUN_DETECTOR_PROGRAM_WORDS
+        );
+        assert_eq!(
+            marking_detector.code.len(),
+            pio_programs::MARKING_RUN_DETECTOR_PROGRAM_WORDS
+        );
 
         let recorder_program_words =
             tx.code.len() + rx_with_stop.code.len() + line_control.code.len();
@@ -579,6 +704,30 @@ mod tests {
         assert!(recorder_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert!(detector_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert!(all_program_words > pio::RP2040_MAX_PROGRAM_SIZE);
+    }
+
+    #[test]
+    fn pio_program_allocation_exposes_first_board_subsets() {
+        let recorder = pio_programs::PioProgramAllocation::recorder_smoke();
+        let detector = pio_programs::PioProgramAllocation::responder_detector();
+        let responder = pio_programs::PioProgramAllocation::responder_full();
+
+        assert_eq!(recorder.instruction_words(), 19);
+        assert_eq!(detector.instruction_words(), 21);
+        assert_eq!(responder.instruction_words(), 35);
+        assert!(recorder.fits_in_one_pio_block());
+        assert!(detector.fits_in_one_pio_block());
+        assert!(!responder.fits_in_one_pio_block());
+    }
+
+    #[test]
+    fn pio_timing_plan_exposes_first_board_loop_counts() {
+        let plan = pio_programs::PioTimingPlan::new(125_000_000);
+
+        assert_eq!(plan.clock_divider_16_8(), (13_020, 213));
+        assert_eq!(plan.recorder_break_loop_count, 119);
+        assert_eq!(plan.break_detector_loop_count, 57);
+        assert_eq!(plan.mark_detector_loop_count, 39);
     }
 }
 

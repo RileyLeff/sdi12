@@ -79,6 +79,15 @@ Validation steps:
 
 - Bind `sdi12_adapter_embassy_rp::pio_programs` to the selected Embassy RP PIO
   state machine.
+- Use `PioProgramAllocation::recorder_smoke`,
+  `PioProgramAllocation::responder_detector`, and
+  `PioProgramAllocation::responder_full` before assigning state machines. The
+  recorder-smoke and detector subsets fit in one PIO block; the full responder
+  subset needs a split allocation or a board-specific release path.
+- Use `PioTimingPlan::new(system_clock_hz)` for the initial 1200-baud clock
+  divider, recorder-break loop count, break-detector loop count, and
+  marking-idle detector loop count before translating those values into Embassy
+  RP HAL register types.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
 - Use `rx_serial_program` for data/parity-only capture or

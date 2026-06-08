@@ -1,0 +1,116 @@
+# Pre-Hardware Readiness
+
+This file is the bench handoff checklist for the current hardware bring-up
+state. It distinguishes host-verified bring-up code from firmware that is ready
+to flash onto a connected board.
+
+## Host-Verified Today
+
+- Core SDI-12 command/response parsing, recorder flows, responder flows, retry
+  behavior, simulator integration, and spec-backed vectors are covered by the
+  workspace test suite.
+- `sdi12-bringup` provides the shared recorder smoke workload,
+  `RecorderSmokeLog`, `RecorderHilCase`, `BringupDemoSensor`, and
+  `SensorHilCase`.
+- Recorder evidence can be checked against the exact
+  `RecorderSmokeOptions` command sequence.
+- Demo-sensor evidence can be checked against the exact
+  `BringupDemoSensor` command sequence.
+- RP, STM32, and ESP family adapter crates expose typed board profiles and
+  evidence mappings.
+- RP PIO source programs assemble in host tests for serial TX, serial RX with
+  stop-bit capture, line control, spacing-run detection, and marking-run
+  detection.
+- RP PIO program allocation and timing helpers expose which bring-up subsets fit
+  in one PIO block plus the initial clock-divider and loop-count values for a
+  selected system clock.
+- The RP and STM32 family crates compile on their stock embedded target triples
+  when the rustup compiler is selected explicitly.
+- The RP, STM32, and ESP family bring-up examples run on the host and exercise
+  profile mapping plus recorder/demo-sensor command sequence generation.
+
+## Not Flashable Yet
+
+The current family examples are host-runnable checks. They are not embedded
+firmware binaries and do not select real peripheral instances, pin types,
+interrupt bindings, panic/probe setup, memory layout, executors, clocks, or USB
+logging.
+
+Before plugging in a board and expecting an SDI-12 exchange, add a real board
+binary for the selected target that:
+
+- Initializes the board HAL and clock tree.
+- Selects the SDI-12 data pin and the external interface circuit revision.
+- Binds RP PIO, STM32 USART/timer/GPIO, or ESP RMT/UART/GPIO resources to an
+  adapter implementing the required `sdi12-bus` traits.
+- Prints the recorder smoke command sequence and/or demo-sensor command
+  sequence before the run.
+- Logs smoke-step events and missing evidence fields over a debug channel.
+- Leaves enough timing markers in the log to correlate serial output with
+  oscilloscope or logic-analyzer captures.
+
+## First Board To Flash
+
+Start with Raspberry Pi Pico-family recorder mode using RP PIO.
+
+Use this first because the PIO programs already encode the strictest timing
+building blocks and can be measured directly. Start the board binary from:
+
+- `PioProgramAllocation::recorder_smoke` for the first PIO memory allocation.
+- `PioTimingPlan::new(system_clock_hz)` for the initial clock divider and loop
+  counts.
+
+- `line_control_program` for break generation and release timing.
+- `tx_serial_program` for transmitted 7E1 ASCII and 8N1 binary bytes.
+- `rx_serial_with_stop_program` for response bytes and stop-bit classification.
+
+The first board binary should run `RecorderSmokeOptions::minimal` or
+`RecorderSmokeOptions::standard` against a known-good SDI-12 sensor before
+attempting high-volume binary or sensor/responder mode.
+
+## Required Bench Inputs
+
+Do not connect a board directly to a field SDI-12 bus.
+
+Before flashing the first hardware binary, choose and write down:
+
+- Board family and exact board variant.
+- Data pin.
+- Interface circuit revision.
+- Known-good sensor or recorder model.
+- 12 V supply and current limit.
+- Debug/logging transport.
+- Oscilloscope or logic-analyzer channel mapping.
+- Grounding or isolation arrangement.
+
+## First Evidence Record
+
+The first successful recorder bench run should produce a `BringupEvidence`
+record checked through `RecorderHilCase::check_evidence` or
+`RecorderHilCase::check_for_recorder_options` and should include:
+
+- Git commit and firmware binary name.
+- Target triple, HAL/runtime, pinout, wiring, and interface circuit.
+- Exact command sequence printed by the firmware.
+- Parsed output from the known-good sensor.
+- Recorder smoke summary.
+- Break timing, mark-before-command timing, ASCII bit period, and recorder
+  release timing.
+- Data-line marking/spacing voltage, transmitter source/release resistance,
+  slew rate, and loaded bus power.
+- Scope-capture path or capture identifier.
+- Limitations and next action.
+
+High-volume binary validation additionally requires captured 8N1 binary bit
+period evidence.
+
+## Toolchain Note
+
+On this machine, `cargo` may resolve to Homebrew `rustc` before rustup
+`rustc`. The embedded target checks should use the explicit rustup compiler:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo check -p sdi12-adapter-embassy-rp \
+  --target thumbv6m-none-eabi --no-default-features --features evidence,pio-programs
+```
