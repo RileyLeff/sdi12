@@ -845,10 +845,10 @@ impl<'a> BringupEvidence<'a> {
         out: &mut Vec<EvidenceField, N>,
     ) -> usize {
         let mut count = 0;
-        if self.profile.target_triple.is_none() {
+        if !required_text_is_present(self.profile.target_triple) {
             push_issue(out, &mut count, EvidenceField::TargetTriple);
         }
-        if self.profile.backend.is_none() {
+        if !required_text_is_present(self.profile.backend) {
             push_issue(out, &mut count, EvidenceField::Backend);
         }
         if requires_backend_detail(self.profile.board)
@@ -856,43 +856,43 @@ impl<'a> BringupEvidence<'a> {
         {
             push_issue(out, &mut count, EvidenceField::BackendDetail);
         }
-        if self.profile.data_pin.is_none() {
+        if !required_text_is_present(self.profile.data_pin) {
             push_issue(out, &mut count, EvidenceField::DataPin);
         }
-        if self.profile.interface_circuit.is_none() {
+        if !required_text_is_present(self.profile.interface_circuit) {
             push_issue(out, &mut count, EvidenceField::InterfaceCircuit);
         }
-        if matches!(self.profile.counterpart, Counterpart::Unknown) {
+        if !counterpart_is_valid(self.profile.counterpart) {
             push_issue(out, &mut count, EvidenceField::Counterpart);
         }
-        if self.git_commit.is_none() {
+        if !required_text_is_present(self.git_commit) {
             push_issue(out, &mut count, EvidenceField::GitCommit);
         }
-        if self.firmware_binary.is_none() {
+        if !required_text_is_present(self.firmware_binary) {
             push_issue(out, &mut count, EvidenceField::FirmwareBinary);
         }
-        if self.hal_or_runtime.is_none() {
+        if !required_text_is_present(self.hal_or_runtime) {
             push_issue(out, &mut count, EvidenceField::HalOrRuntime);
         }
-        if self.pinout.is_none() {
+        if !required_text_is_present(self.pinout) {
             push_issue(out, &mut count, EvidenceField::Pinout);
         }
-        if self.wiring.is_none() {
+        if !required_text_is_present(self.wiring) {
             push_issue(out, &mut count, EvidenceField::Wiring);
         }
-        if self.command_sequence.is_none() {
+        if !required_text_is_present(self.command_sequence) {
             push_issue(out, &mut count, EvidenceField::CommandSequence);
         }
-        if self.parsed_output.is_none() {
+        if !required_text_is_present(self.parsed_output) {
             push_issue(out, &mut count, EvidenceField::ParsedOutput);
         }
-        if self.scope_captures.is_none() {
+        if !required_text_is_present(self.scope_captures) {
             push_issue(out, &mut count, EvidenceField::ScopeCaptures);
         }
-        if self.limitations.is_none() {
+        if !required_text_is_present(self.limitations) {
             push_issue(out, &mut count, EvidenceField::Limitations);
         }
-        if self.next_action.is_none() {
+        if !required_text_is_present(self.next_action) {
             push_issue(out, &mut count, EvidenceField::NextAction);
         }
         match self.profile.role {
@@ -1183,6 +1183,29 @@ fn backend_detail_matches(
     left == right
 }
 
+fn required_text_is_present(value: Option<&str>) -> bool {
+    value.is_some_and(non_empty)
+}
+
+fn counterpart_is_valid(counterpart: Counterpart<'_>) -> bool {
+    match counterpart {
+        Counterpart::KnownGoodSensor(label) | Counterpart::KnownGoodRecorder(label) => {
+            non_empty(label)
+        }
+        Counterpart::Board { family, label, .. } => {
+            board_family_label_is_valid(family) && non_empty(label)
+        }
+        Counterpart::Unknown => false,
+    }
+}
+
+fn board_family_label_is_valid(family: BoardFamily<'_>) -> bool {
+    match family {
+        BoardFamily::Other(label) => non_empty(label),
+        _ => true,
+    }
+}
+
 fn backend_detail_is_valid_for_profile(profile: &HardwareProfile<'_>) -> bool {
     let Some(backend) = profile.backend else {
         return false;
@@ -1221,8 +1244,8 @@ fn backend_detail_is_valid_for_profile(profile: &HardwareProfile<'_>) -> bool {
     }
 }
 
-const fn non_empty(value: &str) -> bool {
-    !value.is_empty()
+fn non_empty(value: &str) -> bool {
+    !value.trim().is_empty()
 }
 
 fn recorder_smoke_summary_matches_options(
@@ -1430,6 +1453,64 @@ mod tests {
         evidence.missing_required_fields(&mut missing);
 
         assert!(missing.contains(&EvidenceField::BackendDetail));
+    }
+
+    #[test]
+    fn evidence_rejects_empty_required_text_fields() {
+        let mut evidence = complete_recorder_evidence();
+        evidence.git_commit = Some("");
+        evidence.firmware_binary = Some(" ");
+        evidence.hal_or_runtime = Some("\t");
+        evidence.pinout = Some("");
+        evidence.wiring = Some(" ");
+        evidence.command_sequence = Some("\n");
+        evidence.parsed_output = Some("");
+        evidence.scope_captures = Some(" ");
+        evidence.limitations = Some("\t");
+        evidence.next_action = Some("");
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = evidence.missing_required_fields(&mut missing);
+
+        assert_eq!(count, 10);
+        assert_eq!(
+            missing.as_slice(),
+            &[
+                EvidenceField::GitCommit,
+                EvidenceField::FirmwareBinary,
+                EvidenceField::HalOrRuntime,
+                EvidenceField::Pinout,
+                EvidenceField::Wiring,
+                EvidenceField::CommandSequence,
+                EvidenceField::ParsedOutput,
+                EvidenceField::ScopeCaptures,
+                EvidenceField::Limitations,
+                EvidenceField::NextAction,
+            ]
+        );
+    }
+
+    #[test]
+    fn evidence_rejects_empty_profile_text_and_counterpart() {
+        let mut evidence = complete_recorder_evidence();
+        evidence.profile.target_triple = Some(" ");
+        evidence.profile.data_pin = Some("\t");
+        evidence.profile.interface_circuit = Some("");
+        evidence.profile.counterpart = Counterpart::KnownGoodSensor("\n");
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = evidence.missing_required_fields(&mut missing);
+
+        assert_eq!(count, 4);
+        assert_eq!(
+            missing.as_slice(),
+            &[
+                EvidenceField::TargetTriple,
+                EvidenceField::DataPin,
+                EvidenceField::InterfaceCircuit,
+                EvidenceField::Counterpart,
+            ]
+        );
     }
 
     #[test]
