@@ -195,6 +195,178 @@ pub struct NoopObserver;
 
 impl RecorderSmokeObserver for NoopObserver {}
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RecorderSmokeEvent {
+    StepStarted {
+        step: RecorderSmokeStep,
+    },
+    StepSkipped {
+        step: RecorderSmokeStep,
+        reason: SmokeSkipReason,
+    },
+    AddressQuery {
+        actual: Address,
+    },
+    Acknowledged {
+        address: Address,
+    },
+    Identification {
+        address: Address,
+        compatibility: Version,
+    },
+    MeasurementStatus {
+        kind: MeasurementKind,
+        address: Address,
+        seconds: u16,
+        count: u16,
+    },
+    AsciiCollection {
+        kind: MeasurementKind,
+        values: usize,
+        fragments: u16,
+    },
+    ContinuousData {
+        crc: bool,
+        address: Address,
+        values: usize,
+    },
+    Metadata {
+        kind: MeasurementKind,
+        parameter: u16,
+        address: Address,
+        fields: usize,
+    },
+    BinaryCollection {
+        values: usize,
+        packets: u16,
+        data_type: Option<BinaryDataType>,
+    },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct RecorderSmokeLog<const N: usize> {
+    events: Vec<RecorderSmokeEvent, N>,
+    dropped: usize,
+}
+
+impl<const N: usize> Default for RecorderSmokeLog<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> RecorderSmokeLog<N> {
+    pub fn new() -> Self {
+        Self {
+            events: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    pub fn events(&self) -> &[RecorderSmokeEvent] {
+        self.events.as_slice()
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub const fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    pub fn clear(&mut self) {
+        self.events.clear();
+        self.dropped = 0;
+    }
+
+    fn push(&mut self, event: RecorderSmokeEvent) {
+        if self.events.push(event).is_err() {
+            self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+}
+
+impl<const N: usize> RecorderSmokeObserver for RecorderSmokeLog<N> {
+    fn step_started(&mut self, step: RecorderSmokeStep) {
+        self.push(RecorderSmokeEvent::StepStarted { step });
+    }
+
+    fn step_skipped(&mut self, step: RecorderSmokeStep, reason: SmokeSkipReason) {
+        self.push(RecorderSmokeEvent::StepSkipped { step, reason });
+    }
+
+    fn address_query(&mut self, actual: Address) {
+        self.push(RecorderSmokeEvent::AddressQuery { actual });
+    }
+
+    fn acknowledged(&mut self, address: Address) {
+        self.push(RecorderSmokeEvent::Acknowledged { address });
+    }
+
+    fn identification(&mut self, identification: &Identification<'_>) {
+        self.push(RecorderSmokeEvent::Identification {
+            address: identification.address,
+            compatibility: identification.compatibility,
+        });
+    }
+
+    fn measurement_status(&mut self, kind: MeasurementKind, status: &MeasurementStatus) {
+        self.push(RecorderSmokeEvent::MeasurementStatus {
+            kind,
+            address: status.address,
+            seconds: status.seconds,
+            count: status.count,
+        });
+    }
+
+    fn ascii_collection<const VALUES: usize>(
+        &mut self,
+        kind: MeasurementKind,
+        data: &CollectedData<VALUES>,
+    ) {
+        self.push(RecorderSmokeEvent::AsciiCollection {
+            kind,
+            values: data.values.len(),
+            fragments: data.fragments,
+        });
+    }
+
+    fn continuous_data<const VALUES: usize>(&mut self, crc: bool, response: &DataResponse<VALUES>) {
+        self.push(RecorderSmokeEvent::ContinuousData {
+            crc,
+            address: response.address,
+            values: response.values.len(),
+        });
+    }
+
+    fn metadata<const FIELDS: usize>(
+        &mut self,
+        kind: MeasurementKind,
+        parameter: u16,
+        response: &MetadataResponse<'_, FIELDS>,
+    ) {
+        self.push(RecorderSmokeEvent::Metadata {
+            kind,
+            parameter,
+            address: response.address,
+            fields: response.fields.len(),
+        });
+    }
+
+    fn binary_collection<const VALUES: usize>(&mut self, data: &CollectedBinaryData<VALUES>) {
+        self.push(RecorderSmokeEvent::BinaryCollection {
+            values: data.values.len(),
+            packets: data.packets,
+            data_type: data.data_type,
+        });
+    }
+}
+
 pub fn run_recorder_smoke<B, O, const BUF: usize>(
     recorder: &mut Recorder<B>,
     options: RecorderSmokeOptions,
@@ -855,6 +1027,109 @@ mod tests {
         let written = bus.written_bytes();
         assert!(written.windows(2).any(|window| window == b"?!"));
         assert!(written.windows(4).any(|window| window == b"0HB!"));
+    }
+
+    #[test]
+    fn recorder_smoke_log_records_full_sequence_events() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        push_full_smoke_responses(&mut bus, address);
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 128> = Vec::new();
+        let mut log = RecorderSmokeLog::<24>::new();
+
+        let summary = run_recorder_smoke(
+            &mut recorder,
+            RecorderSmokeOptions::full(address),
+            &mut buf,
+            &mut log,
+        )
+        .unwrap();
+
+        assert_eq!(summary.succeeded, summary.total_steps());
+        assert_eq!(log.dropped(), 0);
+        assert_eq!(log.len(), 20);
+        assert_eq!(
+            log.events()[0],
+            RecorderSmokeEvent::StepStarted {
+                step: RecorderSmokeStep::AddressQuery
+            }
+        );
+        assert!(
+            log.events()
+                .contains(&RecorderSmokeEvent::AddressQuery { actual: address })
+        );
+        assert!(log.events().contains(&RecorderSmokeEvent::Identification {
+            address,
+            compatibility: Version::new(1, 4),
+        }));
+        assert!(
+            log.events()
+                .contains(&RecorderSmokeEvent::MeasurementStatus {
+                    kind: MeasurementKind::Measurement {
+                        index: 0,
+                        crc: false,
+                    },
+                    address,
+                    seconds: 0,
+                    count: 3,
+                })
+        );
+        assert!(log.events().contains(&RecorderSmokeEvent::ContinuousData {
+            crc: false,
+            address,
+            values: 3,
+        }));
+        assert!(log.events().contains(&RecorderSmokeEvent::Metadata {
+            kind: MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            parameter: 1,
+            address,
+            fields: 3,
+        }));
+        assert!(
+            log.events()
+                .contains(&RecorderSmokeEvent::BinaryCollection {
+                    values: 4,
+                    packets: 1,
+                    data_type: Some(BinaryDataType::I16),
+                })
+        );
+    }
+
+    #[test]
+    fn recorder_smoke_log_counts_dropped_events_when_full() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        push_full_smoke_responses(&mut bus, address);
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 128> = Vec::new();
+        let mut log = RecorderSmokeLog::<1>::new();
+
+        run_recorder_smoke(
+            &mut recorder,
+            RecorderSmokeOptions::full(address),
+            &mut buf,
+            &mut log,
+        )
+        .unwrap();
+
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.dropped(), 19);
+        assert_eq!(
+            log.events()[0],
+            RecorderSmokeEvent::StepStarted {
+                step: RecorderSmokeStep::AddressQuery
+            }
+        );
+
+        log.clear();
+        assert!(log.is_empty());
+        assert_eq!(log.dropped(), 0);
     }
 
     #[cfg(feature = "async")]

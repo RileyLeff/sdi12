@@ -16,6 +16,9 @@ hardware phases:
   `sdi12-recorder::Recorder<B>` where `B` is a real hardware bus.
 - `run_async_recorder_smoke` drives the same sequence over
   `sdi12-recorder::AsyncRecorder<B>` for Embassy-style board firmware.
+- `RecorderSmokeLog` is a bounded `no_std` observer for recording smoke events
+  in board firmware. Use it, or a custom `RecorderSmokeObserver`, to correlate
+  serial logs with scope or logic-analyzer captures.
 - `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
   identification, ordinary measurement, CRC measurement, continuous data,
   metadata, high-volume ASCII, and high-volume binary behavior.
