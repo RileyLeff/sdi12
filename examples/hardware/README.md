@@ -17,6 +17,9 @@ The board examples use the same core recorder/sensor application shape:
 - Use `sdi12-bringup::RECORDER_SMOKE_STEP_ORDER` with
   `RecorderSmokeOptions::step_enabled` when firmware wants to print the exact
   smoke checklist before a run.
+- Use `RecorderSmokeOptions::write_command_sequence` or
+  `RecorderHilCase::write_command_sequence` for the command-sequence text that
+  recorder evidence checks expect.
 - Use `sdi12-bringup::evidence::RecorderHilCase` and `SensorHilCase` when a
   board binary wants one reusable HIL wrapper around the smoke sequence or
   responder runtime.

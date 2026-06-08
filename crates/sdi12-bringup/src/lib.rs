@@ -10,12 +10,12 @@
 
 use core::convert::Infallible;
 
-use heapless::Vec;
+use heapless::{String, Vec};
 #[cfg(feature = "async")]
 use sdi12_bus::{AsyncBus, AsyncMonotonicClock};
 use sdi12_bus::{BlockingBus, MonotonicClock};
 use sdi12_core::{
-    Address, AsciiValue, BinaryDataType, DataResponse, Identification, MeasurementKind,
+    Address, AsciiValue, BinaryDataType, Command, DataResponse, Identification, MeasurementKind,
     MeasurementStatus, MetadataResponse, Version,
 };
 #[cfg(feature = "async")]
@@ -40,6 +40,8 @@ const SMOKE_BINARY_PACKET_VALUES: usize = 16;
 const SMOKE_METADATA_FIELDS: usize = 8;
 const SMOKE_CONTINUOUS_VALUES: usize = 16;
 pub const RECORDER_SMOKE_STEP_COUNT: u8 = 9;
+pub const RECORDER_SMOKE_MAX_COMMANDS_PER_STEP: usize = 2;
+pub const RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY: usize = 96;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RecorderSmokeStep {
@@ -79,6 +81,151 @@ impl RecorderSmokeStep {
             Self::HighVolumeAscii => "high-volume ASCII",
             Self::HighVolumeBinary => "high-volume binary",
         }
+    }
+
+    pub const fn command_count(self) -> u8 {
+        match self {
+            Self::Measurement
+            | Self::CrcMeasurement
+            | Self::HighVolumeAscii
+            | Self::HighVolumeBinary => 2,
+            Self::AddressQuery
+            | Self::Acknowledge
+            | Self::Identify
+            | Self::Continuous
+            | Self::Metadata => 1,
+        }
+    }
+
+    pub const fn commands(self, address: Address) -> RecorderSmokeStepCommands {
+        let placeholder = Command::address_query();
+        match self {
+            Self::AddressQuery => RecorderSmokeStepCommands::new(
+                self,
+                [Command::address_query(), placeholder],
+                self.command_count(),
+            ),
+            Self::Acknowledge => RecorderSmokeStepCommands::new(
+                self,
+                [Command::acknowledge(address), placeholder],
+                self.command_count(),
+            ),
+            Self::Identify => RecorderSmokeStepCommands::new(
+                self,
+                [Command::send_identification(address), placeholder],
+                self.command_count(),
+            ),
+            Self::Measurement => RecorderSmokeStepCommands::new(
+                self,
+                [
+                    Command::start_measurement(
+                        address,
+                        MeasurementKind::Measurement {
+                            index: 0,
+                            crc: false,
+                        },
+                    ),
+                    Command::send_data(address, 0),
+                ],
+                self.command_count(),
+            ),
+            Self::CrcMeasurement => RecorderSmokeStepCommands::new(
+                self,
+                [
+                    Command::start_measurement(
+                        address,
+                        MeasurementKind::Measurement {
+                            index: 0,
+                            crc: true,
+                        },
+                    ),
+                    Command::send_data(address, 0),
+                ],
+                self.command_count(),
+            ),
+            Self::Continuous => RecorderSmokeStepCommands::new(
+                self,
+                [
+                    Command::start_measurement(
+                        address,
+                        MeasurementKind::Continuous {
+                            index: 0,
+                            crc: false,
+                        },
+                    ),
+                    placeholder,
+                ],
+                self.command_count(),
+            ),
+            Self::Metadata => RecorderSmokeStepCommands::new(
+                self,
+                [
+                    Command::metadata_parameter(
+                        address,
+                        MeasurementKind::Measurement {
+                            index: 0,
+                            crc: false,
+                        },
+                        1,
+                    ),
+                    placeholder,
+                ],
+                self.command_count(),
+            ),
+            Self::HighVolumeAscii => RecorderSmokeStepCommands::new(
+                self,
+                [
+                    Command::start_measurement(address, MeasurementKind::HighVolumeAscii),
+                    Command::send_data(address, 0),
+                ],
+                self.command_count(),
+            ),
+            Self::HighVolumeBinary => RecorderSmokeStepCommands::new(
+                self,
+                [
+                    Command::start_measurement(address, MeasurementKind::HighVolumeBinary),
+                    Command::send_binary_data(address, 0),
+                ],
+                self.command_count(),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RecorderSmokeStepCommands {
+    pub step: RecorderSmokeStep,
+    commands: [Command<'static>; RECORDER_SMOKE_MAX_COMMANDS_PER_STEP],
+    len: u8,
+}
+
+impl RecorderSmokeStepCommands {
+    const fn new(
+        step: RecorderSmokeStep,
+        commands: [Command<'static>; RECORDER_SMOKE_MAX_COMMANDS_PER_STEP],
+        len: u8,
+    ) -> Self {
+        Self {
+            step,
+            commands,
+            len,
+        }
+    }
+
+    pub fn commands(&self) -> &[Command<'static>] {
+        &self.commands[..usize::from(self.len)]
+    }
+
+    pub const fn len(&self) -> u8 {
+        self.len
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn write_to<const N: usize>(&self, out: &mut String<N>) -> sdi12_core::Result<()> {
+        write_commands_to(self.commands(), out)
     }
 }
 
@@ -220,6 +367,42 @@ impl RecorderSmokeOptions {
     pub const fn skipped_steps(self) -> u8 {
         RECORDER_SMOKE_STEP_COUNT.saturating_sub(self.attempted_steps())
     }
+
+    pub fn write_command_sequence<const N: usize>(
+        self,
+        out: &mut String<N>,
+    ) -> sdi12_core::Result<()> {
+        let mut wrote_command = false;
+        for step in RECORDER_SMOKE_STEP_ORDER {
+            if !self.step_enabled(step) {
+                continue;
+            }
+            let commands = step.commands(self.address);
+            for command in commands.commands() {
+                if wrote_command {
+                    out.push_str(", ").map_err(|_| sdi12_core::Error::TooLong)?;
+                }
+                command.write_to(out)?;
+                wrote_command = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write_commands_to<const N: usize>(
+    commands: &[Command<'static>],
+    out: &mut String<N>,
+) -> sdi12_core::Result<()> {
+    let mut wrote_command = false;
+    for command in commands {
+        if wrote_command {
+            out.push_str(", ").map_err(|_| sdi12_core::Error::TooLong)?;
+        }
+        command.write_to(out)?;
+        wrote_command = true;
+    }
+    Ok(())
 }
 
 pub trait RecorderSmokeObserver {
@@ -1087,6 +1270,55 @@ mod tests {
         assert_eq!(
             RecorderSmokeStep::HighVolumeBinary.label(),
             "high-volume binary"
+        );
+    }
+
+    #[test]
+    fn recorder_smoke_steps_expose_canonical_commands() {
+        let address = Address::zero();
+        let measurement = RecorderSmokeStep::Measurement.commands(address);
+        let binary = RecorderSmokeStep::HighVolumeBinary.commands(address);
+        let mut sequence = String::<32>::new();
+
+        assert_eq!(measurement.len(), 2);
+        assert_eq!(
+            measurement.commands()[0],
+            Command::start_measurement(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                }
+            )
+        );
+        assert_eq!(measurement.commands()[1], Command::send_data(address, 0));
+
+        binary.write_to(&mut sequence).unwrap();
+
+        assert_eq!(sequence.as_str(), "0HB!, 0DB0!");
+    }
+
+    #[test]
+    fn recorder_smoke_options_write_canonical_command_sequence() {
+        let address = Address::zero();
+        let minimal = RecorderSmokeOptions::minimal(address);
+        let full = RecorderSmokeOptions::full(address);
+        let mut sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
+
+        minimal.write_command_sequence(&mut sequence).unwrap();
+        assert_eq!(sequence.as_str(), "0!, 0I!, 0M!, 0D0!");
+
+        sequence.clear();
+        full.write_command_sequence(&mut sequence).unwrap();
+        assert_eq!(
+            sequence.as_str(),
+            "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!"
+        );
+
+        let mut short_sequence = String::<8>::new();
+        assert_eq!(
+            full.write_command_sequence(&mut short_sequence),
+            Err(sdi12_core::Error::TooLong)
         );
     }
 

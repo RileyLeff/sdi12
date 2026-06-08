@@ -4,7 +4,7 @@
 //! ignored HIL tests, and bench notes a common vocabulary for recording what was
 //! actually measured before an adapter is marked hardware-validated.
 
-use heapless::Vec;
+use heapless::{String, Vec};
 use sdi12_bus::{
     BIT_TIME_US, BREAK_MIN, Duration, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE,
     RECORDER_RELEASE_MAX, RESPONSE_START_MAX, SENSOR_RELEASE_MAX,
@@ -13,8 +13,8 @@ use sdi12_bus::{
 #[cfg(feature = "async")]
 use crate::run_async_recorder_smoke;
 use crate::{
-    NoopObserver, RecorderSmokeObserver, RecorderSmokeOptions, RecorderSmokeSummary,
-    run_recorder_smoke,
+    NoopObserver, RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeObserver,
+    RecorderSmokeOptions, RecorderSmokeSummary, run_recorder_smoke,
 };
 
 pub const TRANSMITTER_ON_SOURCE_RESISTANCE_MIN_OHMS: u32 = 1_000;
@@ -974,6 +974,13 @@ impl<'a> BringupEvidence<'a> {
             push_issue(out, &mut count, EvidenceField::RecorderSmokeSummary);
         }
         if matches!(self.profile.role, HardwareRole::Recorder)
+            && self.command_sequence.is_some_and(|commands| {
+                !recorder_command_sequence_matches_options(commands, options)
+            })
+        {
+            push_issue(out, &mut count, EvidenceField::CommandSequence);
+        }
+        if matches!(self.profile.role, HardwareRole::Recorder)
             && options.high_volume_binary
             && self.timing.binary_bit_period.is_none()
         {
@@ -1016,6 +1023,13 @@ impl<'a> BringupEvidence<'a> {
 }
 
 impl<'a> RecorderHilCase<'a> {
+    pub fn write_command_sequence<const N: usize>(
+        &self,
+        out: &mut String<N>,
+    ) -> sdi12_core::Result<()> {
+        self.options.write_command_sequence(out)
+    }
+
     pub fn missing_required_evidence_fields<const N: usize>(
         &self,
         evidence: &BringupEvidence<'_>,
@@ -1296,6 +1310,14 @@ fn recorder_smoke_summary_matches_options(
     summary.matches_options(options)
 }
 
+fn recorder_command_sequence_matches_options(
+    sequence: &str,
+    options: RecorderSmokeOptions,
+) -> bool {
+    let mut expected = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
+    options.write_command_sequence(&mut expected).is_ok() && sequence.trim() == expected.as_str()
+}
+
 fn push_issue<T: Copy, const N: usize>(out: &mut Vec<T, N>, count: &mut usize, issue: T) {
     *count += 1;
     let _ = out.push(issue);
@@ -1343,7 +1365,9 @@ mod tests {
             .with_hal_or_runtime("embassy-rp")
             .with_pinout("GP16 data")
             .with_wiring("shared ground, current-limited 12 V")
-            .with_command_sequence("?!, 0!, 0I!, 0M!, 0D0!")
+            .with_command_sequence(
+                "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!",
+            )
             .with_parsed_output("address 0, three values")
             .with_scope_captures("scope/rp-recorder")
             .with_limitations("full smoke all commands passed")
@@ -1602,6 +1626,32 @@ mod tests {
 
         assert_eq!(count, 1);
         assert_eq!(missing.as_slice(), &[EvidenceField::RecorderSmokeSummary]);
+    }
+
+    #[test]
+    fn recorder_hil_case_rejects_inconsistent_command_sequence() {
+        let address = Address::zero();
+        let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::full(address));
+        let mut evidence = complete_recorder_evidence();
+        evidence.timing.binary_bit_period = Some(TimingEvidence::expected_bit_period());
+        evidence.command_sequence = Some("0!, 0I!, 0M!, 0D0!");
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = case.missing_required_evidence_fields(&evidence, &mut missing);
+
+        assert_eq!(count, 1);
+        assert_eq!(missing.as_slice(), &[EvidenceField::CommandSequence]);
+    }
+
+    #[test]
+    fn recorder_hil_case_writes_canonical_command_sequence() {
+        let address = Address::zero();
+        let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::minimal(address));
+        let mut sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
+
+        case.write_command_sequence(&mut sequence).unwrap();
+
+        assert_eq!(sequence.as_str(), "0!, 0I!, 0M!, 0D0!");
     }
 
     #[test]

@@ -22,6 +22,9 @@ hardware phases:
 - `RECORDER_SMOKE_STEP_ORDER` and `RecorderSmokeOptions::step_enabled` expose
   the canonical smoke-step checklist so board firmware can print the same step
   names it is about to run.
+- `RecorderSmokeOptions::write_command_sequence` and
+  `RecorderHilCase::write_command_sequence` produce the exact command sequence
+  text expected by recorder evidence checks.
 - `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
   identification, ordinary measurement, CRC measurement, continuous data,
   metadata, high-volume ASCII, and high-volume binary behavior.
