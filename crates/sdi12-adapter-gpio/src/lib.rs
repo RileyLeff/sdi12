@@ -487,13 +487,20 @@ pub mod hal {
     use embedded_hal::digital::{InputPin, OutputPin};
     use sdi12_bus::{Duration, LineState};
 
+    /// Delay-backed synthetic timer for simple transmit-oriented integrations.
+    ///
+    /// `now()` returns the sum of requested delays, not an independently
+    /// measured hardware timestamp. That is useful for deterministic bit-bang
+    /// transmit code, but it under-counts loop overhead and is not appropriate
+    /// for measuring externally driven break or idle runs in responder mode. Use
+    /// a real monotonic timer backend when receive timing matters.
     #[derive(Debug, Clone)]
-    pub struct TrackedDelayTimer<D> {
+    pub struct SyntheticDelayTimer<D> {
         delay: D,
         elapsed: Duration,
     }
 
-    impl<D> TrackedDelayTimer<D> {
+    impl<D> SyntheticDelayTimer<D> {
         pub const fn new(delay: D) -> Self {
             Self {
                 delay,
@@ -510,7 +517,7 @@ pub mod hal {
         }
     }
 
-    impl<D> Timer for TrackedDelayTimer<D>
+    impl<D> Timer for SyntheticDelayTimer<D>
     where
         D: DelayNs,
     {
@@ -809,7 +816,7 @@ mod tests {
     #[cfg(feature = "embedded-hal")]
     mod embedded_hal_tests {
         use super::*;
-        use crate::hal::{DriveMarkingLine, TrackedDelayTimer};
+        use crate::hal::{DriveMarkingLine, SyntheticDelayTimer};
         use embedded_hal::delay::DelayNs;
         use embedded_hal::digital::{ErrorType as HalErrorType, InputPin, OutputPin};
 
@@ -825,8 +832,8 @@ mod tests {
         }
 
         #[test]
-        fn tracked_delay_timer_accumulates_requested_time() {
-            let mut timer = TrackedDelayTimer::new(MockDelay::default());
+        fn synthetic_delay_timer_accumulates_requested_time() {
+            let mut timer = SyntheticDelayTimer::new(MockDelay::default());
             timer.delay(Duration::from_micros(7));
             timer.delay(Duration::from_micros(11));
 

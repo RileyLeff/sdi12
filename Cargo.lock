@@ -675,7 +675,9 @@ dependencies = [
 name = "sdi12-recorder"
 version = "0.1.0"
 dependencies = [
+ "embedded-io",
  "heapless",
+ "sdi12-adapter-embedded-io",
  "sdi12-adapter-packed-uart",
  "sdi12-bus",
  "sdi12-core",

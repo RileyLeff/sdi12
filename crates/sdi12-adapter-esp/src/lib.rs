@@ -39,7 +39,7 @@ pub struct EspProfile {
     pub role: Role,
 }
 
-pub type EspSemanticBus<L, T> = GpioBus<L, T>;
+pub type EspBringupBus<L, T> = GpioBus<L, T>;
 
 impl EspProfile {
     pub const fn new(

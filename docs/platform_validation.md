@@ -41,7 +41,9 @@ Current confidence:
   backend over the generic GPIO bus.
 - The Linux `gpiocdev` backend is implemented behind `cfg(target_os = "linux")`
   and includes a recorder hardware example.
-- Linux userspace scheduling and GPIO edge timing are not yet proven.
+- Linux userspace scheduling and GPIO edge timing are not yet proven, and
+  userspace bit-bang data timing should be expected to need measurement before
+  any compliance claim.
 
 Resume criteria:
 
@@ -80,7 +82,8 @@ Current confidence:
   shared generic GPIO bus.
 - `sdi12-adapter-gpio` has fake-time tests for transmit, receive,
   parity/framing event mapping, release, and break/idle duration measurement.
-- Pi userspace timing and receive strategy require hardware measurement.
+- Pi userspace bit-bang timing and receive strategy require hardware
+  measurement before any compliance claim.
 
 Resume criteria:
 

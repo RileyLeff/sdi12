@@ -43,7 +43,7 @@ pub struct RpPioProfile {
     pub role: Role,
 }
 
-pub type RpPioBus<L, T> = GpioBus<L, T>;
+pub type RpBringupBus<L, T> = GpioBus<L, T>;
 
 impl RpPioProfile {
     pub const fn new(board: RpBoard, pio: PioInstance, data_pin: u8, role: Role) -> Self {

@@ -1,0 +1,19 @@
+error[E0599]: the method `acknowledge` exists for struct `Recorder<EmbeddedIoBus<ByteStream>>`, but its trait bounds were not satisfied
+  --> tests/trybuild/recorder_embedded_io_not_full_bus.rs:31:22
+   |
+31 |     let _ = recorder.acknowledge(Address::new(b'0').unwrap());
+   |                      ^^^^^^^^^^^ method cannot be called on `Recorder<EmbeddedIoBus<ByteStream>>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/sdi12-adapter-embedded-io/src/lib.rs
+   |
+   | pub struct EmbeddedIoBus<T> {
+   | --------------------------- doesn't satisfy 5 bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `EmbeddedIoBus<ByteStream>: MonotonicClock`
+           `EmbeddedIoBus<ByteStream>: DriveLine`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingBus`
+           `EmbeddedIoBus<ByteStream>: ReleaseLine`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingBus`
+           `EmbeddedIoBus<ByteStream>: sdi12_recorder::sdi12_bus::Delay`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingBus`

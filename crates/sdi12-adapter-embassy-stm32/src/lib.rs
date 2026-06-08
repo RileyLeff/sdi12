@@ -39,7 +39,7 @@ pub struct Stm32Profile {
     pub role: Role,
 }
 
-pub type Stm32SemanticBus<L, T> = GpioBus<L, T>;
+pub type Stm32BringupBus<L, T> = GpioBus<L, T>;
 
 impl Stm32Profile {
     pub const fn new(
