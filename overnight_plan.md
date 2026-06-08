@@ -183,6 +183,40 @@ Before calling the overnight goal done:
 - Keep docs synchronized with actual adapter capabilities.
 - Commit each coherent milestone.
 
+## Step 9: Run Review Gates Before Hardware Spin
+
+Run review rounds where they have the highest leverage:
+
+- After Step 1, review the completed integration suite against
+  `docs/integration-test-spec.md`, `SPEC_COMPLIANCE.md`, and the SDI-12 spec.
+- After Step 2 and Step 3, review the adapter capability model for honesty:
+  byte-stream-only transports must not appear to be complete SDI-12 buses, and
+  full recorder/responder APIs must require real break, idle, release, timing,
+  and frame-mode capabilities.
+- After Step 5 and Step 6, review family-level adapters and board examples for
+  idiomatic embedded Rust, feature-gate hygiene, target isolation, and realistic
+  hardware validation boundaries.
+- Before real hardware bring-up, run at least one fresh multi-reviewer pass over
+  the hardware-facing adapter code, examples, docs, and validation checklist.
+
+Each review pass should look for:
+
+- SDI-12 spec compliance gaps.
+- Incorrect physical-layer claims.
+- Places where regular serial or generic GPIO is being treated as more capable
+  than it really is.
+- Rust API ergonomics, trait-bound clarity, and ecosystem fit.
+- Missing fake-time, compile-fail, simulator, or target-build coverage.
+
+The desired pre-hardware state is not "hardware compliance proven." It is:
+
+- Core protocol and simulator-backed behavior are fully tested and reviewed.
+- Hardware-facing crates compile and expose honest capability boundaries.
+- Board examples are ready to flash once the physical interface circuit is
+  connected.
+- The exact oscilloscope, logic-analyzer, wiring, and command-sequence checks
+  needed for hardware validation are written down.
+
 ## Hardware Stopping Rule
 
 If a hardware-facing subtask genuinely needs real equipment, stop only that
