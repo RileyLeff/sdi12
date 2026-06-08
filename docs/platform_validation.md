@@ -14,6 +14,8 @@ hardware phases:
 
 - `run_recorder_smoke` drives a configurable recorder sequence over any
   `sdi12-recorder::Recorder<B>` where `B` is a real hardware bus.
+- `run_async_recorder_smoke` drives the same sequence over
+  `sdi12-recorder::AsyncRecorder<B>` for Embassy-style board firmware.
 - `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
   identification, ordinary measurement, CRC measurement, continuous data,
   metadata, high-volume ASCII, and high-volume binary behavior.

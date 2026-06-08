@@ -11,11 +11,15 @@
 use core::convert::Infallible;
 
 use heapless::Vec;
+#[cfg(feature = "async")]
+use sdi12_bus::{AsyncBus, AsyncMonotonicClock};
 use sdi12_bus::{BlockingBus, MonotonicClock};
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, DataResponse, Identification, MeasurementKind,
     MeasurementStatus, MetadataResponse, Version,
 };
+#[cfg(feature = "async")]
+use sdi12_recorder::AsyncRecorder;
 use sdi12_recorder::{CollectedBinaryData, CollectedData, Recorder};
 use sdi12_sensor::{
     BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts, MeasurementPlan,
@@ -324,6 +328,155 @@ where
     Ok(summary)
 }
 
+#[cfg(feature = "async")]
+pub async fn run_async_recorder_smoke<B, O, const BUF: usize>(
+    recorder: &mut AsyncRecorder<B>,
+    options: RecorderSmokeOptions,
+    buf: &mut Vec<u8, BUF>,
+    observer: &mut O,
+) -> sdi12_recorder::Result<RecorderSmokeSummary, B::Error>
+where
+    B: AsyncBus + AsyncMonotonicClock,
+    O: RecorderSmokeObserver,
+{
+    let mut summary = RecorderSmokeSummary::new();
+    let address = options.address;
+
+    if options.address_query {
+        start_step(RecorderSmokeStep::AddressQuery, &mut summary, observer);
+        let actual = recorder.query_address(buf).await?;
+        if options.require_address_query_match && actual != address {
+            return Err(sdi12_recorder::Error::UnexpectedAddress {
+                expected: address,
+                actual,
+            });
+        }
+        observer.address_query(actual);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::AddressQuery, &mut summary, observer);
+    }
+
+    if options.acknowledge {
+        start_step(RecorderSmokeStep::Acknowledge, &mut summary, observer);
+        recorder.acknowledge(address).await?;
+        observer.acknowledged(address);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Acknowledge, &mut summary, observer);
+    }
+
+    if options.identify {
+        start_step(RecorderSmokeStep::Identify, &mut summary, observer);
+        let identification = recorder.identify(address, buf).await?;
+        observer.identification(&identification);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Identify, &mut summary, observer);
+    }
+
+    if options.measurement {
+        let kind = MeasurementKind::Measurement {
+            index: 0,
+            crc: false,
+        };
+        start_step(RecorderSmokeStep::Measurement, &mut summary, observer);
+        let mut session = recorder
+            .start_measurement_session(address, kind, buf)
+            .await?;
+        observer.measurement_status(kind, &session.status);
+        recorder
+            .wait_for_measurement_ready(&mut session, buf)
+            .await?;
+        let data = recorder
+            .collect_ascii_from_session::<SMOKE_ASCII_TOTAL, SMOKE_ASCII_FRAGMENT_VALUES, BUF>(
+                &session, buf,
+            )
+            .await?;
+        observer.ascii_collection(kind, &data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Measurement, &mut summary, observer);
+    }
+
+    if options.crc_measurement {
+        let kind = MeasurementKind::Measurement {
+            index: 0,
+            crc: true,
+        };
+        start_step(RecorderSmokeStep::CrcMeasurement, &mut summary, observer);
+        let mut session = recorder
+            .start_measurement_session(address, kind, buf)
+            .await?;
+        observer.measurement_status(kind, &session.status);
+        recorder
+            .wait_for_measurement_ready(&mut session, buf)
+            .await?;
+        let data = recorder
+            .collect_ascii_from_session::<SMOKE_ASCII_TOTAL, SMOKE_ASCII_FRAGMENT_VALUES, BUF>(
+                &session, buf,
+            )
+            .await?;
+        observer.ascii_collection(kind, &data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::CrcMeasurement, &mut summary, observer);
+    }
+
+    if options.continuous {
+        start_step(RecorderSmokeStep::Continuous, &mut summary, observer);
+        let response = recorder
+            .continuous::<SMOKE_CONTINUOUS_VALUES, BUF>(address, 0, false, buf)
+            .await?;
+        observer.continuous_data(false, &response);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Continuous, &mut summary, observer);
+    }
+
+    if options.metadata {
+        let kind = MeasurementKind::Measurement {
+            index: 0,
+            crc: false,
+        };
+        start_step(RecorderSmokeStep::Metadata, &mut summary, observer);
+        let response = recorder
+            .metadata_parameter::<SMOKE_METADATA_FIELDS, BUF>(address, kind, 1, buf)
+            .await?;
+        observer.metadata(kind, 1, &response);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Metadata, &mut summary, observer);
+    }
+
+    if options.high_volume_ascii {
+        let kind = MeasurementKind::HighVolumeAscii;
+        start_step(RecorderSmokeStep::HighVolumeAscii, &mut summary, observer);
+        let data = recorder
+            .collect_ascii::<SMOKE_ASCII_TOTAL, SMOKE_ASCII_FRAGMENT_VALUES, BUF>(
+                address, kind, buf,
+            )
+            .await?;
+        observer.ascii_collection(kind, &data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::HighVolumeAscii, &mut summary, observer);
+    }
+
+    if options.high_volume_binary {
+        start_step(RecorderSmokeStep::HighVolumeBinary, &mut summary, observer);
+        let data = recorder
+            .collect_binary::<SMOKE_BINARY_TOTAL, SMOKE_BINARY_PACKET_VALUES, BUF>(address, buf)
+            .await?;
+        observer.binary_collection(&data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::HighVolumeBinary, &mut summary, observer);
+    }
+
+    Ok(summary)
+}
+
 fn start_step<O: RecorderSmokeObserver>(
     step: RecorderSmokeStep,
     summary: &mut RecorderSmokeSummary,
@@ -604,6 +757,30 @@ mod tests {
     use sdi12_core::{BinaryValue, ValuesFieldLimit};
     use sdi12_sensor::{Responder, WireResponse};
 
+    #[cfg(feature = "async")]
+    struct NoopWaker;
+
+    #[cfg(feature = "async")]
+    impl std::task::Wake for NoopWaker {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+
+    #[cfg(feature = "async")]
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+        let mut context = std::task::Context::from_waker(&waker);
+        let mut future = std::boxed::Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                std::task::Poll::Ready(output) => return output,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
     #[derive(Default)]
     struct CountingObserver {
         starts: u8,
@@ -663,6 +840,40 @@ mod tests {
             &mut buf,
             &mut observer,
         )
+        .unwrap();
+
+        assert_eq!(summary.attempted, summary.total_steps());
+        assert_eq!(summary.succeeded, summary.total_steps());
+        assert_eq!(summary.skipped, 0);
+        assert_eq!(observer.starts, summary.total_steps());
+        assert_eq!(observer.skips, 0);
+        assert_eq!(observer.ascii_collections, 3);
+        assert_eq!(observer.metadata, 1);
+        assert_eq!(observer.binary_collections, 1);
+
+        let bus = recorder.into_inner();
+        let written = bus.written_bytes();
+        assert!(written.windows(2).any(|window| window == b"?!"));
+        assert!(written.windows(4).any(|window| window == b"0HB!"));
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_recorder_smoke_runs_full_sequence_over_fake_bus() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        push_full_smoke_responses(&mut bus, address);
+
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 128> = Vec::new();
+        let mut observer = CountingObserver::default();
+
+        let summary = block_on(run_async_recorder_smoke(
+            &mut recorder,
+            RecorderSmokeOptions::full(address),
+            &mut buf,
+            &mut observer,
+        ))
         .unwrap();
 
         assert_eq!(summary.attempted, summary.total_steps());

@@ -119,10 +119,10 @@ owned by sensor application code. See `docs/platform_validation.md` for hardware
 checkpoints for Linux, Raspberry Pi, Embassy, and ESP adapters.
 See `examples/hardware/` for board bring-up notes.
 
-`sdi12-bringup::evidence` provides typed `HardwareProfile`,
-`RecorderHilCase`, `TimingEvidence`, `ElectricalEvidence`, and
-`BringupEvidence` records so real bench runs can share one smoke sequence and
-one checklist across RP, STM32, ESP, Linux, and host-serial adapters.
+`sdi12-bringup` provides blocking and `async` recorder smoke runners plus typed
+`HardwareProfile`, `RecorderHilCase`, `TimingEvidence`, `ElectricalEvidence`,
+and `BringupEvidence` records so real bench runs can share one smoke sequence
+and one checklist across RP, STM32, ESP, Linux, and host-serial adapters.
 
 ## Examples
 

@@ -9,7 +9,7 @@ description = "Reusable SDI-12 hardware bring-up smoke flows and demo sensor pro
 [features]
 default = []
 std = ["sdi12-core/std", "sdi12-bus/std", "sdi12-recorder/std", "sdi12-sensor/std"]
-async = ["sdi12-bus/async", "sdi12-sensor/async"]
+async = ["sdi12-bus/async", "sdi12-recorder/async", "sdi12-sensor/async"]
 
 [dependencies]
 heapless.workspace = true
