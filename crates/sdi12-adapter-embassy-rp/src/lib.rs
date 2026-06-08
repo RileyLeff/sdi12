@@ -65,6 +65,94 @@ impl RpPioProfile {
     }
 }
 
+#[cfg(feature = "evidence")]
+impl RpPioProfile {
+    pub const fn evidence_board(self) -> sdi12_bringup::evidence::BoardFamily<'static> {
+        match self.board {
+            RpBoard::Pico => sdi12_bringup::evidence::BoardFamily::RpPico,
+            RpBoard::PicoW => sdi12_bringup::evidence::BoardFamily::RpPicoW,
+            RpBoard::Pico2 => sdi12_bringup::evidence::BoardFamily::RpPico2,
+            RpBoard::Pico2W => sdi12_bringup::evidence::BoardFamily::RpPico2W,
+        }
+    }
+
+    pub const fn evidence_role(self) -> sdi12_bringup::evidence::HardwareRole {
+        match self.role {
+            Role::Recorder => sdi12_bringup::evidence::HardwareRole::Recorder,
+            Role::Sensor => sdi12_bringup::evidence::HardwareRole::Sensor,
+        }
+    }
+
+    pub const fn evidence_target_triple(self) -> &'static str {
+        match self.board {
+            RpBoard::Pico | RpBoard::PicoW => "thumbv6m-none-eabi",
+            RpBoard::Pico2 | RpBoard::Pico2W => "thumbv8m.main-none-eabihf",
+        }
+    }
+
+    pub const fn evidence_backend(self) -> &'static str {
+        match self.pio {
+            PioInstance::Pio0 => "PIO0",
+            PioInstance::Pio1 => "PIO1",
+        }
+    }
+
+    pub const fn evidence_data_pin(self) -> &'static str {
+        match self.data_pin {
+            0 => "GP0",
+            1 => "GP1",
+            2 => "GP2",
+            3 => "GP3",
+            4 => "GP4",
+            5 => "GP5",
+            6 => "GP6",
+            7 => "GP7",
+            8 => "GP8",
+            9 => "GP9",
+            10 => "GP10",
+            11 => "GP11",
+            12 => "GP12",
+            13 => "GP13",
+            14 => "GP14",
+            15 => "GP15",
+            16 => "GP16",
+            17 => "GP17",
+            18 => "GP18",
+            19 => "GP19",
+            20 => "GP20",
+            21 => "GP21",
+            22 => "GP22",
+            23 => "GP23",
+            24 => "GP24",
+            25 => "GP25",
+            26 => "GP26",
+            27 => "GP27",
+            28 => "GP28",
+            29 => "GP29",
+            _ => "GP?",
+        }
+    }
+
+    pub const fn evidence_profile(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+    ) -> sdi12_bringup::evidence::HardwareProfile<'static> {
+        sdi12_bringup::evidence::HardwareProfile::new(
+            label,
+            self.evidence_board(),
+            self.evidence_role(),
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend(self.evidence_backend())
+        .with_target_triple(self.evidence_target_triple())
+        .with_data_pin(self.evidence_data_pin())
+        .with_interface_circuit(interface_circuit)
+        .with_counterpart(counterpart)
+    }
+}
+
 pub const VALIDATION_STEPS: &[&str] = &[
     "capture recorder break duration and release timing",
     "capture 1200-baud ASCII 7E1 bit timing",
@@ -249,5 +337,28 @@ mod tests {
         assert_eq!(line_control.wrap.target, 0);
         assert_eq!(pio_programs::MARK_PIN_LEVEL, 0);
         assert_eq!(pio_programs::SPACE_PIN_LEVEL, 1);
+    }
+}
+
+#[cfg(all(test, feature = "evidence"))]
+mod evidence_tests {
+    use super::*;
+    use sdi12_bringup::evidence::{BoardFamily, Counterpart, HardwareRole};
+
+    #[test]
+    fn rp_profile_maps_to_shared_hardware_evidence_profile() {
+        let profile = RpPioProfile::recorder(RpBoard::Pico2W, 16).evidence_profile(
+            "pico2w recorder",
+            "bench interface rev A",
+            Counterpart::KnownGoodSensor("bench sensor"),
+        );
+
+        assert_eq!(profile.board, BoardFamily::RpPico2W);
+        assert_eq!(profile.role, HardwareRole::Recorder);
+        assert_eq!(profile.adapter_crate, "sdi12-adapter-embassy-rp");
+        assert_eq!(profile.backend, Some("PIO0"));
+        assert_eq!(profile.target_triple, Some("thumbv8m.main-none-eabihf"));
+        assert_eq!(profile.data_pin, Some("GP16"));
+        assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
     }
 }

@@ -91,6 +91,55 @@ impl Stm32Profile {
     }
 }
 
+#[cfg(feature = "evidence")]
+impl Stm32Profile {
+    pub const fn evidence_board(self) -> sdi12_bringup::evidence::BoardFamily<'static> {
+        match self.board {
+            Stm32Board::NucleoH7s3l8 => sdi12_bringup::evidence::BoardFamily::Stm32NucleoH7s3l8,
+        }
+    }
+
+    pub const fn evidence_role(self) -> sdi12_bringup::evidence::HardwareRole {
+        match self.role {
+            Role::Recorder => sdi12_bringup::evidence::HardwareRole::Recorder,
+            Role::Sensor => sdi12_bringup::evidence::HardwareRole::Sensor,
+        }
+    }
+
+    pub const fn evidence_target_triple(self) -> &'static str {
+        match self.board {
+            Stm32Board::NucleoH7s3l8 => "thumbv7em-none-eabihf",
+        }
+    }
+
+    pub const fn evidence_backend(self) -> &'static str {
+        match self.backend {
+            Stm32Backend::UsartGpioTimer => "USART/GPIO/timer",
+            Stm32Backend::PackedUartGpioTimer => "packed UART/GPIO/timer",
+            Stm32Backend::TimerGpioBitbang => "timer/GPIO bitbang",
+        }
+    }
+
+    pub const fn evidence_profile(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+    ) -> sdi12_bringup::evidence::HardwareProfile<'static> {
+        sdi12_bringup::evidence::HardwareProfile::new(
+            label,
+            self.evidence_board(),
+            self.evidence_role(),
+            "sdi12-adapter-embassy-stm32",
+        )
+        .with_backend(self.evidence_backend())
+        .with_target_triple(self.evidence_target_triple())
+        .with_data_pin(self.data_pin)
+        .with_interface_circuit(interface_circuit)
+        .with_counterpart(counterpart)
+    }
+}
+
 pub const VALIDATION_STEPS: &[&str] = &[
     "confirm selected USART supports 1200-baud 7E1 and 8N1 or choose packed 8N1",
     "capture recorder break generation and release timing",
@@ -99,3 +148,26 @@ pub const VALIDATION_STEPS: &[&str] = &[
     "validate responder break/idle detection and first-byte latency",
     "verify electrical release through the selected SDI-12 interface circuit",
 ];
+
+#[cfg(all(test, feature = "evidence"))]
+mod evidence_tests {
+    use super::*;
+    use sdi12_bringup::evidence::{BoardFamily, Counterpart, HardwareRole};
+
+    #[test]
+    fn stm32_profile_maps_to_shared_hardware_evidence_profile() {
+        let profile = Stm32Profile::nucleo_h7s3l8_sensor("USART1", "PA9", "TIM2").evidence_profile(
+            "nucleo sensor",
+            "bench interface rev A",
+            Counterpart::KnownGoodRecorder("bench recorder"),
+        );
+
+        assert_eq!(profile.board, BoardFamily::Stm32NucleoH7s3l8);
+        assert_eq!(profile.role, HardwareRole::Sensor);
+        assert_eq!(profile.adapter_crate, "sdi12-adapter-embassy-stm32");
+        assert_eq!(profile.backend, Some("USART/GPIO/timer"));
+        assert_eq!(profile.target_triple, Some("thumbv7em-none-eabihf"));
+        assert_eq!(profile.data_pin, Some("PA9"));
+        assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+    }
+}

@@ -9,10 +9,12 @@ description = "STM32 SDI-12 adapter bring-up crate for Embassy STM32 UART/GPIO/t
 [features]
 default = []
 std = []
+evidence = ["dep:sdi12-bringup"]
 
 [dependencies]
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+sdi12-bringup = { workspace = true, optional = true }
 
 [dev-dependencies]
 sdi12-bringup.workspace = true

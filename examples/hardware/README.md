@@ -14,6 +14,8 @@ The board examples use the same core recorder/sensor application shape:
 - Use `sdi12-bringup::evidence::RecorderHilCase` and `SensorHilCase` when a
   board binary wants one reusable HIL wrapper around the smoke sequence or
   responder runtime.
+- Enable the family adapter crate's `evidence` feature when the board profile
+  should populate `sdi12-bringup::evidence::HardwareProfile` directly.
 - Use `sdi12-bringup::BringupDemoSensor` as the first responder firmware
   profile unless a board-specific sensor behavior is being tested.
 - Select one hardware adapter crate in the board binary.

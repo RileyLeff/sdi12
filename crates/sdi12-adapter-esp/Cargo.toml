@@ -9,10 +9,12 @@ description = "ESP32-family SDI-12 adapter bring-up crate for esp-hal UART/RMT d
 [features]
 default = []
 std = []
+evidence = ["dep:sdi12-bringup"]
 
 [dependencies]
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+sdi12-bringup = { workspace = true, optional = true }
 
 [dev-dependencies]
 sdi12-bringup.workspace = true

@@ -9,12 +9,14 @@ description = "Raspberry Pi RP2040/RP2350 SDI-12 adapter bring-up crate for Emba
 [features]
 default = []
 std = []
+evidence = ["dep:sdi12-bringup"]
 pio-programs = ["dep:pio"]
 
 [dependencies]
 pio = { workspace = true, optional = true }
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+sdi12-bringup = { workspace = true, optional = true }
 sdi12-core.workspace = true
 
 [dev-dependencies]

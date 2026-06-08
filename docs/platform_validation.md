@@ -22,6 +22,10 @@ hardware phases:
 - `RecorderHilCase` and `SensorHilCase` wrap the recorder and responder smoke
   entry points so board firmware can share the same blocking or async HIL
   harness shape.
+- Family adapter crates expose an opt-in `evidence` feature that maps their
+  local RP, STM32, or ESP target profiles into the shared `HardwareProfile`
+  type. Use that in board binaries to avoid duplicating board, role, backend,
+  target-triple, data-pin, and counterpart metadata by hand.
 
 Board-specific binaries should use these before adding custom application logic.
 This keeps RP, STM32, ESP, Linux GPIO, and host-serial evidence comparable.
