@@ -13,8 +13,9 @@
 //! waveforms have been captured on RP2040/RP2350 hardware. With
 //! `async` plus `embassy-rp2040` or `embassy-rp235x`, the crate also exposes a
 //! target-checked async recorder bus over Embassy RP PIO. A complete responder
-//! binding will need TX/RX, detectors, and a release strategy, so it may split
-//! work across PIO blocks or use a board-specific release path.
+//! binding will need TX/RX, detectors, and a release strategy; the compact
+//! detector programs make that allocation fit in one PIO block, but hardware
+//! timing and detector margins still need measurement.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -204,6 +205,8 @@ pub mod pio_programs {
     pub const LINE_CONTROL_PROGRAM_WORDS: usize = 8;
     pub const SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
     pub const MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
+    pub const COMPACT_SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 7;
+    pub const COMPACT_MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 6;
     /// PIO IRQ flag raised by [`line_control_program`] after release.
     ///
     /// PIO IRQ flags are shared across a PIO block, so firmware that co-loads
@@ -230,6 +233,8 @@ pub mod pio_programs {
         pub line_control: bool,
         pub spacing_run_detector: bool,
         pub marking_run_detector: bool,
+        pub compact_spacing_run_detector: bool,
+        pub compact_marking_run_detector: bool,
     }
 
     impl PioProgramAllocation {
@@ -241,6 +246,8 @@ pub mod pio_programs {
                 line_control: true,
                 spacing_run_detector: false,
                 marking_run_detector: false,
+                compact_spacing_run_detector: false,
+                compact_marking_run_detector: false,
             }
         }
 
@@ -252,6 +259,8 @@ pub mod pio_programs {
                 line_control: false,
                 spacing_run_detector: true,
                 marking_run_detector: true,
+                compact_spacing_run_detector: false,
+                compact_marking_run_detector: false,
             }
         }
 
@@ -263,6 +272,21 @@ pub mod pio_programs {
                 line_control: true,
                 spacing_run_detector: true,
                 marking_run_detector: true,
+                compact_spacing_run_detector: false,
+                compact_marking_run_detector: false,
+            }
+        }
+
+        pub const fn responder_full_compact() -> Self {
+            Self {
+                tx_serial: true,
+                rx_serial: false,
+                rx_serial_with_stop: true,
+                line_control: true,
+                spacing_run_detector: false,
+                marking_run_detector: false,
+                compact_spacing_run_detector: true,
+                compact_marking_run_detector: true,
             }
         }
 
@@ -285,6 +309,12 @@ pub mod pio_programs {
             }
             if self.marking_run_detector {
                 words += MARKING_RUN_DETECTOR_PROGRAM_WORDS;
+            }
+            if self.compact_spacing_run_detector {
+                words += COMPACT_SPACING_RUN_DETECTOR_PROGRAM_WORDS;
+            }
+            if self.compact_marking_run_detector {
+                words += COMPACT_MARKING_RUN_DETECTOR_PROGRAM_WORDS;
             }
             words
         }
@@ -349,10 +379,11 @@ pub mod pio_programs {
         use fixed::{FixedU32, types::extra::U8};
 
         use super::{
-            LINE_CONTROL_RELEASE_IRQ, PioTimingPlan, SERIAL_PROGRAM_HZ, decode_ascii_frame_bits,
-            decode_binary_frame_bits, encode_ascii_data_bits, encode_binary_data_bits,
-            line_control_loop_count, line_control_program, rx_serial_with_stop_program,
-            tx_serial_program,
+            LINE_CONTROL_RELEASE_IRQ, PioTimingPlan, SERIAL_PROGRAM_HZ,
+            compact_marking_run_detector_program, compact_spacing_run_detector_program,
+            decode_ascii_frame_bits, decode_binary_frame_bits, encode_ascii_data_bits,
+            encode_binary_data_bits, line_control_loop_count, line_control_program,
+            rx_serial_with_stop_program, tx_serial_program,
         };
 
         pub type EmbassyClockDivider = FixedU32<U8>;
@@ -374,6 +405,14 @@ pub mod pio_programs {
             pub line_control: LoadedProgram<'d, PIO>,
         }
 
+        pub struct RpPioResponderPrograms<'d, PIO: Instance> {
+            pub tx_serial: LoadedProgram<'d, PIO>,
+            pub rx_serial_with_stop: LoadedProgram<'d, PIO>,
+            pub line_control: LoadedProgram<'d, PIO>,
+            pub compact_spacing_run_detector: LoadedProgram<'d, PIO>,
+            pub compact_marking_run_detector: LoadedProgram<'d, PIO>,
+        }
+
         pub fn load_recorder_programs<'d, PIO: Instance>(
             common: &mut Common<'d, PIO>,
         ) -> RpPioRecorderPrograms<'d, PIO> {
@@ -381,6 +420,20 @@ pub mod pio_programs {
                 tx_serial: common.load_program(&tx_serial_program()),
                 rx_serial_with_stop: common.load_program(&rx_serial_with_stop_program()),
                 line_control: common.load_program(&line_control_program()),
+            }
+        }
+
+        pub fn load_compact_responder_programs<'d, PIO: Instance>(
+            common: &mut Common<'d, PIO>,
+        ) -> RpPioResponderPrograms<'d, PIO> {
+            RpPioResponderPrograms {
+                tx_serial: common.load_program(&tx_serial_program()),
+                rx_serial_with_stop: common.load_program(&rx_serial_with_stop_program()),
+                line_control: common.load_program(&line_control_program()),
+                compact_spacing_run_detector: common
+                    .load_program(&compact_spacing_run_detector_program()),
+                compact_marking_run_detector: common
+                    .load_program(&compact_marking_run_detector_program()),
             }
         }
 
@@ -935,6 +988,33 @@ pub mod pio_programs {
         .program
     }
 
+    /// Compact PIO program for detecting a continuous spacing run.
+    ///
+    /// This variant omits the diagnostic abort IRQ so full responder bring-up
+    /// can fit TX, RX with stop-bit capture, line control, spacing detection,
+    /// and marking detection in one RP PIO block. It raises
+    /// [`RUN_DETECTED_IRQ`] after the threshold is reached, then wraps back to
+    /// wait for the next spacing run. If spacing ends early it silently re-arms.
+    pub fn compact_spacing_run_detector_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }>
+    {
+        pio::pio_asm!(
+            "pull block",
+            ".wrap_target",
+            "start:",
+            "wait 1 pin 0",
+            "mov x, osr",
+            "spacing_loop:",
+            "jmp pin spacing_still_high",
+            "jmp start",
+            "spacing_still_high:",
+            "jmp x-- spacing_loop",
+            "irq 0",
+            ".wrap",
+            options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
+        )
+        .program
+    }
+
     /// PIO program for detecting a continuous marking run.
     ///
     /// This is intended for post-break marking-idle detection. Push
@@ -960,6 +1040,31 @@ pub mod pio_programs {
             "jmp start",
             "marking_ended:",
             "irq 1",
+            ".wrap",
+            options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
+        )
+        .program
+    }
+
+    /// Compact PIO program for detecting a continuous marking run.
+    ///
+    /// This variant omits the diagnostic abort IRQ so it can share one PIO
+    /// instruction memory with the compact spacing detector and recorder
+    /// TX/RX/line-control programs. It raises [`RUN_DETECTED_IRQ`] after the
+    /// threshold is reached, then wraps back to wait for the next marking run.
+    /// If marking ends early it silently re-arms.
+    pub fn compact_marking_run_detector_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }>
+    {
+        pio::pio_asm!(
+            "pull block",
+            ".wrap_target",
+            "start:",
+            "wait 0 pin 0",
+            "mov x, osr",
+            "marking_loop:",
+            "jmp pin start",
+            "jmp x-- marking_loop",
+            "irq 0",
             ".wrap",
             options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
         )
@@ -1039,6 +1144,8 @@ mod tests {
         let line_control = pio_programs::line_control_program();
         let spacing_detector = pio_programs::spacing_run_detector_program();
         let marking_detector = pio_programs::marking_run_detector_program();
+        let compact_spacing_detector = pio_programs::compact_spacing_run_detector_program();
+        let compact_marking_detector = pio_programs::compact_marking_run_detector_program();
 
         assert!(!tx.code.is_empty());
         assert!(!rx.code.is_empty());
@@ -1046,12 +1153,16 @@ mod tests {
         assert!(!line_control.code.is_empty());
         assert!(!spacing_detector.code.is_empty());
         assert!(!marking_detector.code.is_empty());
+        assert!(!compact_spacing_detector.code.is_empty());
+        assert!(!compact_marking_detector.code.is_empty());
         assert_eq!(tx.wrap.target, 0);
         assert_eq!(rx.wrap.target, 0);
         assert_eq!(rx_with_stop.wrap.target, 0);
         assert_eq!(line_control.wrap.target, 0);
         assert_eq!(spacing_detector.wrap.target, 1);
         assert_eq!(marking_detector.wrap.target, 1);
+        assert_eq!(compact_spacing_detector.wrap.target, 1);
+        assert_eq!(compact_marking_detector.wrap.target, 1);
         assert_eq!(pio_programs::MARK_PIN_LEVEL, 0);
         assert_eq!(pio_programs::SPACE_PIN_LEVEL, 1);
         assert_eq!(pio_programs::LINE_CONTROL_RELEASE_IRQ, 0);
@@ -1067,6 +1178,8 @@ mod tests {
         let line_control = pio_programs::line_control_program();
         let spacing_detector = pio_programs::spacing_run_detector_program();
         let marking_detector = pio_programs::marking_run_detector_program();
+        let compact_spacing_detector = pio_programs::compact_spacing_run_detector_program();
+        let compact_marking_detector = pio_programs::compact_marking_run_detector_program();
 
         assert_eq!(tx.code.len(), pio_programs::TX_SERIAL_PROGRAM_WORDS);
         assert_eq!(rx.code.len(), pio_programs::RX_SERIAL_PROGRAM_WORDS);
@@ -1086,6 +1199,14 @@ mod tests {
             marking_detector.code.len(),
             pio_programs::MARKING_RUN_DETECTOR_PROGRAM_WORDS
         );
+        assert_eq!(
+            compact_spacing_detector.code.len(),
+            pio_programs::COMPACT_SPACING_RUN_DETECTOR_PROGRAM_WORDS
+        );
+        assert_eq!(
+            compact_marking_detector.code.len(),
+            pio_programs::COMPACT_MARKING_RUN_DETECTOR_PROGRAM_WORDS
+        );
 
         let recorder_program_words =
             tx.code.len() + rx_with_stop.code.len() + line_control.code.len();
@@ -1093,10 +1214,17 @@ mod tests {
             rx_with_stop.code.len() + spacing_detector.code.len() + marking_detector.code.len();
         let all_program_words =
             recorder_program_words + spacing_detector.code.len() + marking_detector.code.len();
+        let compact_responder_program_words = recorder_program_words
+            + compact_spacing_detector.code.len()
+            + compact_marking_detector.code.len();
 
         assert!(recorder_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert!(detector_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert!(all_program_words > pio::RP2040_MAX_PROGRAM_SIZE);
+        assert_eq!(
+            compact_responder_program_words,
+            pio::RP2040_MAX_PROGRAM_SIZE
+        );
     }
 
     #[test]
@@ -1104,13 +1232,16 @@ mod tests {
         let recorder = pio_programs::PioProgramAllocation::recorder_smoke();
         let detector = pio_programs::PioProgramAllocation::responder_detector();
         let responder = pio_programs::PioProgramAllocation::responder_full();
+        let compact_responder = pio_programs::PioProgramAllocation::responder_full_compact();
 
         assert_eq!(recorder.instruction_words(), 19);
         assert_eq!(detector.instruction_words(), 21);
         assert_eq!(responder.instruction_words(), 35);
+        assert_eq!(compact_responder.instruction_words(), 32);
         assert!(recorder.fits_in_one_pio_block());
         assert!(detector.fits_in_one_pio_block());
         assert!(!responder.fits_in_one_pio_block());
+        assert!(compact_responder.fits_in_one_pio_block());
     }
 
     #[test]

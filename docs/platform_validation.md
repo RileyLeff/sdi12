@@ -179,6 +179,10 @@ Current confidence:
   subsets in one PIO instruction memory, but all TX/RX/line-control/detector
   programs together exceed one RP PIO block and must be split or reduced during
   board binding.
+- Compact spacing and marking detector programs are now available for responder
+  bring-up. The compact full-responder allocation fits TX, RX with stop-bit
+  capture, line control, break detection, and marking-idle detection in one PIO
+  block by omitting diagnostic detector-abort IRQs.
 - `embassy-rp2040` and `embassy-rp235x` expose target-checked
   `embassy_rp::pio::Config` helpers for serial TX, serial RX with stop-bit
   capture, line control, and run detection. Select exactly one of those features
@@ -206,9 +210,9 @@ Current confidence:
   `sdi12-bringup::run_async_recorder_smoke` with RTT logs.
 - No target hardware timing capture or responder-mode `sdi12-bus`
   implementation over Embassy RP PIO is in the workspace yet; detector arming
-  state, IRQ flag allocation, abort-interrupt masking, stop-bit/framing margins,
-  and detector thresholds must be measured on hardware before claiming
-  responder validation.
+  state, IRQ flag allocation, compact-detector no-abort behavior,
+  stop-bit/framing margins, and detector thresholds must be measured on
+  hardware before claiming responder validation.
 
 Resume criteria:
 

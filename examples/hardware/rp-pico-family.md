@@ -94,8 +94,12 @@ Validation steps:
 - Use `PioProgramAllocation::recorder_smoke`,
   `PioProgramAllocation::responder_detector`, and
   `PioProgramAllocation::responder_full` before assigning state machines. The
-  recorder-smoke and detector subsets fit in one PIO block; the full responder
-  subset needs a split allocation or a board-specific release path.
+  recorder-smoke and detector subsets fit in one PIO block; the legacy full
+  responder subset with diagnostic abort IRQs does not.
+- Use `PioProgramAllocation::responder_full_compact` for the first one-PIO
+  responder bring-up. It fits TX, RX with stop-bit capture, line control,
+  compact spacing-run detection, and compact marking-run detection in one PIO
+  block by omitting detector abort IRQs.
 - Use `PioTimingPlan::new(system_clock_hz)` for the initial 1200-baud clock
   divider, recorder-break loop count, break-detector loop count, and
   marking-idle detector loop count before translating those values into Embassy
@@ -125,12 +129,16 @@ Validation steps:
 - Use `spacing_run_detector_program`, `marking_run_detector_program`, and
   `line_run_detector_loop_count` for the first measured responder break and
   post-break marking-idle detection path.
+- Use `compact_spacing_run_detector_program` and
+  `compact_marking_run_detector_program` when the responder also needs TX and
+  timed line-control in the same PIO block.
 - Allocate PIO instruction memory per bring-up subset. The current
-  recorder-oriented and detector-oriented subsets fit in one PIO block, but all
-  TX/RX/line-control and detector programs together do not.
+  recorder-oriented, detector-oriented, and compact full-responder subsets fit
+  in one PIO block. The legacy diagnostic full-responder subset does not.
 - Plan full responder allocation explicitly: a responder needs RX, TX,
-  break/idle detectors, and a release strategy, so it may need both PIO blocks
-  or a board-specific release path.
+  break/idle detectors, and a release strategy. The compact one-PIO path is the
+  first source-ready route, but its detector thresholds and missing abort IRQs
+  must be validated on hardware.
 - Treat `RUN_ABORTED_IRQ` as a diagnostic signal during bring-up; avoid routing
   it as an unfiltered CPU interrupt during normal data traffic.
 - Arm run-detector state machines while the line is in the opposite state when

@@ -24,6 +24,11 @@ to flash onto a connected board.
 - RP PIO program allocation and timing helpers expose which bring-up subsets fit
   in one PIO block plus the initial clock-divider and loop-count values for a
   selected system clock.
+- RP PIO now also has compact spacing/marking detector programs and a compact
+  full-responder allocation that fits TX, RX with stop-bit capture, line
+  control, break detection, and marking-idle detection in one PIO block. The
+  compact detectors omit diagnostic abort IRQs; their threshold margins still
+  need hardware capture.
 - Optional RP2040/RP235x Embassy bridge features compile target-checked
   `embassy_rp::pio::Config` helpers for those PIO programs.
 - `AsyncRpPioRecorderBus` is target-checked against Embassy RP PIO state
@@ -97,6 +102,10 @@ selected targets that:
 - Logs smoke-step events and missing evidence fields over a debug channel.
 - Leaves enough timing markers in the log to correlate serial output with
   oscilloscope or logic-analyzer captures.
+
+For RP sensor/responder mode, the next firmware layer should bind the compact
+full-responder allocation through a responder-mode `sdi12-bus` implementation
+and then run `BringupDemoSensor` against a known-good recorder.
 
 ## First Board To Flash
 
