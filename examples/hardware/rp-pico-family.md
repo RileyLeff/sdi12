@@ -15,6 +15,7 @@ Roles:
 Adapter crate:
 
 - `sdi12-adapter-embassy-rp`
+- Enable `pio-programs` for compile-time assembled PIO TX/RX building blocks.
 
 Compile-checked bring-up example:
 
@@ -63,6 +64,8 @@ Circuit boundary:
 
 Validation steps:
 
+- Bind `sdi12_adapter_embassy_rp::pio_programs` to the selected Embassy RP PIO
+  state machine.
 - Capture recorder break duration and release timing.
 - Capture 1200-baud ASCII 7E1 bit timing.
 - Capture high-volume binary 8N1 timing.

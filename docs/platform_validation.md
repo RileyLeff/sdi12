@@ -138,12 +138,15 @@ Current confidence:
 - RP PIO is a strong fit for strict recorder and responder timing.
 - `sdi12-adapter-embassy-rp` now exists as a compile-checked bring-up crate with
   Pico-family profiles and validation steps.
-- No validated PIO program or target hardware timing capture is in the workspace
-  yet.
+- `sdi12-adapter-embassy-rp` exposes compile-time assembled PIO serial TX/RX
+  building blocks behind `pio-programs`, plus SDI-12 negative-logic data-bit
+  helpers and clock-divider tests.
+- No Embassy state-machine binding or target hardware timing capture is in the
+  workspace yet.
 
 Resume criteria:
 
-- Add the real PIO program and target-specific Embassy RP example once a Pico
+- Bind the assembled PIO programs to Embassy RP state machines once a Pico
   reference board is attached.
 - Add target-specific CI or a documented local build command once the HAL
   version and probe workflow are selected.
