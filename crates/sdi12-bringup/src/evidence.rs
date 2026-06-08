@@ -753,6 +753,74 @@ impl<'a> BringupEvidence<'a> {
         }
     }
 
+    pub const fn with_git_commit(mut self, git_commit: &'a str) -> Self {
+        self.git_commit = Some(git_commit);
+        self
+    }
+
+    pub const fn with_firmware_binary(mut self, firmware_binary: &'a str) -> Self {
+        self.firmware_binary = Some(firmware_binary);
+        self
+    }
+
+    pub const fn with_hal_or_runtime(mut self, hal_or_runtime: &'a str) -> Self {
+        self.hal_or_runtime = Some(hal_or_runtime);
+        self
+    }
+
+    pub const fn with_pinout(mut self, pinout: &'a str) -> Self {
+        self.pinout = Some(pinout);
+        self
+    }
+
+    pub const fn with_wiring(mut self, wiring: &'a str) -> Self {
+        self.wiring = Some(wiring);
+        self
+    }
+
+    pub const fn with_command_sequence(mut self, command_sequence: &'a str) -> Self {
+        self.command_sequence = Some(command_sequence);
+        self
+    }
+
+    pub const fn with_parsed_output(mut self, parsed_output: &'a str) -> Self {
+        self.parsed_output = Some(parsed_output);
+        self
+    }
+
+    pub const fn with_timing(mut self, timing: TimingEvidence) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    pub const fn with_electrical(mut self, electrical: ElectricalEvidence) -> Self {
+        self.electrical = electrical;
+        self
+    }
+
+    pub const fn with_scope_captures(mut self, scope_captures: &'a str) -> Self {
+        self.scope_captures = Some(scope_captures);
+        self
+    }
+
+    pub const fn with_limitations(mut self, limitations: &'a str) -> Self {
+        self.limitations = Some(limitations);
+        self
+    }
+
+    pub const fn with_next_action(mut self, next_action: &'a str) -> Self {
+        self.next_action = Some(next_action);
+        self
+    }
+
+    pub const fn with_recorder_smoke_summary(
+        mut self,
+        recorder_smoke_summary: RecorderSmokeSummary,
+    ) -> Self {
+        self.recorder_smoke_summary = Some(recorder_smoke_summary);
+        self
+    }
+
     pub fn missing_required_fields<const N: usize>(
         &self,
         out: &mut Vec<EvidenceField, N>,
@@ -936,6 +1004,26 @@ impl<'a> RecorderHilCase<'a> {
     }
 }
 
+impl<'a> SensorHilCase<'a> {
+    pub fn missing_required_evidence_fields<const N: usize>(
+        &self,
+        evidence: &BringupEvidence<'_>,
+        out: &mut Vec<EvidenceField, N>,
+    ) -> usize {
+        evidence.missing_required_fields(out)
+    }
+
+    pub fn check_evidence<const MISSING: usize, const TIMING: usize, const ELECTRICAL: usize>(
+        &self,
+        evidence: &BringupEvidence<'_>,
+        missing: &mut Vec<EvidenceField, MISSING>,
+        timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceCheckSummary {
+        evidence.check(missing, timing_issues, electrical_issues)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EvidenceField {
     TargetTriple,
@@ -996,34 +1084,79 @@ mod tests {
         .with_counterpart(Counterpart::KnownGoodSensor("bench sensor"))
     }
 
+    fn sensor_profile() -> HardwareProfile<'static> {
+        HardwareProfile::new(
+            "pico sensor",
+            BoardFamily::RpPico,
+            HardwareRole::Sensor,
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend("PIO0 SM1")
+        .with_target_triple("thumbv6m-none-eabi")
+        .with_data_pin("GP16")
+        .with_interface_circuit("bench rev A")
+        .with_counterpart(Counterpart::KnownGoodRecorder("bench recorder"))
+    }
+
     fn complete_recorder_evidence() -> BringupEvidence<'static> {
-        let mut evidence = BringupEvidence::new(recorder_profile());
-        evidence.git_commit = Some("abc123");
-        evidence.firmware_binary = Some("rp-recorder-smoke");
-        evidence.hal_or_runtime = Some("embassy-rp");
-        evidence.pinout = Some("GP16 data");
-        evidence.wiring = Some("shared ground, current-limited 12 V");
-        evidence.command_sequence = Some("?!, 0!, 0I!, 0M!, 0D0!");
-        evidence.parsed_output = Some("address 0, three values");
-        evidence.scope_captures = Some("scope/rp-recorder");
-        evidence.limitations = Some("known-good sensor lacks high-volume binary");
-        evidence.next_action = Some("run RP sensor mode");
-        evidence.recorder_smoke_summary = Some(RecorderSmokeSummary {
-            attempted: 4,
-            succeeded: 4,
-            skipped: 5,
-        });
-        evidence.timing.recorder_break = Some(BREAK_MIN);
-        evidence.timing.mark_before_command = Some(MARK_BEFORE_COMMAND);
-        evidence.timing.ascii_bit_period = Some(TimingEvidence::expected_bit_period());
-        evidence.timing.recorder_release = Some(RECORDER_RELEASE_MAX);
-        evidence.electrical.transmitter_on_source_resistance_ohms = Some(1_500);
-        evidence.electrical.transmitter_off_resistance_ohms = Some(220_000);
-        evidence.electrical.data_line_marking_mv = Some(0);
-        evidence.electrical.data_line_spacing_mv = Some(5_000);
-        evidence.electrical.data_line_slew_rate_mv_per_us = Some(1_000);
-        evidence.electrical.loaded_bus_power_mv = Some(12_000);
-        evidence
+        BringupEvidence::new(recorder_profile())
+            .with_git_commit("abc123")
+            .with_firmware_binary("rp-recorder-smoke")
+            .with_hal_or_runtime("embassy-rp")
+            .with_pinout("GP16 data")
+            .with_wiring("shared ground, current-limited 12 V")
+            .with_command_sequence("?!, 0!, 0I!, 0M!, 0D0!")
+            .with_parsed_output("address 0, three values")
+            .with_scope_captures("scope/rp-recorder")
+            .with_limitations("known-good sensor lacks high-volume binary")
+            .with_next_action("run RP sensor mode")
+            .with_recorder_smoke_summary(RecorderSmokeSummary {
+                attempted: 4,
+                succeeded: 4,
+                skipped: 5,
+            })
+            .with_timing(TimingEvidence {
+                recorder_break: Some(BREAK_MIN),
+                mark_before_command: Some(MARK_BEFORE_COMMAND),
+                ascii_bit_period: Some(TimingEvidence::expected_bit_period()),
+                recorder_release: Some(RECORDER_RELEASE_MAX),
+                ..TimingEvidence::default()
+            })
+            .with_electrical(complete_electrical_evidence())
+    }
+
+    fn complete_sensor_evidence() -> BringupEvidence<'static> {
+        BringupEvidence::new(sensor_profile())
+            .with_git_commit("def456")
+            .with_firmware_binary("rp-sensor-smoke")
+            .with_hal_or_runtime("embassy-rp")
+            .with_pinout("GP16 data")
+            .with_wiring("shared ground, current-limited 12 V")
+            .with_command_sequence("0!, 0I!, ?!, 0M!, 0D0!")
+            .with_parsed_output("known-good recorder accepted demo sensor")
+            .with_scope_captures("scope/rp-sensor")
+            .with_limitations("bench-only single-drop harness")
+            .with_next_action("run cross-board recorder/sensor pair")
+            .with_timing(TimingEvidence {
+                detected_break: Some(BREAK_MIN),
+                detected_idle_before_command: Some(MARK_BEFORE_COMMAND),
+                mark_before_response: Some(MARK_BEFORE_RESPONSE),
+                response_start_latency: Some(RESPONSE_START_MAX),
+                sensor_release: Some(SENSOR_RELEASE_MAX),
+                ..TimingEvidence::default()
+            })
+            .with_electrical(complete_electrical_evidence())
+    }
+
+    fn complete_electrical_evidence() -> ElectricalEvidence {
+        ElectricalEvidence {
+            transmitter_on_source_resistance_ohms: Some(1_500),
+            transmitter_off_resistance_ohms: Some(220_000),
+            data_line_marking_mv: Some(0),
+            data_line_spacing_mv: Some(5_000),
+            data_line_slew_rate_mv_per_us: Some(1_000),
+            loaded_bus_power_mv: Some(12_000),
+        }
     }
 
     #[test]
@@ -1123,18 +1256,7 @@ mod tests {
 
     #[test]
     fn sensor_evidence_requires_break_idle_response_and_release_timing() {
-        let profile = HardwareProfile::new(
-            "pico sensor",
-            BoardFamily::RpPico,
-            HardwareRole::Sensor,
-            "sdi12-adapter-embassy-rp",
-        )
-        .with_backend("PIO0 SM1")
-        .with_target_triple("thumbv6m-none-eabi")
-        .with_data_pin("GP16")
-        .with_interface_circuit("bench rev A")
-        .with_counterpart(Counterpart::KnownGoodRecorder("bench recorder"));
-        let evidence = BringupEvidence::new(profile);
+        let evidence = BringupEvidence::new(sensor_profile());
         let mut missing = Vec::<EvidenceField, 32>::new();
 
         evidence.missing_required_fields(&mut missing);
@@ -1145,6 +1267,48 @@ mod tests {
         assert!(missing.contains(&EvidenceField::ResponseStartLatency));
         assert!(missing.contains(&EvidenceField::SensorReleaseTiming));
         assert!(!missing.contains(&EvidenceField::RecorderSmokeSummary));
+    }
+
+    #[test]
+    fn sensor_hil_case_checks_complete_sensor_evidence() {
+        let case = SensorHilCase::new(sensor_profile());
+        let evidence = complete_sensor_evidence();
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+
+        let summary = case.check_evidence(&evidence, &mut missing, &mut timing, &mut electrical);
+
+        assert!(summary.passed());
+        assert!(missing.is_empty());
+        assert!(timing.is_empty());
+        assert!(electrical.is_empty());
+    }
+
+    #[test]
+    fn sensor_hil_case_reports_sensor_timing_limit_failures() {
+        let case = SensorHilCase::new(sensor_profile());
+        let mut evidence = complete_sensor_evidence();
+        evidence.timing.response_start_latency =
+            Some(RESPONSE_START_MAX.saturating_add(Duration::from_micros(1)));
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+
+        let summary = case.check_evidence(&evidence, &mut missing, &mut timing, &mut electrical);
+
+        assert_eq!(
+            summary,
+            EvidenceCheckSummary {
+                missing_required_fields: 0,
+                timing_limit_issues: 1,
+                electrical_limit_issues: 0,
+            }
+        );
+        assert!(matches!(
+            timing[0],
+            TimingLimitIssue::ResponseStartTooLate { .. }
+        ));
     }
 
     #[test]

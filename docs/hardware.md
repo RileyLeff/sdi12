@@ -208,6 +208,9 @@ For recorder smoke runs, prefer checking the record through
 the exact smoke options and returns one summary for missing fields, timing limit
 issues, and electrical limit issues; for example, a full smoke run that includes
 high-volume binary also requires a captured 8N1 binary bit period.
+For responder bring-up, use `SensorHilCase::check_evidence` to require detected
+break timing, detected idle timing, response mark, first-byte latency, release
+timing, and the same electrical measurements.
 
 If a subtask reaches this checklist and cannot proceed without hardware, it is
 a valid stopping point for that adapter only. Core protocol, fake-time state
