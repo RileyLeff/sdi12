@@ -67,6 +67,21 @@ mod firmware {
     const SYSTEM_CLOCK_HZ: u32 = 125_000_000;
     const SDI12_DATA_PIN: &str = "GP16";
     const SMOKE_BUFFER_BYTES: usize = 256;
+    #[cfg(all(
+        feature = "firmware-rp2040-recorder",
+        not(feature = "firmware-rp235x-recorder")
+    ))]
+    const RP_CHIP: &str = "RP2040";
+    #[cfg(all(
+        feature = "firmware-rp235x-recorder",
+        not(feature = "firmware-rp2040-recorder")
+    ))]
+    const RP_CHIP: &str = "RP235x";
+    #[cfg(all(
+        feature = "firmware-rp2040-recorder",
+        feature = "firmware-rp235x-recorder"
+    ))]
+    const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
     async fn main(spawner: Spawner) {
@@ -96,7 +111,7 @@ mod firmware {
             timing,
         );
         let address = Address::zero();
-        let options = RecorderSmokeOptions::standard(address);
+        let options = RecorderSmokeOptions::full(address);
         let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut buffer = Vec::<u8, SMOKE_BUFFER_BYTES>::new();
         let mut recorder = AsyncRecorder::new(bus);
@@ -122,8 +137,8 @@ mod firmware {
         }
 
         info!(
-            "starting RP2040 SDI-12 recorder smoke on {=str} with PIO0 SM0/SM1/SM2",
-            SDI12_DATA_PIN
+            "starting {=str} SDI-12 recorder smoke on {=str} with PIO0 SM0/SM1/SM2",
+            RP_CHIP, SDI12_DATA_PIN
         );
 
         match run_async_recorder_smoke(&mut recorder, options, &mut buffer, &mut observer).await {

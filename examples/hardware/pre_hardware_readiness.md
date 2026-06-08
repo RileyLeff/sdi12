@@ -247,7 +247,7 @@ building blocks and can be measured directly. Start the board binary from:
 The first board binary should be `rp_pico_waveform` with no real sensor
 attached. Use it to measure break, mark, 7E1 ASCII, 8N1 binary, and release
 behavior through the interface circuit. After that, run `rp_pico_recorder` with
-`RecorderSmokeOptions::standard` against `rp_pico_sensor` on a second owned
+`RecorderSmokeOptions::full` against `rp_pico_sensor` on a second owned
 Pico-family board. Use Campbell/logger or field-sensor tests only after the
 owned board-to-board path is stable and measured.
 

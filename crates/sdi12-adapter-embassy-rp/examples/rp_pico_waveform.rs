@@ -51,6 +51,21 @@ mod firmware {
     const SDI12_DATA_PIN: &str = "GP16";
     const ASCII_PATTERN: &[u8] = b"0I!\r\n";
     const BINARY_PATTERN: &[u8] = &[0x00, 0x55, 0xaa, 0xff];
+    #[cfg(all(
+        feature = "firmware-rp2040-waveform",
+        not(feature = "firmware-rp235x-waveform")
+    ))]
+    const RP_CHIP: &str = "RP2040";
+    #[cfg(all(
+        feature = "firmware-rp235x-waveform",
+        not(feature = "firmware-rp2040-waveform")
+    ))]
+    const RP_CHIP: &str = "RP235x";
+    #[cfg(all(
+        feature = "firmware-rp2040-waveform",
+        feature = "firmware-rp235x-waveform"
+    ))]
+    const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
     async fn main(_spawner: Spawner) {
@@ -71,8 +86,8 @@ mod firmware {
         );
 
         info!(
-            "starting RP2040 SDI-12 waveform diagnostic on {=str} with PIO0 SM0/SM1/SM2",
-            SDI12_DATA_PIN
+            "starting {=str} SDI-12 waveform diagnostic on {=str} with PIO0 SM0/SM1/SM2",
+            RP_CHIP, SDI12_DATA_PIN
         );
         info!("ASCII pattern is 0I! followed by CR LF");
         info!("binary pattern is 00 55 aa ff");

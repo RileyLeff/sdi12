@@ -50,6 +50,18 @@ mod firmware {
     const COMMAND_BUFFER_BYTES: usize = 16;
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
+    #[cfg(all(
+        feature = "firmware-rp2040-sensor",
+        not(feature = "firmware-rp235x-sensor")
+    ))]
+    const RP_CHIP: &str = "RP2040";
+    #[cfg(all(
+        feature = "firmware-rp235x-sensor",
+        not(feature = "firmware-rp2040-sensor")
+    ))]
+    const RP_CHIP: &str = "RP235x";
+    #[cfg(all(feature = "firmware-rp2040-sensor", feature = "firmware-rp235x-sensor"))]
+    const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
     async fn main(spawner: Spawner) {
@@ -104,8 +116,8 @@ mod firmware {
         }
 
         info!(
-            "starting RP2040 SDI-12 demo sensor on {=str} with PIO0 SM0/SM1/SM2/SM3",
-            SDI12_DATA_PIN
+            "starting {=str} SDI-12 demo sensor on {=str} with PIO0 SM0/SM1/SM2/SM3",
+            RP_CHIP, SDI12_DATA_PIN
         );
 
         loop {
