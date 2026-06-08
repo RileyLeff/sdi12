@@ -548,6 +548,7 @@ dependencies = [
  "heapless",
  "sdi12-adapter-bitbang",
  "sdi12-adapter-embedded-io",
+ "sdi12-adapter-gpio",
  "sdi12-adapter-linux-gpio",
  "sdi12-adapter-packed-uart",
  "sdi12-adapter-rppal",
@@ -578,13 +579,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdi12-adapter-gpio"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal",
+ "sdi12-bus",
+ "sdi12-core",
+]
+
+[[package]]
 name = "sdi12-adapter-linux-gpio"
 version = "0.1.0"
 dependencies = [
  "gpiocdev",
  "heapless",
+ "sdi12-adapter-gpio",
  "sdi12-bus",
- "sdi12-core",
  "sdi12-recorder",
 ]
 

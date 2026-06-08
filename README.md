@@ -22,8 +22,12 @@ Apache-2.0, at your option.
   for host-side experiments.
 - `sdi12-adapter-embedded-io`: byte-stream adapter over `embedded-io` traits
   for transports that do not expose SDI-12 line control.
+- `sdi12-adapter-gpio`: generic semantic GPIO bus over line-control and timer
+  backends, with fake-time coverage for break, idle, release, 7E1, and 8N1
+  behavior.
 - `sdi12-adapter-linux-gpio`: best-effort Linux GPIO bit-banged adapter for
-  SBC recorder experiments and hardware validation work.
+  SBC recorder experiments and hardware validation work, built on the generic
+  GPIO bus.
 - `sdi12-adapter-packed-uart`: adapter wrapper for carrying SDI-12 7E1 ASCII
   over raw 8N1 UART byte transports.
 - `sdi12-adapter-rppal`: Raspberry Pi GPIO adapter over `rppal`, reusing the
@@ -43,7 +47,7 @@ Defaults are intentionally empty. Common facade features:
 - `async`: forward async bus traits, `AsyncRecorder`, and async responder
   runtime methods when combined with `recorder` or `sensor`.
 - `serde`, `defmt`: forward optional ecosystem integrations.
-- `bitbang`, `embedded-io`, `linux-gpio`, `packed-uart`, `rppal`,
+- `bitbang`, `embedded-io`, `gpio`, `gpio-embedded-hal`, `linux-gpio`, `packed-uart`, `rppal`,
   `serialport`: opt-in adapter re-exports.
 
 Chip-specific adapters will land as opt-in crates/features rather than default
@@ -94,9 +98,10 @@ bus types cannot call the high-level recorder/responder APIs.
 
 See `SPEC_COMPLIANCE.md` for the living spec-parity matrix and
 `implementation_plan.md` for the remaining implementation plan. See
-`docs/hardware.md` for electrical-interface assumptions and hardware validation
-checklists, and `docs/sensor_handler_contract.md` for obligations owned by
-sensor application code. See `docs/platform_validation.md` for hardware
+`docs/adapter_capabilities.md` for byte-stream versus full-bus adapter
+boundaries, `docs/hardware.md` for electrical-interface assumptions and hardware
+validation checklists, and `docs/sensor_handler_contract.md` for obligations
+owned by sensor application code. See `docs/platform_validation.md` for hardware
 checkpoints for Linux, Raspberry Pi, Embassy, and ESP adapters.
 
 ## Examples

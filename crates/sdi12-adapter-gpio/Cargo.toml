@@ -1,0 +1,17 @@
+[package]
+name = "sdi12-adapter-gpio"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Generic semantic GPIO SDI-12 bus adapter over line-control and timer backends"
+
+[features]
+default = []
+std = []
+embedded-hal = ["dep:embedded-hal"]
+
+[dependencies]
+embedded-hal = { workspace = true, optional = true }
+sdi12-bus.workspace = true
+sdi12-core.workspace = true

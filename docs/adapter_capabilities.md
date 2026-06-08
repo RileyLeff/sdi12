@@ -1,0 +1,44 @@
+# SDI-12 Adapter Capability Matrix
+
+This matrix describes what each adapter can honestly provide. It is intentionally
+conservative: a transport is not a complete SDI-12 bus unless it can satisfy the
+traits needed by the recorder or responder workflow being used.
+
+Compile-time trait bounds enforce many of these distinctions. The docs call them
+out because names like "serial" and "GPIO" can otherwise sound more complete
+than they are.
+
+## Capability Legend
+
+- `Byte I/O`: can read and/or write framed bytes.
+- `Break gen`: can generate recorder breaks.
+- `Break detect`: can observe responder wake breaks.
+- `Idle detect`: can observe marking idle runs.
+- `Release`: can release or otherwise hand off the line after transmission.
+- `Frame switch`: can represent 7E1 ASCII and 8N1 binary modes.
+- `Hardware proof`: can only be claimed after measurement on the target circuit.
+
+## Matrix
+
+| Adapter | Primary role | Byte I/O | Break gen | Break detect | Idle detect | Release | Frame switch | Hardware proof boundary |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `sdi12-adapter-embedded-io` | Byte-stream transport | yes | no | no | no | no | byte-stream only | Must be composed with line-control, timing, and timeout capabilities before use as SDI-12. |
+| `sdi12-adapter-packed-uart` | 7E1-over-8N1 wrapper | delegates | delegates | delegates | delegates | delegates | yes | Inner bus must provide real SDI-12 line and timing behavior. |
+| `sdi12-adapter-bitbang` | Generic TX GPIO | write only | yes | no | no | drive-marking only | yes | Recorder transmit waveforms are fake-time tested; receive, break/idle detection, and true release need another backend. |
+| `sdi12-adapter-gpio` | Generic semantic GPIO bus | yes | yes | yes | yes | backend-defined | yes | Full logical behavior is fake-time tested; electrical timing and true high-Z release depend on the supplied `SemanticLine` and `Timer`. |
+| `sdi12-adapter-linux-gpio` | Linux `gpiocdev` backend | via generic GPIO | via generic GPIO | via generic GPIO | via generic GPIO | input or drive-marking | via generic GPIO | Linux userspace scheduling, line release, and electrical behavior must be measured on the target SBC/interface circuit. |
+| `sdi12-adapter-rppal` | Raspberry Pi GPIO backend | via generic GPIO | via generic GPIO | via generic GPIO | via generic GPIO | input or drive-marking | via generic GPIO | Raspberry Pi Linux timing and electrical behavior must be measured on the target board/interface circuit. |
+| `sdi12-adapter-serialport` | Host recorder through SDI-12 serial interface | yes | host break request | no generic support | no generic support | adapter/driver-defined | yes | Requires an external SDI-12 serial interface that proves break, release, negative logic, and electrical behavior. |
+
+## Practical Rules
+
+- A recorder path needs `SetFrameMode`, `DriveLine`, `ReleaseLine`, `SendBreak`,
+  `Delay`, `WriteByte`, `ReadByte`, and `Flush`.
+- A responder path additionally needs `WaitForEvent`, `DetectBreak`, and
+  `DetectIdle`.
+- A plain UART, USB serial dongle, or `embedded-io` stream is not a complete
+  SDI-12 transport by itself.
+- A GPIO adapter is only as real as its release behavior, sampling jitter, timer
+  precision, and external line interface.
+- Hardware validation should measure break duration, bit periods, response
+  timing, line release, voltage levels, source/release resistance, and slew rate.

@@ -34,9 +34,11 @@ Validation procedure:
 
 Current confidence:
 
-- `sdi12-adapter-linux-gpio` compiles on host platforms and has fake-time tests
-  for semantic GPIO drive/release, 7E1 transmit, 7E1 receive, parity/framing
-  event mapping, and break/idle duration measurement.
+- `sdi12-adapter-gpio` has fake-time tests for semantic GPIO drive/release, 7E1
+  transmit, 7E1 receive, parity/framing event mapping, and break/idle duration
+  measurement.
+- `sdi12-adapter-linux-gpio` compiles on host platforms as a Linux `gpiocdev`
+  backend over the generic GPIO bus.
 - The Linux `gpiocdev` backend is implemented behind `cfg(target_os = "linux")`
   and includes a recorder hardware example.
 - Linux userspace scheduling and GPIO edge timing are not yet proven.
@@ -61,23 +63,23 @@ Tooling:
 
 - Rust stable on the Pi or cross-compile target.
 - `sdi12-adapter-rppal`, which adapts `rppal::gpio::IoPin` to the shared
-  `sdi12-adapter-linux-gpio` semantic bus.
+  `sdi12-adapter-gpio` semantic bus.
 
 Validation procedure:
 
-1. Wrap an `rppal` output pin with `BitBangTxBus`.
+1. Open an `RppalBus` through `sdi12-adapter-rppal`.
 2. Measure 1200-baud bit periods for `a!` and `aD0!` writes.
-3. Measure break duration and release/idle behavior.
-4. Communicate with a real sensor using a serial or GPIO-assisted receive path.
+3. Measure break duration, input release, and idle behavior.
+4. Communicate with a real sensor using the shared generic GPIO receive path.
 5. Decide whether the adapter is recorder-only or can support best-effort
    responder mode.
 
 Current confidence:
 
 - `sdi12-adapter-rppal` exists as a thin `rppal` GPIO line backend over the
-  shared Linux GPIO bus.
-- The shared Linux GPIO bus has fake-time tests for transmit, receive,
-  parity/framing event mapping, and break/idle duration measurement.
+  shared generic GPIO bus.
+- `sdi12-adapter-gpio` has fake-time tests for transmit, receive,
+  parity/framing event mapping, release, and break/idle duration measurement.
 - Pi userspace timing and receive strategy require hardware measurement.
 
 Resume criteria:

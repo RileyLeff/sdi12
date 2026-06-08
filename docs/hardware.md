@@ -131,13 +131,32 @@ Responder mode on a non-real-time OS should be considered unvalidated until the
 target hardware and driver prove break detection, idle detection, response
 latency, and release timing.
 
+## Generic GPIO Adapters
+
+The `sdi12-adapter-gpio` crate contains the reusable semantic GPIO bus. It is
+generic over a `SemanticLine` that can drive, release, and sample SDI-12
+`LineState` values, plus a `Timer` that can delay and report monotonic time.
+This lets Linux GPIO, MCU GPIO/timer code, and target-specific peripheral shims
+share the same logical SDI-12 bit timing, break/idle detection, 7E1
+packing/unpacking, and 8N1 binary behavior.
+
+The generic crate does not prove the physical line. A backend must still prove
+that its release operation really releases the bus, that sampling jitter is
+within bounds, and that the external circuit handles negative logic, source
+resistance, release resistance, voltage levels, slew rate, and protection.
+
+The optional `embedded-hal` helper intentionally implements release by driving
+the marking state because portable `embedded-hal` GPIO traits do not expose
+direction switching or high impedance. Use it only with circuits where driving
+marking is the intended released/idle behavior. For true high-Z release, write a
+target-specific `SemanticLine` backend.
+
 ## Linux GPIO Adapters
 
 The `sdi12-adapter-linux-gpio` crate is intended for full Linux boards that can
-access a GPIO line through the GPIO character device. Its core bus is generic
-over a semantic line backend so tests can verify SDI-12 frame timing without
-hardware. On Linux, the crate includes a `gpiocdev` backend that can reconfigure
-the line as output for marking/spacing and as input for release.
+access a GPIO line through the GPIO character device. It provides a `gpiocdev`
+backend for `sdi12-adapter-gpio` that can reconfigure the line as output for
+marking/spacing and as input for release.
 
 The `sdi12-adapter-rppal` crate provides the Raspberry Pi-specific version of
 that backend by adapting `rppal::gpio::IoPin` to the same semantic line trait.

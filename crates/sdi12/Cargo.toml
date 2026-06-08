@@ -17,6 +17,7 @@ std = [
     "sdi12-sensor?/std",
     "sdi12-adapter-bitbang?/std",
     "sdi12-adapter-embedded-io?/std",
+    "sdi12-adapter-gpio?/std",
     "sdi12-adapter-linux-gpio?/std",
     "sdi12-adapter-packed-uart?/std",
     "sdi12-adapter-rppal?/std",
@@ -35,9 +36,11 @@ recorder = ["dep:sdi12-recorder"]
 sensor = ["dep:sdi12-sensor"]
 bitbang = ["dep:sdi12-adapter-bitbang"]
 embedded-io = ["dep:sdi12-adapter-embedded-io"]
-linux-gpio = ["std", "dep:sdi12-adapter-linux-gpio"]
+gpio = ["dep:sdi12-adapter-gpio"]
+gpio-embedded-hal = ["gpio", "sdi12-adapter-gpio/embedded-hal"]
+linux-gpio = ["std", "gpio", "dep:sdi12-adapter-linux-gpio"]
 packed-uart = ["dep:sdi12-adapter-packed-uart"]
-rppal = ["std", "dep:sdi12-adapter-rppal"]
+rppal = ["std", "linux-gpio", "dep:sdi12-adapter-rppal"]
 serialport = ["std", "dep:sdi12-adapter-serialport"]
 
 [dependencies]
@@ -47,6 +50,7 @@ sdi12-recorder = { workspace = true, optional = true }
 sdi12-sensor = { workspace = true, optional = true }
 sdi12-adapter-bitbang = { workspace = true, optional = true }
 sdi12-adapter-embedded-io = { workspace = true, optional = true }
+sdi12-adapter-gpio = { workspace = true, optional = true }
 sdi12-adapter-linux-gpio = { workspace = true, optional = true }
 sdi12-adapter-packed-uart = { workspace = true, optional = true }
 sdi12-adapter-rppal = { workspace = true, optional = true }
