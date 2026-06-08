@@ -101,6 +101,44 @@ pub fn recorder_command_start_indices(trace: &Trace, command: &[u8]) -> std::vec
         .collect()
 }
 
+pub fn assert_recorder_break_between_command_starts(
+    trace: &Trace,
+    first_command: &[u8],
+    second_command: &[u8],
+) {
+    let first = recorder_command_start_indices(trace, first_command)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| {
+            panic!(
+                "recorder command {:?} should be present\n{}",
+                String::from_utf8_lossy(first_command),
+                trace.pretty()
+            )
+        });
+    let second = recorder_command_start_indices(trace, second_command)
+        .into_iter()
+        .find(|index| *index > first)
+        .unwrap_or_else(|| {
+            panic!(
+                "recorder command {:?} should appear after {:?}\n{}",
+                String::from_utf8_lossy(second_command),
+                String::from_utf8_lossy(first_command),
+                trace.pretty()
+            )
+        });
+
+    assert!(
+        trace.events()[first + 1..second]
+            .iter()
+            .any(|event| matches!(event, TraceEvent::BreakDelivered { from: 0, .. })),
+        "recorder should send a break between {:?} and {:?}\n{}",
+        String::from_utf8_lossy(first_command),
+        String::from_utf8_lossy(second_command),
+        trace.pretty()
+    );
+}
+
 pub fn byte_completed_time(trace: &Trace, index: usize) -> sdi12_bus::Duration {
     match trace.events().get(index) {
         Some(TraceEvent::ByteCompleted { at, .. }) => *at,

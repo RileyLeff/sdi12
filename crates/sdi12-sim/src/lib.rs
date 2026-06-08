@@ -1131,11 +1131,11 @@ impl Inner {
 
     fn deliver_line_event(&mut self, from: usize, event: BusEvent) {
         for (endpoint, state) in self.endpoints.iter_mut().enumerate() {
-            if endpoint == from && self.self_echo == SelfEchoMode::Suppress {
-                continue;
-            }
             if matches!(event, BusEvent::Break(_)) {
                 state.inbox.clear();
+            }
+            if endpoint == from && self.self_echo == SelfEchoMode::Suppress {
+                continue;
             }
             state.inbox.push_back(InboxEvent {
                 event,

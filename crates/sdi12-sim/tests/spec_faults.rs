@@ -1,5 +1,6 @@
 mod support;
 
+use sdi12_bus::{INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW};
 use sdi12_core::Address;
 use sdi12_sim::scaffold::StaticSensor;
 use sdi12_sim::{
@@ -28,7 +29,10 @@ fn run_seeded_delay_fault_projection() -> sdi12_sim::TraceProjection {
         let identification = recorder.identify(address, &mut buf).await?;
         Ok::<_, SimError>(identification.vendor.to_owned())
     });
-    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert_eq!(
+        vendor.unwrap_or_else(|error| panic!("{error:?}\n{}", sim.trace().pretty())),
+        "SDI12SIM"
+    );
 
     let projection = sim.trace().semantic();
     assert!(
@@ -72,12 +76,46 @@ fn spec_7_2_no_response_fault_retries_without_stalling() {
         Ok::<_, SimError>(identification.vendor.to_owned())
     });
 
-    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert_eq!(
+        vendor.unwrap_or_else(|error| panic!("{error:?}\n{}", sim.trace().pretty())),
+        "SDI12SIM"
+    );
     let trace = sim.trace();
     assert!(count_endpoint_byte_sequence(&trace, 0, b"0I!") >= 2);
     assert!(trace.semantic().events.iter().any(|event| matches!(
         event,
         SemanticTraceEvent::Fault(1, _, SemanticFault::ForceTimeout)
+    )));
+}
+
+#[test]
+fn spec_7_2_inter_character_timeout_retries_without_stalling() {
+    let address = Address::zero();
+    let delay = RECORDER_FLOWCHART_RETRY_WINDOW
+        .as_micros()
+        .saturating_add(INTER_CHARACTER_MAX.as_micros())
+        .saturating_add(1);
+    let mut ident_buf = heapless::Vec::<u8, 64>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .faults(FaultPlan::new().on_byte_value_from(1, b'\n', Fault::DelayByte { micros: delay }))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        let identification = recorder.identify(address, &mut ident_buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(
+        vendor.unwrap_or_else(|error| panic!("{error:?}\n{}", sim.trace().pretty())),
+        "SDI12SIM"
+    );
+    let trace = sim.trace();
+    assert!(count_endpoint_byte_sequence(&trace, 0, b"0I!") >= 2);
+    assert!(trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::DelayByte(actual)) if *actual == delay
     )));
 }
 

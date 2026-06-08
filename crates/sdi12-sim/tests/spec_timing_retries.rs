@@ -1,8 +1,10 @@
 mod support;
 
 use sdi12_bus::{
-    AsyncBus, AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncMonotonicClock, Duration,
-    IDLE_BEFORE_BREAK_REQUIRED, MARK_BEFORE_COMMAND, RETRY_RESPONSE_WAIT_MIN,
+    AsyncBus, AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncMonotonicClock,
+    AsyncReadByte, AsyncReleaseLine, BREAK_RECOGNIZE_NEVER_BELOW_US, BusEvent, Duration, FrameMode,
+    IDLE_BEFORE_BREAK_REQUIRED, LineState, MARK_BEFORE_COMMAND, RESPONSE_START_MAX,
+    RETRY_RESPONSE_WAIT_MIN, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{Address, MeasurementKind};
 use sdi12_sim::scaffold::StaticSensor;
@@ -11,7 +13,7 @@ use sdi12_sim::{
     Simulation, Trace, TraceEvent,
 };
 
-use support::assertions::assert_recorder_command_bytes;
+use support::assertions::{assert_recorder_command_bytes, count_endpoint_response_lines};
 use support::traces::{
     byte_completed_time, count_breaks_from, find_service_request_lf_index_where,
     recorder_command_start_indices, service_request_lf_index_where,
@@ -47,6 +49,160 @@ fn spec_7_0_break_and_idle_waits_are_timeout_bounded_by_virtual_time() {
             Duration::from_millis(7)
         )
     );
+}
+
+#[test]
+fn spec_7_0_short_break_and_missing_mark_are_ignored_then_valid_command_recovers() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        AsyncDriveLine::drive_line(recorder.bus_mut(), LineState::Spacing).await?;
+        AsyncDelay::delay(
+            recorder.bus_mut(),
+            Duration::from_micros(BREAK_RECOGNIZE_NEVER_BELOW_US.saturating_sub(1)),
+        )
+        .await?;
+        AsyncReleaseLine::release_line(recorder.bus_mut()).await?;
+
+        AsyncBus::send_break(recorder.bus_mut()).await?;
+        AsyncBus::write_all(recorder.bus_mut(), FrameMode::Ascii7E1, b"0I!").await?;
+        AsyncReleaseLine::release_line(recorder.bus_mut()).await?;
+        let response = AsyncReadByte::read_event(recorder.bus_mut(), RESPONSE_START_MAX).await?;
+        assert_eq!(response, BusEvent::Timeout);
+
+        let identification = recorder.identify(address, &mut buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert!(
+        sim.trace().events().iter().any(|event| matches!(
+            event,
+            TraceEvent::BreakDelivered { from: 0, duration, .. }
+                if *duration < Duration::from_micros(BREAK_RECOGNIZE_NEVER_BELOW_US)
+        )),
+        "trace should include a recorder short break below the guaranteed-ignore threshold\n{}",
+        sim.trace().pretty()
+    );
+}
+
+#[test]
+fn spec_sensor_flowchart_command_start_timeout_returns_to_standby() {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(StaticSensor::minimal(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let vendor: Result<String, SimError> = sim.run(async |recorder| {
+        AsyncBus::send_break(recorder.bus_mut()).await?;
+        AsyncBus::mark_before_command(recorder.bus_mut()).await?;
+        AsyncDelay::delay(recorder.bus_mut(), SENSOR_WAKE_MAX).await?;
+        AsyncReleaseLine::release_line(recorder.bus_mut()).await?;
+        let response = AsyncReadByte::read_event(recorder.bus_mut(), RESPONSE_START_MAX).await?;
+        assert_eq!(response, BusEvent::Timeout);
+
+        let identification = recorder.identify(address, &mut buf).await?;
+        Ok::<_, SimError>(identification.vendor.to_owned())
+    });
+
+    assert_eq!(vendor.unwrap(), "SDI12SIM");
+    assert!(count_breaks_from(&sim.trace(), 0) >= 2);
+}
+
+#[test]
+fn spec_4_4_5_immediate_measurement_forbids_service_request() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+2.46"])
+        .unwrap();
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+2.46".to_owned()]);
+    assert_eq!(count_endpoint_response_lines(&sim.trace(), 1, b"0"), 0);
+}
+
+#[test]
+fn spec_4_4_5_service_request_is_one_shot_and_can_emit_before_latest_safe() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+8.8"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor_with_service_request_readiness(
+            sensor,
+            ServiceRequestReadiness::ReadyAfter(Duration::from_millis(250)),
+        )
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .await?;
+        AsyncDelay::delay(recorder.bus_mut(), Duration::from_millis(1_100)).await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    assert_eq!(values.unwrap(), vec!["+8.8".to_owned()]);
+    let trace = sim.trace();
+    let status_lf = first_sensor_lf_index(&trace, 1);
+    let status_lf_at = byte_completed_time(&trace, status_lf);
+    let service_request_lf = service_request_lf_index_where(
+        &trace,
+        1,
+        address,
+        |at| at >= status_lf_at.saturating_add(Duration::from_millis(250)),
+        "ReadyAfter should schedule a service request no earlier than readiness",
+    );
+    assert!(
+        byte_completed_time(&trace, service_request_lf)
+            <= status_lf_at.saturating_add(Duration::from_millis(1_000))
+    );
+    assert_eq!(count_endpoint_response_lines(&trace, 1, b"0"), 1);
 }
 
 #[test]
@@ -100,6 +256,32 @@ fn spec_4_4_5_delayed_measurement_waits_for_service_request_then_uses_no_break_d
         .find(|index| *index > service_request_lf)
         .expect("recorder should issue D0 after service request");
     assert_no_recorder_break_between(&trace, service_request_lf, d0_start);
+}
+
+#[test]
+fn spec_4_4_12_delayed_crc_measurement_shares_service_request_no_break_path() {
+    let address = Address::zero();
+    let (values, trace) = collect_delayed_kind(
+        MeasurementKind::Measurement {
+            index: 0,
+            crc: true,
+        },
+        address,
+    );
+
+    assert_eq!(values, vec!["+7.7".to_owned()]);
+    assert_recorder_command_bytes(&trace, b"0MC!");
+    assert_service_request_then_breakless_d0(&trace, address);
+}
+
+#[test]
+fn spec_4_4_11_delayed_verification_shares_service_request_no_break_path() {
+    let address = Address::zero();
+    let (values, trace) = collect_delayed_kind(MeasurementKind::Verification, address);
+
+    assert_eq!(values, vec!["+7.7".to_owned()]);
+    assert_recorder_command_bytes(&trace, b"0V!");
+    assert_service_request_then_breakless_d0(&trace, address);
 }
 
 #[test]
@@ -328,6 +510,47 @@ fn recorder_command_stop_index(trace: &Trace, start: usize, command_len: usize) 
                 trace.pretty()
             )
         })
+}
+
+fn collect_delayed_kind(kind: MeasurementKind, address: Address) -> (Vec<String>, Trace) {
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+7.7"])
+        .unwrap()
+        .with_measurement_delay(1);
+    let mut buf = heapless::Vec::<u8, 96>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<String>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_ascii::<4, 4, 96>(address, kind, &mut buf)
+            .await?;
+        Ok::<_, SimError>(
+            data.values
+                .iter()
+                .map(|value| value.as_str().to_owned())
+                .collect(),
+        )
+    });
+
+    (values.unwrap(), sim.trace())
+}
+
+fn assert_service_request_then_breakless_d0(trace: &Trace, address: Address) {
+    let service_request_lf = service_request_lf_index_where(
+        trace,
+        1,
+        address,
+        |at| at.as_micros() > 500_000,
+        "delayed command should emit a service request frame",
+    );
+    let d0_start = recorder_command_start_indices(trace, b"0D0!")
+        .into_iter()
+        .find(|index| *index > service_request_lf)
+        .expect("recorder should issue D0 after service request");
+    assert_no_recorder_break_between(trace, service_request_lf, d0_start);
 }
 
 fn service_request_d0_break_count_after(delay: Duration) -> usize {

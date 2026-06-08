@@ -10,6 +10,7 @@ use support::assertions::{
 use support::sensors::{
     EmptyDataAfterStatusSensor, FragmentingMeasurementSensor, UnderDeliveringMeasurementSensor,
 };
+use support::traces::assert_recorder_break_between_command_starts;
 
 #[test]
 fn spec_4_4_5_immediate_measurement_collects_d0_inside_no_break_window() {
@@ -89,6 +90,7 @@ fn spec_4_4_8_fragmented_ordinary_data_preserves_order_across_d_commands() {
     assert_recorder_command_bytes(&trace, b"0D0!");
     assert_recorder_command_bytes(&trace, b"0D1!");
     assert_recorder_command_bytes(&trace, b"0D2!");
+    assert_recorder_break_between_command_starts(&trace, b"0D0!", b"0D1!");
 }
 
 #[test]

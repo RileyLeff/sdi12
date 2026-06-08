@@ -1,9 +1,11 @@
 mod support;
 
-use sdi12_bus::AsyncDelay;
+use sdi12_bus::{AsyncDelay, MARK_BEFORE_RESPONSE};
 use sdi12_core::Address;
 use sdi12_sim::scaffold::StaticSensor;
-use sdi12_sim::{SelfEchoMode, SemanticBusEvent, SemanticTraceEvent, SimError, Simulation, Trace};
+use sdi12_sim::{
+    SelfEchoMode, SemanticBusEvent, SemanticTraceEvent, SimError, Simulation, Trace, TraceEvent,
+};
 
 use support::assertions::{
     assert_endpoint_read_byte, assert_endpoint_silent, assert_recorder_command_bytes,
@@ -28,6 +30,7 @@ fn spec_4_4_1_acknowledge_active_returns_address_only_response() {
     let trace = sim.trace();
     assert_recorder_command_bytes(&trace, b"0!");
     assert_eq!(bytes_from_endpoint(&trace, 1), b"0\r\n");
+    assert_mark_before_first_sensor_response(&trace, 1);
 }
 
 #[test]
@@ -215,6 +218,33 @@ fn spec_4_3_extended_addresses_work_in_real_recorder_responder_conversations() {
     assert_eq!(
         vendors.unwrap(),
         ("SDI12SIM".to_owned(), "SDI12SIM".to_owned())
+    );
+}
+
+fn assert_mark_before_first_sensor_response(trace: &Trace, endpoint: usize) {
+    let first_response = trace
+        .events()
+        .iter()
+        .position(
+            |event| matches!(event, TraceEvent::ByteStarted { from, .. } if *from == endpoint),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "endpoint {endpoint} should start a response byte\n{}",
+                trace.pretty()
+            )
+        });
+
+    assert!(
+        trace.events()[..first_response]
+            .iter()
+            .any(|event| matches!(
+                event,
+                TraceEvent::IdleDelivered { from, duration, .. }
+                    if *from == endpoint && *duration >= MARK_BEFORE_RESPONSE
+            )),
+        "endpoint {endpoint} should mark before its response\n{}",
+        trace.pretty()
     );
 }
 

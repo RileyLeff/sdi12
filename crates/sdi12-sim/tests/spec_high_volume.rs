@@ -1,6 +1,6 @@
 mod support;
 
-use sdi12_bus::FrameMode;
+use sdi12_bus::{FrameMode, INTER_CHARACTER_MAX};
 use sdi12_core::{Address, BinaryDataType, BinaryValue, MeasurementKind, ValuesFieldLimit};
 use sdi12_sim::scaffold::{HighVolumeSensor, StaticSensor};
 use sdi12_sim::{
@@ -18,6 +18,7 @@ use support::sensors::{
     HighVolumeAsciiBoundarySensor, HighVolumeAsciiFragmentSensor, MaxBinaryPayloadSensor,
     MixedBinaryTypeSensor, NeverReadySensor,
 };
+use support::traces::assert_recorder_break_between_command_starts;
 
 #[test]
 fn spec_5_1_high_volume_ascii_fragments_use_unpadded_d_indices_and_crc() {
@@ -59,6 +60,7 @@ fn spec_5_1_high_volume_ascii_fragments_use_unpadded_d_indices_and_crc() {
     assert_recorder_command_bytes(&trace, b"0D1!");
     assert_recorder_command_bytes(&trace, b"0D2!");
     assert_recorder_command_bytes(&trace, b"0D3!");
+    assert_recorder_break_between_command_starts(&trace, b"0D0!", b"0D1!");
     assert_endpoint_bytes_absent(&trace, 0, b"0D00");
     assert_eq!(count_endpoint_response_lines(&trace, 1, b"0"), 0);
     for prefix in [b"0+1.0", b"0+2.0", b"0+3.0", b"0+4.0"] {
@@ -291,7 +293,9 @@ fn spec_5_2_high_volume_binary_switches_to_8n1_and_decodes_all_supported_types()
     let trace = sim.trace();
     assert_recorder_command_bytes_with_mode(&trace, b"0HB!", FrameMode::Ascii7E1);
     assert_recorder_command_bytes_with_mode(&trace, b"0DB0!", FrameMode::Ascii7E1);
+    assert_recorder_command_bytes_with_mode(&trace, b"0DB1!", FrameMode::Ascii7E1);
     assert_recorder_command_bytes_with_mode(&trace, b"0I!", FrameMode::Ascii7E1);
+    assert_recorder_break_between_command_starts(&trace, b"0DB0!", b"0DB1!");
     assert_endpoint_completed_byte_with_mode(&trace, 1, FrameMode::Binary8N1);
     assert!(trace.semantic().events.iter().any(|event| matches!(
         event,
@@ -461,6 +465,65 @@ fn spec_5_2_high_volume_binary_retries_crc_corrupted_packet() {
 }
 
 #[test]
+fn spec_5_2_high_volume_binary_retries_parity_and_framing_faults() {
+    let (parity_values, parity_trace) = collect_high_volume_binary_with_faults(
+        FaultPlan::new().on_frame_mode_from(1, FrameMode::Binary8N1, Fault::ParityError),
+    );
+    assert_eq!(parity_values, expected_high_volume_binary_values());
+    assert!(count_endpoint_byte_sequence(&parity_trace, 0, b"0DB0!") >= 2);
+    assert!(parity_trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::ParityError)
+    )));
+
+    let (framing_values, framing_trace) = collect_high_volume_binary_with_faults(
+        FaultPlan::new().on_frame_mode_from(1, FrameMode::Binary8N1, Fault::FramingError),
+    );
+    assert_eq!(framing_values, expected_high_volume_binary_values());
+    assert!(count_endpoint_byte_sequence(&framing_trace, 0, b"0DB0!") >= 2);
+    assert!(framing_trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::FramingError)
+    )));
+}
+
+#[test]
+fn spec_5_2_high_volume_binary_retries_oversized_header_corruption() {
+    const FIRST_DB0_PACKET_SIZE_HIGH_ORDINAL: u64 = 18;
+    let (values, trace) = collect_high_volume_binary_with_faults(FaultPlan::new().on_byte_from(
+        1,
+        FIRST_DB0_PACKET_SIZE_HIGH_ORDINAL,
+        Fault::ReplaceByte { byte: 0x04 },
+    ));
+
+    assert_eq!(values, expected_high_volume_binary_values());
+    assert!(count_endpoint_byte_sequence(&trace, 0, b"0DB0!") >= 2);
+    assert!(trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(
+            1,
+            FIRST_DB0_PACKET_SIZE_HIGH_ORDINAL,
+            SemanticFault::ReplaceByte(0x04)
+        )
+    )));
+}
+
+#[test]
+fn spec_5_2_high_volume_binary_retries_misaligned_payload_byte() {
+    let delay = INTER_CHARACTER_MAX.as_micros() + 1;
+    let (values, trace) = collect_high_volume_binary_with_faults(
+        FaultPlan::new().on_byte_value_from(1, 0x02, Fault::DelayByte { micros: delay }),
+    );
+
+    assert_eq!(values, expected_high_volume_binary_values());
+    assert!(count_endpoint_byte_sequence(&trace, 0, b"0DB0!") >= 2);
+    assert!(trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Fault(1, _, SemanticFault::DelayByte(actual)) if *actual == delay
+    )));
+}
+
+#[test]
 fn spec_5_3_high_volume_binary_same_sensor_valid_command_aborts_pending_work() {
     let address = Address::zero();
     let mut status_buf = heapless::Vec::<u8, 96>::new();
@@ -488,4 +551,32 @@ fn spec_5_3_high_volume_binary_same_sensor_valid_command_aborts_pending_work() {
     });
 
     assert!(matches!(result, Err(SimError::RecorderMeasurementAborted)));
+}
+
+fn collect_high_volume_binary_with_faults(faults: FaultPlan) -> (Vec<BinaryValue>, Trace) {
+    let address = Address::zero();
+    let mut buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(HighVolumeSensor::new(address))
+        .faults(faults)
+        .trace(Trace::in_memory())
+        .build();
+
+    let values: Result<Vec<BinaryValue>, SimError> = sim.run(async |recorder| {
+        let data = recorder
+            .collect_binary::<8, 8, 128>(address, &mut buf)
+            .await?;
+        Ok::<_, SimError>(data.values.into_iter().collect())
+    });
+
+    (values.unwrap(), sim.trace())
+}
+
+fn expected_high_volume_binary_values() -> Vec<BinaryValue> {
+    vec![
+        BinaryValue::I16(-1),
+        BinaryValue::I16(1),
+        BinaryValue::I16(2),
+        BinaryValue::I16(3),
+    ]
 }
