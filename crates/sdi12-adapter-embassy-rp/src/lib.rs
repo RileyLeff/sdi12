@@ -19,6 +19,13 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 
+#[cfg(all(
+    target_arch = "arm",
+    feature = "embassy-rp2040",
+    feature = "embassy-rp235x"
+))]
+compile_error!("select either embassy-rp2040 or embassy-rp235x for an RP target, not both");
+
 pub use sdi12_adapter_gpio::{GpioBus, LevelMapping, SemanticLine, Timer};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

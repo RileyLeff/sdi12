@@ -29,6 +29,8 @@ Facade features:
   PIO HAL bridge.
 - `embassy-rp235x` for target checks or firmware using the real Embassy RP235x
   PIO HAL bridge.
+- Select exactly one of `embassy-rp2040` or `embassy-rp235x` for ARM target
+  builds.
 - `recorder` for logger firmware.
 - `sensor` for responder firmware.
 - `async` when using Embassy tasks.
