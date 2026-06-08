@@ -179,21 +179,25 @@ Current confidence:
   subsets in one PIO instruction memory, but all TX/RX/line-control/detector
   programs together exceed one RP PIO block and must be split or reduced during
   board binding.
+- `embassy-rp2040` and `embassy-rp235x` expose target-checked
+  `embassy_rp::pio::Config` helpers for serial TX, serial RX with stop-bit
+  capture, line control, and run detection. Select exactly one of those features
+  for an ARM target build.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:
 
   ```sh
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv6m-none-eabi --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv8m.main-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv6m-none-eabi --no-default-features --features bringup,recorder,sensor,async,embassy-rp2040
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv8m.main-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-rp235x
   ```
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
-- No Embassy state-machine binding or target hardware timing capture is in the
-  workspace yet; detector arming state, IRQ flag allocation, abort-interrupt
-  masking, stop-bit/framing margins, and detector thresholds must be measured
-  on hardware before claiming responder validation.
+- No complete `sdi12-bus` implementation over Embassy RP PIO or target hardware
+  timing capture is in the workspace yet; detector arming state, IRQ flag
+  allocation, abort-interrupt masking, stop-bit/framing margins, and detector
+  thresholds must be measured on hardware before claiming responder validation.
 
 Resume criteria:
 
