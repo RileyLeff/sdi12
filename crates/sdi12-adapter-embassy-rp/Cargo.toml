@@ -35,6 +35,12 @@ firmware-rp2040-recorder = [
     "sdi12-bringup/async",
     "dep:sdi12-recorder",
 ]
+firmware-rp2040-sensor = [
+    "firmware-rp2040",
+    "evidence",
+    "sdi12-bringup/async",
+    "dep:sdi12-sensor",
+]
 firmware-rp2040-waveform = ["firmware-rp2040"]
 
 [[example]]
@@ -46,6 +52,11 @@ required-features = ["firmware-rp2040-waveform"]
 name = "rp_pico_recorder"
 path = "examples/rp_pico_recorder.rs"
 required-features = ["firmware-rp2040-recorder"]
+
+[[example]]
+name = "rp_pico_sensor"
+path = "examples/rp_pico_sensor.rs"
+required-features = ["firmware-rp2040-sensor"]
 
 [dependencies]
 defmt = { workspace = true, optional = true }
@@ -59,6 +70,7 @@ sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 sdi12-core.workspace = true
 sdi12-recorder = { workspace = true, optional = true }
+sdi12-sensor = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m-rt = { workspace = true, optional = true }

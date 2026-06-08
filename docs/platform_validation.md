@@ -192,6 +192,10 @@ Current confidence:
   line-control state machines. It uses the line-control PIO program for
   spacing-delay/release timing and Embassy time for marking delays and
   byte-read timeouts.
+- The same target features also expose `AsyncRpPioResponderBus`, a first
+  responder-mode async `sdi12-bus` implementation over Embassy RP PIO TX, RX,
+  line-control, and one shared compact detector state machine. The detector is
+  reconfigured between break detection and marking-idle detection.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:
@@ -203,22 +207,24 @@ Current confidence:
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
-- `sdi12-adapter-embassy-rp` includes first flashable RP2040 waveform and
-  recorder examples behind `firmware-rp2040-waveform` and
-  `firmware-rp2040-recorder`. They use Embassy, PIO0, GP16, SM0/SM1/SM2, PIO0
-  IRQ0, and `AsyncRpPioRecorderBus`; the recorder example also runs
-  `sdi12-bringup::run_async_recorder_smoke` with RTT logs.
-- No target hardware timing capture or responder-mode `sdi12-bus`
-  implementation over Embassy RP PIO is in the workspace yet; detector arming
+- `sdi12-adapter-embassy-rp` includes first flashable RP2040 waveform,
+  recorder, and sensor examples behind `firmware-rp2040-waveform`,
+  `firmware-rp2040-recorder`, and `firmware-rp2040-sensor`. They use Embassy,
+  PIO0, GP16, PIO0 IRQ0, and RTT logs. The recorder example runs
+  `sdi12-bringup::run_async_recorder_smoke`; the sensor example runs
+  `sdi12-bringup::BringupDemoSensor` through `sdi12_sensor::AsyncResponder`.
+- No target hardware timing capture is in the workspace yet; detector arming
   state, IRQ flag allocation, compact-detector no-abort behavior,
-  stop-bit/framing margins, and detector thresholds must be measured on
-  hardware before claiming responder validation.
+  stop-bit/framing margins, response first-byte latency, line release, and
+  detector thresholds must be measured on hardware before claiming RP responder
+  validation. The current responder detector reports the configured threshold as
+  the detected duration until richer hardware timestamping is added.
 
 Resume criteria:
 
-- Build and flash `rp_pico_waveform`, then `rp_pico_recorder`, once a Pico
-  reference board, GP16 wiring, interface circuit, and probe workflow are
-  selected.
+- Build and flash `rp_pico_waveform`, then `rp_pico_recorder`, then
+  `rp_pico_sensor`, once a Pico reference board, GP16 wiring, interface
+  circuit, and probe workflow are selected.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter

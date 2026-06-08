@@ -12,10 +12,10 @@
 //! source-ready for the board adapter, but they are not timing-validated until
 //! waveforms have been captured on RP2040/RP2350 hardware. With
 //! `async` plus `embassy-rp2040` or `embassy-rp235x`, the crate also exposes a
-//! target-checked async recorder bus over Embassy RP PIO. A complete responder
-//! binding will need TX/RX, detectors, and a release strategy; the compact
-//! detector programs make that allocation fit in one PIO block, but hardware
-//! timing and detector margins still need measurement.
+//! target-checked async recorder and first responder buses over Embassy RP PIO.
+//! The responder bus reconfigures one detector state machine between break and
+//! marking-idle detection so TX, RX, line control, and detectors fit in one PIO
+//! block. Hardware timing and detector margins still need measurement.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -379,11 +379,11 @@ pub mod pio_programs {
         use fixed::{FixedU32, types::extra::U8};
 
         use super::{
-            LINE_CONTROL_RELEASE_IRQ, PioTimingPlan, SERIAL_PROGRAM_HZ,
+            LINE_CONTROL_RELEASE_IRQ, PioTimingPlan, RUN_DETECTED_IRQ, SERIAL_PROGRAM_HZ,
             compact_marking_run_detector_program, compact_spacing_run_detector_program,
             decode_ascii_frame_bits, decode_binary_frame_bits, encode_ascii_data_bits,
             encode_binary_data_bits, line_control_loop_count, line_control_program,
-            rx_serial_with_stop_program, tx_serial_program,
+            line_run_detector_loop_count, rx_serial_with_stop_program, tx_serial_program,
         };
 
         pub type EmbassyClockDivider = FixedU32<U8>;
@@ -434,6 +434,33 @@ pub mod pio_programs {
                     .load_program(&compact_spacing_run_detector_program()),
                 compact_marking_run_detector: common
                     .load_program(&compact_marking_run_detector_program()),
+            }
+        }
+
+        fn decode_word_for_mode(
+            mode: sdi12_bus::FrameMode,
+            word: u16,
+        ) -> Result<u8, sdi12_core::Error> {
+            match mode {
+                sdi12_bus::FrameMode::Ascii7E1 | sdi12_bus::FrameMode::PackedAscii7E1Over8N1 => {
+                    decode_ascii_frame_bits(word).map_err(|error| match error {
+                        sdi12_core::Error::InvalidValue => sdi12_core::Error::ParityError,
+                        error => error,
+                    })
+                }
+                sdi12_bus::FrameMode::Binary8N1 => decode_binary_frame_bits(word),
+            }
+        }
+
+        fn encode_byte_for_mode(
+            mode: sdi12_bus::FrameMode,
+            byte: u8,
+        ) -> Result<u8, sdi12_core::Error> {
+            match mode {
+                sdi12_bus::FrameMode::Ascii7E1 | sdi12_bus::FrameMode::PackedAscii7E1Over8N1 => {
+                    encode_ascii_data_bits(byte)
+                }
+                sdi12_bus::FrameMode::Binary8N1 => Ok(encode_binary_data_bits(byte)),
             }
         }
 
@@ -522,38 +549,26 @@ pub mod pio_programs {
                 self.mode
             }
 
-            async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
-                let timeout = to_embassy_duration(timeout);
-                embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
-                    .await
-                    .ok()
-                    .map(|word| word as u16)
-            }
-
             fn decode_word_for_mode(
                 mode: sdi12_bus::FrameMode,
                 word: u16,
             ) -> Result<u8, sdi12_core::Error> {
-                match mode {
-                    sdi12_bus::FrameMode::Ascii7E1
-                    | sdi12_bus::FrameMode::PackedAscii7E1Over8N1 => decode_ascii_frame_bits(word)
-                        .map_err(|error| match error {
-                            sdi12_core::Error::InvalidValue => sdi12_core::Error::ParityError,
-                            error => error,
-                        }),
-                    sdi12_bus::FrameMode::Binary8N1 => decode_binary_frame_bits(word),
-                }
+                decode_word_for_mode(mode, word)
             }
 
             fn encode_byte_for_mode(
                 mode: sdi12_bus::FrameMode,
                 byte: u8,
             ) -> Result<u8, sdi12_core::Error> {
-                match mode {
-                    sdi12_bus::FrameMode::Ascii7E1
-                    | sdi12_bus::FrameMode::PackedAscii7E1Over8N1 => encode_ascii_data_bits(byte),
-                    sdi12_bus::FrameMode::Binary8N1 => Ok(encode_binary_data_bits(byte)),
-                }
+                encode_byte_for_mode(mode, byte)
+            }
+
+            async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
+                let timeout = to_embassy_duration(timeout);
+                embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
+                    .await
+                    .ok()
+                    .map(|word| word as u16)
             }
 
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
@@ -571,6 +586,207 @@ pub mod pio_programs {
 
             async fn byte_time_delay(&mut self) {
                 embassy_time::Timer::after_micros(sdi12_bus::BYTE_TIME_7E1_US).await;
+            }
+        }
+
+        pub struct AsyncRpPioResponderBus<
+            'd,
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > {
+            tx: StateMachine<'d, PIO, TX_SM>,
+            rx: StateMachine<'d, PIO, RX_SM>,
+            line: StateMachine<'d, PIO, LINE_SM>,
+            detector: StateMachine<'d, PIO, DETECT_SM>,
+            data_pin: Pin<'d, PIO>,
+            irq_flags: IrqFlags<'d, PIO>,
+            event_irq: Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+            programs: RpPioResponderPrograms<'d, PIO>,
+            timing: PioTimingPlan,
+            mode: sdi12_bus::FrameMode,
+            driven_state: Option<sdi12_bus::LineState>,
+        }
+
+        impl<
+            'd,
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > AsyncRpPioResponderBus<'d, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            pub fn new(
+                mut tx: StateMachine<'d, PIO, TX_SM>,
+                mut rx: StateMachine<'d, PIO, RX_SM>,
+                mut line: StateMachine<'d, PIO, LINE_SM>,
+                mut detector: StateMachine<'d, PIO, DETECT_SM>,
+                data_pin: Pin<'d, PIO>,
+                irq_flags: IrqFlags<'d, PIO>,
+                event_irq: Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+                programs: RpPioResponderPrograms<'d, PIO>,
+                timing: PioTimingPlan,
+            ) -> Self {
+                let tx_config = tx_serial_config(&programs.tx_serial, &data_pin, timing);
+                let rx_config =
+                    rx_serial_with_stop_config(&programs.rx_serial_with_stop, &data_pin, timing);
+                let line_config = line_control_config(&programs.line_control, &data_pin, timing);
+                let detector_config =
+                    run_detector_config(&programs.compact_spacing_run_detector, &data_pin, timing);
+
+                tx.set_config(&tx_config);
+                rx.set_config(&rx_config);
+                line.set_config(&line_config);
+                detector.set_config(&detector_config);
+
+                tx.clear_fifos();
+                rx.clear_fifos();
+                line.clear_fifos();
+                detector.clear_fifos();
+                line.set_pins(Level::Low, &[&data_pin]);
+                line.set_pin_dirs(PioDirection::In, &[&data_pin]);
+
+                tx.set_enable(true);
+                rx.set_enable(true);
+                line.set_enable(true);
+                detector.set_enable(false);
+
+                Self {
+                    tx,
+                    rx,
+                    line,
+                    detector,
+                    data_pin,
+                    irq_flags,
+                    event_irq,
+                    programs,
+                    timing,
+                    mode: sdi12_bus::FrameMode::Ascii7E1,
+                    driven_state: None,
+                }
+            }
+
+            pub fn into_parts(
+                self,
+            ) -> (
+                StateMachine<'d, PIO, TX_SM>,
+                StateMachine<'d, PIO, RX_SM>,
+                StateMachine<'d, PIO, LINE_SM>,
+                StateMachine<'d, PIO, DETECT_SM>,
+                Pin<'d, PIO>,
+                IrqFlags<'d, PIO>,
+                Irq<'d, PIO, { LINE_CONTROL_RELEASE_IRQ as usize }>,
+                RpPioResponderPrograms<'d, PIO>,
+            ) {
+                (
+                    self.tx,
+                    self.rx,
+                    self.line,
+                    self.detector,
+                    self.data_pin,
+                    self.irq_flags,
+                    self.event_irq,
+                    self.programs,
+                )
+            }
+
+            pub const fn frame_mode(&self) -> sdi12_bus::FrameMode {
+                self.mode
+            }
+
+            async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
+                let timeout = to_embassy_duration(timeout);
+                embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
+                    .await
+                    .ok()
+                    .map(|word| word as u16)
+            }
+
+            async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
+                self.irq_flags.clear(LINE_CONTROL_RELEASE_IRQ as usize);
+                self.line.clear_fifos();
+                self.line.restart();
+                self.line.clkdiv_restart();
+                self.line
+                    .tx()
+                    .wait_push(line_control_loop_count(duration))
+                    .await;
+                self.event_irq.wait().await;
+                self.driven_state = None;
+            }
+
+            async fn byte_time_delay(&mut self) {
+                embassy_time::Timer::after_micros(sdi12_bus::BYTE_TIME_7E1_US).await;
+            }
+
+            async fn wait_for_spacing_run(
+                &mut self,
+                timeout: sdi12_bus::Duration,
+            ) -> Option<sdi12_bus::Duration> {
+                {
+                    let config = run_detector_config(
+                        &self.programs.compact_spacing_run_detector,
+                        &self.data_pin,
+                        self.timing,
+                    );
+                    self.detector.set_enable(false);
+                    self.detector.set_config(&config);
+                }
+                let threshold = sdi12_bus::BREAK_RECOGNIZE_ALWAYS;
+                self.wait_for_configured_run(
+                    self.timing.break_detector_loop_count,
+                    threshold,
+                    timeout.saturating_add(threshold),
+                )
+                .await
+            }
+
+            async fn wait_for_marking_run(
+                &mut self,
+                threshold: sdi12_bus::Duration,
+            ) -> Option<sdi12_bus::Duration> {
+                {
+                    let config = run_detector_config(
+                        &self.programs.compact_marking_run_detector,
+                        &self.data_pin,
+                        self.timing,
+                    );
+                    self.detector.set_enable(false);
+                    self.detector.set_config(&config);
+                }
+                self.wait_for_configured_run(
+                    line_run_detector_loop_count(threshold),
+                    threshold,
+                    threshold
+                        .saturating_add(sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US)),
+                )
+                .await
+            }
+
+            async fn wait_for_configured_run(
+                &mut self,
+                loop_count: u32,
+                detected_duration: sdi12_bus::Duration,
+                timeout: sdi12_bus::Duration,
+            ) -> Option<sdi12_bus::Duration> {
+                self.irq_flags.clear(RUN_DETECTED_IRQ as usize);
+                self.detector.clear_fifos();
+                self.detector.restart();
+                self.detector.clkdiv_restart();
+                self.detector.tx().wait_push(loop_count).await;
+                self.detector.set_enable(true);
+
+                let detected =
+                    embassy_time::with_timeout(to_embassy_duration(timeout), self.event_irq.wait())
+                        .await
+                        .is_ok();
+
+                self.detector.set_enable(false);
+                self.irq_flags.clear(RUN_DETECTED_IRQ as usize);
+                detected.then_some(detected_duration)
             }
         }
 
@@ -685,6 +901,229 @@ pub mod pio_programs {
         impl<PIO: Instance, const TX_SM: usize, const RX_SM: usize, const LINE_SM: usize>
             sdi12_bus::AsyncMonotonicClock
             for AsyncRpPioRecorderBus<'_, PIO, TX_SM, RX_SM, LINE_SM>
+        {
+            async fn now(&mut self) -> Result<sdi12_bus::Duration, Self::Error> {
+                Ok(sdi12_bus::Duration::from_micros(
+                    embassy_time::Instant::now().as_micros(),
+                ))
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::ErrorType
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            type Error = Error;
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncSetFrameMode
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn set_frame_mode(
+                &mut self,
+                mode: sdi12_bus::FrameMode,
+            ) -> Result<(), Self::Error> {
+                self.mode = mode;
+                Ok(())
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncDriveLine
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn drive_line(&mut self, state: sdi12_bus::LineState) -> Result<(), Self::Error> {
+                let level = match state {
+                    sdi12_bus::LineState::Marking => Level::Low,
+                    sdi12_bus::LineState::Spacing => Level::High,
+                };
+                self.line.set_pins(level, &[&self.data_pin]);
+                self.line.set_pin_dirs(PioDirection::Out, &[&self.data_pin]);
+                self.driven_state = Some(state);
+                Ok(())
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncReleaseLine
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn release_line(&mut self) -> Result<(), Self::Error> {
+                self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.driven_state = None;
+                Ok(())
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncDelay
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn delay(&mut self, duration: sdi12_bus::Duration) -> Result<(), Self::Error> {
+                if matches!(self.driven_state, Some(sdi12_bus::LineState::Spacing)) {
+                    self.pio_spacing_delay(duration).await;
+                } else {
+                    embassy_time::Timer::after(to_embassy_duration(duration)).await;
+                }
+                Ok(())
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncWriteByte
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+                let encoded = encode_byte_for_mode(self.mode, byte)?;
+                self.tx.tx().wait_push(u32::from(encoded)).await;
+                Ok(())
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncFlush
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn flush(&mut self) -> Result<(), Self::Error> {
+                while !self.tx.tx().empty() {
+                    embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
+                }
+                self.byte_time_delay().await;
+                Ok(())
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncReadByte
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn read_byte(
+                &mut self,
+                timeout: sdi12_bus::Duration,
+            ) -> Result<Option<u8>, Self::Error> {
+                let Some(word) = self.read_frame_word(timeout).await else {
+                    return Ok(None);
+                };
+                Ok(Some(decode_word_for_mode(self.mode, word)?))
+            }
+
+            async fn read_event(
+                &mut self,
+                timeout: sdi12_bus::Duration,
+            ) -> Result<sdi12_bus::BusEvent, Self::Error> {
+                let Some(word) = self.read_frame_word(timeout).await else {
+                    return Ok(sdi12_bus::BusEvent::Timeout);
+                };
+                Ok(match decode_word_for_mode(self.mode, word) {
+                    Ok(byte) => sdi12_bus::BusEvent::Byte(byte),
+                    Err(sdi12_core::Error::ParityError) => sdi12_bus::BusEvent::ParityError,
+                    Err(sdi12_core::Error::FramingError) => sdi12_bus::BusEvent::FramingError,
+                    Err(sdi12_core::Error::BusContention) => sdi12_bus::BusEvent::BusContention,
+                    Err(error) => return Err(Error::Protocol(error)),
+                })
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncWaitForEvent
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn wait_for_event(
+                &mut self,
+                timeout: sdi12_bus::Duration,
+            ) -> Result<sdi12_bus::BusEvent, Self::Error> {
+                sdi12_bus::AsyncReadByte::read_event(self, timeout).await
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncDetectBreak
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn wait_for_break(
+                &mut self,
+                timeout: sdi12_bus::Duration,
+            ) -> Result<Option<sdi12_bus::Duration>, Self::Error> {
+                Ok(self.wait_for_spacing_run(timeout).await)
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncDetectIdle
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
+        {
+            async fn wait_for_idle(
+                &mut self,
+                timeout: sdi12_bus::Duration,
+            ) -> Result<Option<sdi12_bus::Duration>, Self::Error> {
+                Ok(self.wait_for_marking_run(timeout).await)
+            }
+        }
+
+        impl<
+            PIO: Instance,
+            const TX_SM: usize,
+            const RX_SM: usize,
+            const LINE_SM: usize,
+            const DETECT_SM: usize,
+        > sdi12_bus::AsyncMonotonicClock
+            for AsyncRpPioResponderBus<'_, PIO, TX_SM, RX_SM, LINE_SM, DETECT_SM>
         {
             async fn now(&mut self) -> Result<sdi12_bus::Duration, Self::Error> {
                 Ok(sdi12_bus::Duration::from_micros(

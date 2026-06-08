@@ -1502,6 +1502,7 @@ dependencies = [
  "sdi12-bus",
  "sdi12-core",
  "sdi12-recorder",
+ "sdi12-sensor",
 ]
 
 [[package]]

@@ -26,6 +26,7 @@ Flashable RP2040 firmware examples:
 
 - `rp_pico_waveform` behind the `firmware-rp2040-waveform` feature.
 - `rp_pico_recorder` behind the `firmware-rp2040-recorder` feature.
+- `rp_pico_sensor` behind the `firmware-rp2040-sensor` feature.
 
 Facade features:
 
@@ -47,16 +48,17 @@ Target triples:
 
 Board-binary build shape:
 
-The first two commands below compile today for Pico/Pico W waveform and recorder
-mode. The other commands are still templates for additional sensor/Pico 2
-firmware binaries.
+The first three commands below compile today for Pico/Pico W waveform,
+recorder, and sensor mode. The Pico 2 commands are still templates for
+additional RP235x firmware binaries.
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_waveform --no-default-features --features firmware-rp2040-waveform
 probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder
 probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
-cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,sensor,async
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_sensor --no-default-features --features firmware-rp2040-sensor
+probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
 cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,recorder,async
 cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,sensor,async
 ```
@@ -113,6 +115,10 @@ Validation steps:
   `pio_programs::embassy::load_recorder_programs` and wrap the selected TX, RX,
   line-control state machines, PIO pin, IRQ flags, and release IRQ in
   `pio_programs::embassy::AsyncRpPioRecorderBus`.
+- For the first sensor firmware, load compact responder programs with
+  `pio_programs::embassy::load_compact_responder_programs` and wrap the
+  selected TX, RX, line-control, shared detector state machines, PIO pin, IRQ
+  flags, and event IRQ in `pio_programs::embassy::AsyncRpPioResponderBus`.
 - The current `rp_pico_waveform` example emits a repeated break, mark,
   diagnostic ASCII 7E1 pattern, release, break, mark, diagnostic binary 8N1
   pattern, and release. Use it before attaching a real sensor.
@@ -120,6 +126,10 @@ Validation steps:
   for RX with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
   line-control release IRQ. It logs the command sequence and each smoke step
   over RTT/`defmt`.
+- The current `rp_pico_sensor` example selects PIO0, GP16, SM0 for TX, SM1 for
+  RX with stop-bit capture, SM2 for line control, SM3 as the shared compact
+  detector, and PIO0 IRQ0 for release/detector notification. It logs the demo
+  sensor command sequence and serve outcomes over RTT/`defmt`.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
 - Use `rx_serial_program` for data/parity-only capture or
@@ -137,8 +147,10 @@ Validation steps:
   in one PIO block. The legacy diagnostic full-responder subset does not.
 - Plan full responder allocation explicitly: a responder needs RX, TX,
   break/idle detectors, and a release strategy. The compact one-PIO path is the
-  first source-ready route, but its detector thresholds and missing abort IRQs
-  must be validated on hardware.
+  first source-ready route. Its current bus binding reconfigures one detector
+  state machine between break and marking-idle detection and reports the
+  configured threshold as the detected duration until hardware timestamping is
+  added, so actual margins must be validated on hardware.
 - Treat `RUN_ABORTED_IRQ` as a diagnostic signal during bring-up; avoid routing
   it as an unfiltered CPU interrupt during normal data traffic.
 - Arm run-detector state machines while the line is in the opposite state when
@@ -150,5 +162,7 @@ Validation steps:
 - Capture high-volume binary 8N1 timing.
 - Validate responder break detection, idle detection, response mark, first-byte
   latency, and release timing.
-- Exercise `?!`, `a!`, `aI!`, `aM!`, `aD0!`, CRC, and high-volume commands with
-  a known-good device.
+- Exercise `?!`, `a!`, `aI!`, `aM!`, `aD0!`, CRC, and high-volume commands
+  first between owned Pico-family recorder and sensor boards. Use a
+  commercial logger or field sensor only after the owned path is stable and
+  measured.

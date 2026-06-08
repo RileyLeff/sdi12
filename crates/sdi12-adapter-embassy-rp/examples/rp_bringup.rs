@@ -35,11 +35,13 @@ fn main() {
         let recorder_allocation = PioProgramAllocation::recorder_smoke();
         let detector_allocation = PioProgramAllocation::responder_detector();
         let full_responder_allocation = PioProgramAllocation::responder_full();
+        let compact_responder_allocation = PioProgramAllocation::responder_full_compact();
         let timing = PioTimingPlan::new(125_000_000);
 
         assert!(recorder_allocation.fits_in_one_pio_block());
         assert!(detector_allocation.fits_in_one_pio_block());
         assert!(!full_responder_allocation.fits_in_one_pio_block());
+        assert!(compact_responder_allocation.fits_in_one_pio_block());
         assert_eq!(timing.clock_divider_16_8(), (13_020, 213));
         assert_eq!(timing.recorder_break_loop_count, 119);
     }

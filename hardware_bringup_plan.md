@@ -51,12 +51,14 @@ Relevant docs:
 
 Minimum useful bench:
 
-- One Raspberry Pi Pico-family board.
-- One ESP32-S3-WROOM-1 development board.
-- One STM32 NUCLEO-H7S3L8.
-- Known-good SDI-12 sensor.
-- Preferably one known-good SDI-12 recorder/logger or USB SDI-12 adapter. This
-  avoids proving sensor mode only against our own recorder.
+- Two Raspberry Pi Pico-family boards for the first owned recorder/sensor pair.
+- One ESP32-S3-WROOM-1 development board, with a second ESP32-family board
+  useful once ESP-owned board-to-board tests start.
+- One STM32 NUCLEO-H7S3L8, with a second STM32-class board useful once
+  STM32-owned board-to-board tests start.
+- Optional later-stage known-good SDI-12 sensor, recorder/logger, or USB SDI-12
+  adapter for external interoperability after owned board-to-board traffic is
+  stable.
 - External SDI-12 interface circuit for each board under test.
 - 12 V sensor supply with current limiting.
 - Common-ground wiring or isolation design matching the circuit.
@@ -64,28 +66,37 @@ Minimum useful bench:
   break/mark intervals.
 - DMM for source/release resistance and power checks.
 - Debug probes/flashing tools for RP, STM32, and ESP.
+- Optional host-side debug/control link for one side of the pair, such as USB
+  CDC, UART, RTT, or ESP Wi-Fi. This is a supervision channel, not the SDI-12
+  bus itself.
 
 Do not connect MCU GPIO directly to a field SDI-12 bus. Validate the interface
 circuit first.
 
 ## Bring-Up Order
 
-Bring up one golden hardware path end-to-end before trying all boards. The
-recommended first target is RP PIO because it is the best fit for strict
-bit-level timing.
+Bring up one golden owned hardware path end-to-end before trying all boards or
+commercial devices. The recommended first target is RP PIO because it is the
+best fit for strict bit-level timing and the Pico-family boards are cheap enough
+to dedicate one board to recorder mode and one to sensor mode.
 
 Order:
 
-1. RP Pico-family recorder against a known-good sensor.
-2. RP Pico-family sensor against a known-good recorder or USB SDI-12 adapter.
-3. RP recorder against RP sensor on the bench.
-4. STM32 recorder, then STM32 sensor.
-5. ESP32-S3 recorder, then ESP32-S3 sensor.
-6. Cross-board matrix: RP, STM32, and ESP in recorder/sensor combinations.
+1. RP waveform-only validation through the interface circuit.
+2. RP Pico-family recorder firmware against RP Pico-family sensor firmware.
+3. RP Pico-family variants: Pico, Pico W, Pico 2, and Pico 2 W as recorder and
+   as sensor where the adapter supports the chip family.
+4. STM32 owned recorder/sensor pair, then ESP32-S3 owned recorder/sensor pair.
+5. Cross-board matrix: RP, STM32, and ESP in recorder/sensor combinations.
+6. Optional host supervision: recorder-side USB/UART/RTT command log first,
+   then ESP Wi-Fi diagnostics once the local serial/log path is boring.
+7. External interoperability: Pico-as-sensor against a Campbell Scientific or
+   equivalent datalogger, and Pico-as-recorder against a real SDI-12 sensor such
+   as a sap-flow sensor.
 
-If the known-good recorder is not available, board-to-board sensor validation is
-still useful, but the result should be marked self-interoperability rather than
-external interoperability.
+Owned board-to-board success proves our stack can exchange real SDI-12 traffic
+over measured hardware. External interoperability is a separate later gate and
+should not be used to debug the first electrical or timing bring-up.
 
 ## Phase 0: Bench And Firmware Skeleton
 
@@ -106,6 +117,10 @@ Tasks:
   `sdi12-bringup::BringupDemoSensor` as the default demo profile.
 - Add `ignored` or feature-gated hardware-in-the-loop test entry points, but do
   not make them part of default CI yet.
+- Add a simple host supervision path for at least one recorder-side firmware
+  once the board-to-board path is stable: USB CDC, UART, RTT, or a small ESP
+  Wi-Fi diagnostic endpoint can expose command progress without changing the
+  SDI-12 physical bus.
 - Record each real bench run with `sdi12-bringup::evidence` so the board
   profile, command suite, scope captures, timing measurements, electrical
   measurements, limitations, and next action are checked against one typed
@@ -169,36 +184,41 @@ Completion check:
   or the SDI-12 spec.
 - Failures produce adapter tests or simulator regressions where possible.
 
-## Phase 3: Recorder Mode Against Known-Good Sensor
+## Phase 3: Owned RP Recorder/Sensor Pair
 
-Purpose: first real SDI-12 data exchange.
+Purpose: first real SDI-12 data exchange on hardware we fully control.
 
 Tasks:
 
+- Flash one Pico-family board as the recorder and one as the demo sensor.
 - Run `?!` address query.
 - Run `a!` acknowledge active.
 - Run `aI!` identification and parse all fields.
 - Run immediate and delayed `aM!` measurement flows.
 - Run `aD0!` data collection, including no-break `D0` where applicable.
-- Run CRC measurement and validate CRC retry behavior if a fault can be safely
-  induced.
-- Run continuous, metadata, high-volume ASCII, and high-volume binary flows only
-  if the known-good sensor supports them.
+- Run CRC measurement, continuous read, metadata, high-volume ASCII, and
+  high-volume binary flows supported by `BringupDemoSensor`.
+- Add a recorder-side host log/control link if needed to make the run easy to
+  observe from a laptop.
 
 Completion check:
 
-- Recorder obtains real parsed data from the known-good sensor.
+- Recorder obtains real parsed data from our demo sensor over the measured
+  SDI-12 interface circuit.
 - Captures show compliant break, release, response timing, and no line
   contention.
-- Any unsupported sensor feature is recorded as sensor limitation, not adapter
-  failure.
+- The command sequence and observed responses match the simulator-backed
+  `BringupDemoSensor` expectations.
 
-## Phase 4: Sensor Mode Against Known-Good Recorder
+## Phase 4: Owned Family Recorder/Sensor Pairs
 
-Purpose: prove responder timing and bus listening behavior.
+Purpose: prove responder timing and bus listening behavior on each owned
+hardware family before cross-family and commercial tests.
 
 Tasks:
 
+- Repeat the owned board-to-board command suite for RP variants, STM32, and
+  ESP32-S3 as their adapters become flashable.
 - Respond to `a!`, `aI!`, and `?!`.
 - Start immediate and delayed measurement flows.
 - Emit one-shot service request only when required.
@@ -210,15 +230,16 @@ Tasks:
 
 Completion check:
 
-- Known-good recorder accepts the board as a sensor.
+- Each owned family can run as both recorder and sensor where the adapter
+  supports it.
 - First-byte latency, response mark, inter-character gap, and release are
   measured.
 - Break/idle detection remains reliable under representative firmware load.
 
 ## Phase 5: Board-To-Board Interoperability
 
-Purpose: prove our recorder and sensor implementations interoperate on real
-hardware without hiding behind a commercial device.
+Purpose: prove our recorder and sensor implementations interoperate across
+owned hardware families without hiding behind a commercial device.
 
 Matrix:
 
@@ -244,7 +265,28 @@ Completion check:
 - Any family-specific limitations are recorded in `docs/platform_validation.md`
   and `SPEC_COMPLIANCE.md`.
 
-## Phase 6: Robustness And Edge Cases
+## Phase 6: External Interoperability
+
+Purpose: try commercial/field devices only after the controlled owned hardware
+path is stable.
+
+Tasks:
+
+- Run Pico-as-sensor against a Campbell Scientific datalogger or equivalent
+  known-good recorder.
+- Run Pico-as-recorder against a real SDI-12 sensor such as a sap-flow sensor.
+- Preserve the same scope/log/evidence requirements used for owned board tests.
+- Treat failures as interop findings only after line safety, timing, and owned
+  board-to-board behavior are already proven.
+
+Completion check:
+
+- At least one external recorder accepts our board sensor.
+- At least one external sensor returns parsed data to our board recorder.
+- Any device-specific limitations are recorded separately from core adapter
+  failures.
+
+## Phase 7: Robustness And Edge Cases
 
 Tasks:
 
@@ -275,7 +317,8 @@ Primary approach:
 
 First milestone:
 
-- Recorder-only PIO TX/RX against known-good sensor.
+- RP recorder firmware exchanging the core command suite with RP demo-sensor
+  firmware over the measured interface circuit.
 
 Second milestone:
 
@@ -326,7 +369,8 @@ For each passing milestone, record:
 - Board, chip, firmware binary, target triple, HAL/runtime versions.
 - Interface circuit schematic or revision.
 - Pinout and wiring.
-- Sensor/logger make and model.
+- Counterpart board, firmware binary, and role; for later external
+  interoperability, sensor/logger make and model.
 - Command sequence.
 - Parsed application output.
 - Scope or logic-analyzer captures for break, mark, byte timing, response
@@ -345,11 +389,15 @@ Recommended location:
 
 The hardware bring-up pass is done when:
 
-- At least one board family has validated recorder and sensor mode against an
-  external known-good counterpart.
+- RP Pico-family owned board-to-board recorder/sensor exchange passes the core
+  command suite with measured electrical and timing evidence.
 - Each requested board family has at least recorder-mode validation or an
   explicit hardware-blocked note with exact next action.
-- Board-to-board interop passes for at least one cross-family pair.
+- Board-to-board interop passes for at least one cross-family pair, or the
+  missing side is documented with the exact adapter/firmware work remaining.
+- External known-good devices are treated as a later interop gate once owned
+  hardware behavior is stable; if attempted during this pass, the result is
+  recorded separately from owned-board validation.
 - All implemented hardware adapters have updated capability docs and validation
   evidence.
 - Any software bugs found during bring-up have simulator, fake-time, or unit
