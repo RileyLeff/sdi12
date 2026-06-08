@@ -22,6 +22,10 @@ Compile-checked bring-up example:
 
 - `cargo run -p sdi12-adapter-embassy-rp --example rp_bringup`
 
+Flashable recorder firmware example:
+
+- `rp_pico_recorder` behind the `firmware-rp2040-recorder` feature.
+
 Facade features:
 
 - `embassy-rp-pio`
@@ -40,16 +44,14 @@ Target triples:
 - Pico and Pico W: `thumbv6m-none-eabi`.
 - Pico 2 and Pico 2 W: `thumbv8m.main-none-eabihf`.
 
-Future board-binary build shape:
+Board-binary build shape:
 
-These commands are templates for the eventual board firmware crates or binaries.
-They are not directly runnable from the workspace root until a concrete
-Embassy-RP board binary selects pins, PIO resources, panic/probe setup, memory
-layout, and the real PIO adapter implementation. The host-runnable
-`rp_bringup` example only checks the profile plus shared smoke/demo wiring.
+The first command below compiles today for Pico/Pico W recorder mode. The other
+commands are still templates for additional recorder/sensor firmware binaries.
 
 ```sh
-cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,recorder,async
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder
+probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
 cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,sensor,async
 cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,recorder,async
 cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,sensor,async
@@ -103,6 +105,10 @@ Validation steps:
   `pio_programs::embassy::load_recorder_programs` and wrap the selected TX, RX,
   line-control state machines, PIO pin, IRQ flags, and release IRQ in
   `pio_programs::embassy::AsyncRpPioRecorderBus`.
+- The current `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1
+  for RX with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
+  line-control release IRQ. It logs the command sequence and each smoke step
+  over RTT/`defmt`.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
 - Use `rx_serial_program` for data/parity-only capture or

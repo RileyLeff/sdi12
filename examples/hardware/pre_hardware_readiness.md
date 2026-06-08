@@ -29,21 +29,46 @@ to flash onto a connected board.
 - `AsyncRpPioRecorderBus` is target-checked against Embassy RP PIO state
   machines for recorder-mode bring-up. It still needs a board binary to select
   concrete state machines, pins, IRQ bindings, logging, and flashing setup.
+- `sdi12-adapter-embassy-rp` includes an opt-in `rp_pico_recorder` firmware
+  example behind `firmware-rp2040-recorder`. It initializes Embassy RP, binds
+  PIO0 IRQ0, maps GP16 into PIO0 SM0/SM1/SM2, runs the shared async recorder
+  smoke workload, and logs the exact command sequence plus smoke-step progress
+  over RTT.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
   profile mapping plus recorder/demo-sensor command sequence generation.
 
-## Not Flashable Yet
+## Flashable Firmware Status
 
-The current family examples are host-runnable checks. The RP adapter now has a
-target-checked async recorder bus wrapper, but the workspace still does not have
-an embedded firmware binary that selects real peripheral instances, pin types,
-interrupt bindings, panic/probe setup, memory layout, executors, clocks, or USB
-logging.
+The current family examples are mostly host-runnable checks. The RP adapter now
+has a first Pico-family recorder firmware example, but it is still a bench
+bring-up binary rather than a validated hardware adapter. It selects PIO0, GP16,
+SM0 for TX, SM1 for RX, SM2 for line control, and IRQ0 for timed line-release
+notification.
 
-Before plugging in a board and expecting an SDI-12 exchange, add a real board
-binary for the selected target that:
+Build it with:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
+  --target thumbv6m-none-eabi --example rp_pico_recorder \
+  --no-default-features --features firmware-rp2040-recorder
+```
+
+Before plugging in a board and expecting an SDI-12 exchange, confirm or adjust
+the selected pin and interface circuit, then flash this example with your chosen
+`probe-rs` runner. The firmware logs over RTT through `defmt-rtt`.
+
+Typical first flash command:
+
+```sh
+probe-rs run --chip RP2040 \
+  target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
+```
+
+For the remaining board families and modes, add real board binaries for the
+selected targets that:
 
 - Initializes the board HAL and clock tree.
 - Selects the SDI-12 data pin and the external interface circuit revision.

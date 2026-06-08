@@ -199,6 +199,10 @@ Current confidence:
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
+- `sdi12-adapter-embassy-rp` includes a first flashable RP2040 recorder example
+  behind `firmware-rp2040-recorder`. It uses Embassy, PIO0, GP16, SM0/SM1/SM2,
+  PIO0 IRQ0, `AsyncRpPioRecorderBus`, and
+  `sdi12-bringup::run_async_recorder_smoke` with RTT logs.
 - No target hardware timing capture or responder-mode `sdi12-bus`
   implementation over Embassy RP PIO is in the workspace yet; detector arming
   state, IRQ flag allocation, abort-interrupt masking, stop-bit/framing margins,
@@ -207,10 +211,8 @@ Current confidence:
 
 Resume criteria:
 
-- Bind the assembled PIO programs to Embassy RP state machines once a Pico
-  reference board is attached.
-- Add a documented board-flashing command once the HAL version, exact PIO state
-  machines, pins, and probe workflow are selected.
+- Build and flash `rp_pico_recorder` once a Pico reference board, GP16 wiring,
+  interface circuit, and probe workflow are selected.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter
