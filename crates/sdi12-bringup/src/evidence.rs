@@ -616,6 +616,21 @@ pub enum ElectricalLimitIssue {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub struct EvidenceCheckSummary {
+    pub missing_required_fields: usize,
+    pub timing_limit_issues: usize,
+    pub electrical_limit_issues: usize,
+}
+
+impl EvidenceCheckSummary {
+    pub const fn passed(self) -> bool {
+        self.missing_required_fields == 0
+            && self.timing_limit_issues == 0
+            && self.electrical_limit_issues == 0
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct BringupEvidence<'a> {
     pub profile: HardwareProfile<'a>,
@@ -793,6 +808,38 @@ impl<'a> BringupEvidence<'a> {
         }
         count
     }
+
+    pub fn check<const MISSING: usize, const TIMING: usize, const ELECTRICAL: usize>(
+        &self,
+        missing: &mut Vec<EvidenceField, MISSING>,
+        timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceCheckSummary {
+        EvidenceCheckSummary {
+            missing_required_fields: self.missing_required_fields(missing),
+            timing_limit_issues: self.timing.check_limits(timing_issues),
+            electrical_limit_issues: self.electrical.check_limits(electrical_issues),
+        }
+    }
+
+    pub fn check_for_recorder_options<
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        options: RecorderSmokeOptions,
+        missing: &mut Vec<EvidenceField, MISSING>,
+        timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceCheckSummary {
+        EvidenceCheckSummary {
+            missing_required_fields: self
+                .missing_required_fields_for_recorder_options(options, missing),
+            timing_limit_issues: self.timing.check_limits(timing_issues),
+            electrical_limit_issues: self.electrical.check_limits(electrical_issues),
+        }
+    }
 }
 
 impl<'a> RecorderHilCase<'a> {
@@ -802,6 +849,16 @@ impl<'a> RecorderHilCase<'a> {
         out: &mut Vec<EvidenceField, N>,
     ) -> usize {
         evidence.missing_required_fields_for_recorder_options(self.options, out)
+    }
+
+    pub fn check_evidence<const MISSING: usize, const TIMING: usize, const ELECTRICAL: usize>(
+        &self,
+        evidence: &BringupEvidence<'_>,
+        missing: &mut Vec<EvidenceField, MISSING>,
+        timing_issues: &mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceCheckSummary {
+        evidence.check_for_recorder_options(self.options, missing, timing_issues, electrical_issues)
     }
 }
 
@@ -920,6 +977,54 @@ mod tests {
             0
         );
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn evidence_check_summary_reports_missing_and_limit_failures_together() {
+        let address = Address::zero();
+        let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::full(address));
+        let mut evidence = complete_recorder_evidence();
+        evidence.timing.recorder_break = Some(Duration::from_millis(11));
+        evidence.electrical.loaded_bus_power_mv = Some(9_000);
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+
+        let summary = case.check_evidence(&evidence, &mut missing, &mut timing, &mut electrical);
+
+        assert_eq!(
+            summary,
+            EvidenceCheckSummary {
+                missing_required_fields: 1,
+                timing_limit_issues: 1,
+                electrical_limit_issues: 1,
+            }
+        );
+        assert!(!summary.passed());
+        assert_eq!(missing.as_slice(), &[EvidenceField::BinaryBitPeriod]);
+        assert!(matches!(
+            timing[0],
+            TimingLimitIssue::RecorderBreakTooShort { .. }
+        ));
+        assert!(matches!(
+            electrical[0],
+            ElectricalLimitIssue::LoadedBusPowerTooLow { .. }
+        ));
+
+        evidence.timing.recorder_break = Some(BREAK_MIN);
+        evidence.timing.binary_bit_period = Some(TimingEvidence::expected_bit_period());
+        evidence.electrical.loaded_bus_power_mv = Some(12_000);
+        missing.clear();
+        timing.clear();
+        electrical.clear();
+
+        let summary = case.check_evidence(&evidence, &mut missing, &mut timing, &mut electrical);
+
+        assert!(summary.passed());
+        assert!(missing.is_empty());
+        assert!(timing.is_empty());
+        assert!(electrical.is_empty());
     }
 
     #[test]
