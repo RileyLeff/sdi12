@@ -17,8 +17,8 @@ Apache-2.0, at your option.
   transports for deterministic tests.
 - `sdi12-recorder`: recorder/logger workflows over a `sdi12-bus` transport.
 - `sdi12-sensor`: responder framework for building SDI-12 sensor devices.
-- `sdi12-bringup`: reusable hardware smoke sequence and demo sensor profile for
-  board bring-up firmware.
+- `sdi12-bringup`: reusable hardware smoke sequence, HIL evidence helpers, and
+  demo sensor profile for board bring-up firmware.
 - `sdi12-adapter-bitbang`: generic `embedded-hal` GPIO/delay transmit adapter
   for recorder breaks and bit-banged writes, with optional `std` delay support
   for host-side experiments.
@@ -118,6 +118,11 @@ validation checklists, and `docs/sensor_handler_contract.md` for obligations
 owned by sensor application code. See `docs/platform_validation.md` for hardware
 checkpoints for Linux, Raspberry Pi, Embassy, and ESP adapters.
 See `examples/hardware/` for board bring-up notes.
+
+`sdi12-bringup::evidence` provides typed `HardwareProfile`,
+`RecorderHilCase`, `TimingEvidence`, `ElectricalEvidence`, and
+`BringupEvidence` records so real bench runs can share one smoke sequence and
+one checklist across RP, STM32, ESP, Linux, and host-serial adapters.
 
 ## Examples
 

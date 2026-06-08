@@ -48,6 +48,16 @@ cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,recorde
 cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,sensor,async
 ```
 
+Facade target checks that compile today:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv6m-none-eabi --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv8m.main-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
+```
+
+The explicit `RUSTC=...` form avoids accidentally mixing rustup-installed
+embedded targets with a non-rustup `rustc` earlier on `PATH`.
+
 Pinout:
 
 - Choose one data GPIO connected through an external SDI-12 line interface.
@@ -66,6 +76,8 @@ Validation steps:
 
 - Bind `sdi12_adapter_embassy_rp::pio_programs` to the selected Embassy RP PIO
   state machine.
+- Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real PIO
+  bus and record the result as `BringupEvidence`.
 - Capture recorder break duration and release timing.
 - Capture 1200-baud ASCII 7E1 bit timing.
 - Capture high-volume binary 8N1 timing.

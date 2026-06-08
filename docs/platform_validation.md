@@ -141,6 +141,17 @@ Current confidence:
 - `sdi12-adapter-embassy-rp` exposes compile-time assembled PIO serial TX/RX
   building blocks behind `pio-programs`, plus SDI-12 negative-logic data-bit
   helpers and clock-divider tests.
+- The facade compiles for Pico-class recorder/sensor bring-up feature sets on
+  `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
+  the rustup compiler:
+
+  ```sh
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv6m-none-eabi --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv8m.main-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-rp-pio
+  ```
+
+- `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
+  recorder smoke/evidence shape for the first real bench run.
 - No Embassy state-machine binding or target hardware timing capture is in the
   workspace yet.
 
@@ -181,6 +192,13 @@ Current confidence:
 - The bus traits are suitable for an Embassy STM32 adapter.
 - `sdi12-adapter-embassy-stm32` now exists as a compile-checked bring-up crate
   with an STM32 NUCLEO-H7S3L8 profile and validation steps.
+- The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
+  sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
+
+  ```sh
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
+  ```
+
 - STM32 family differences still make a generic implementation unsafe to claim
   without validating specific USART/GPIO/timer resources.
 
@@ -219,6 +237,9 @@ Current confidence:
   peripherals.
 - `sdi12-adapter-esp` now exists as a compile-checked bring-up crate with an
   ESP32-S3-WROOM-1 profile and validation steps.
+- `xtensa-esp32s3-none-elf` is not available from the stock stable rustup
+  toolchain on this machine, so ESP target checks wait for the ESP Rust
+  toolchain.
 - Family differences require target hardware before claiming a validated UART or
   RMT implementation.
 

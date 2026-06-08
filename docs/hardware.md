@@ -186,7 +186,9 @@ targets do not inherit unrelated HAL dependencies.
 
 ## Hardware Validation Checklist
 
-For each hardware-facing adapter, record:
+For each hardware-facing adapter, record the bench run in
+`sdi12-bringup::evidence::BringupEvidence` where possible, then summarize the
+result in `docs/platform_validation.md`. The evidence record should include:
 
 - Board, MCU or host, OS if relevant, and exact adapter circuit.
 - SDI-12 sensor or recorder used for the test.

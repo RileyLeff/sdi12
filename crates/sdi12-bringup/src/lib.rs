@@ -27,6 +27,8 @@ pub use sdi12_core as protocol;
 pub use sdi12_recorder as recorder;
 pub use sdi12_sensor as sensor;
 
+pub mod evidence;
+
 const SMOKE_ASCII_TOTAL: usize = 32;
 const SMOKE_ASCII_FRAGMENT_VALUES: usize = 8;
 const SMOKE_BINARY_TOTAL: usize = 32;

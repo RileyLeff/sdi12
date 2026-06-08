@@ -43,6 +43,12 @@ cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,recorde
 cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,sensor
 ```
 
+Toolchain note:
+
+`xtensa-esp32s3-none-elf` is not available from the stock stable rustup
+toolchain used for the RP/STM32 target checks on this machine. Install the ESP
+Rust toolchain before converting these templates into real target checks.
+
 Pinout:
 
 - Choose one data GPIO connected through an external SDI-12 line interface.
@@ -59,6 +65,8 @@ Circuit boundary:
 Validation steps:
 
 - Validate UART 1200-baud 7E1 support or packed 8N1 operation.
+- Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real ESP
+  bus and record the result as `BringupEvidence`.
 - Capture RMT/GPIO break generation and release timing.
 - Capture ASCII and high-volume binary frame timing.
 - Verify parity/framing event handling or document the retry fallback.

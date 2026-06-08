@@ -43,6 +43,15 @@ cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,recorde
 cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,sensor,async
 ```
 
+Facade target checks that compile today:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
+```
+
+The explicit `RUSTC=...` form avoids accidentally mixing rustup-installed
+embedded targets with a non-rustup `rustc` earlier on `PATH`.
+
 Pinout:
 
 - Select one USART that can be configured for 1200-baud 7E1 and 8N1, or use
@@ -62,6 +71,8 @@ Circuit boundary:
 Validation steps:
 
 - Confirm selected USART frame modes at 1200 baud.
+- Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real
+  STM32 bus and record the result as `BringupEvidence`.
 - Capture break generation and release timing.
 - Capture ASCII and binary frame switching.
 - Verify parity/framing event reporting.

@@ -1,0 +1,770 @@
+//! Hardware-in-the-loop profiles and evidence records.
+//!
+//! These types do not validate hardware by themselves. They give board firmware,
+//! ignored HIL tests, and bench notes a common vocabulary for recording what was
+//! actually measured before an adapter is marked hardware-validated.
+
+use heapless::Vec;
+use sdi12_bus::{
+    BIT_TIME_US, BREAK_MIN, Duration, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE,
+    RECORDER_RELEASE_MAX, RESPONSE_START_MAX, SENSOR_RELEASE_MAX,
+};
+
+use crate::{
+    NoopObserver, RecorderSmokeObserver, RecorderSmokeOptions, RecorderSmokeSummary,
+    run_recorder_smoke,
+};
+
+pub const TRANSMITTER_ON_SOURCE_RESISTANCE_MIN_OHMS: u32 = 1_000;
+pub const TRANSMITTER_ON_SOURCE_RESISTANCE_MAX_OHMS: u32 = 2_000;
+pub const TRANSMITTER_OFF_RESISTANCE_MIN_OHMS: u32 = 160_000;
+pub const TRANSMITTER_OFF_RESISTANCE_MAX_OHMS: u32 = 360_000;
+pub const MAX_DATA_LINE_SLEW_RATE_MV_PER_US: u32 = 1_500;
+pub const BUS_POWER_MIN_MV: u32 = 9_600;
+pub const BUS_POWER_MAX_MV: u32 = 16_000;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum HardwareRole {
+    Recorder,
+    Sensor,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum BoardFamily<'a> {
+    RpPico,
+    RpPicoW,
+    RpPico2,
+    RpPico2W,
+    Stm32NucleoH7s3l8,
+    Esp32S3Wroom1,
+    LinuxSbc,
+    HostSerial,
+    Other(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Counterpart<'a> {
+    KnownGoodSensor(&'a str),
+    KnownGoodRecorder(&'a str),
+    Board {
+        family: BoardFamily<'a>,
+        role: HardwareRole,
+        label: &'a str,
+    },
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct HardwareProfile<'a> {
+    pub label: &'a str,
+    pub board: BoardFamily<'a>,
+    pub role: HardwareRole,
+    pub adapter_crate: &'a str,
+    pub backend: Option<&'a str>,
+    pub target_triple: Option<&'a str>,
+    pub data_pin: Option<&'a str>,
+    pub interface_circuit: Option<&'a str>,
+    pub counterpart: Counterpart<'a>,
+}
+
+impl<'a> HardwareProfile<'a> {
+    pub const fn new(
+        label: &'a str,
+        board: BoardFamily<'a>,
+        role: HardwareRole,
+        adapter_crate: &'a str,
+    ) -> Self {
+        Self {
+            label,
+            board,
+            role,
+            adapter_crate,
+            backend: None,
+            target_triple: None,
+            data_pin: None,
+            interface_circuit: None,
+            counterpart: Counterpart::Unknown,
+        }
+    }
+
+    pub const fn with_backend(mut self, backend: &'a str) -> Self {
+        self.backend = Some(backend);
+        self
+    }
+
+    pub const fn with_target_triple(mut self, target_triple: &'a str) -> Self {
+        self.target_triple = Some(target_triple);
+        self
+    }
+
+    pub const fn with_data_pin(mut self, data_pin: &'a str) -> Self {
+        self.data_pin = Some(data_pin);
+        self
+    }
+
+    pub const fn with_interface_circuit(mut self, interface_circuit: &'a str) -> Self {
+        self.interface_circuit = Some(interface_circuit);
+        self
+    }
+
+    pub const fn with_counterpart(mut self, counterpart: Counterpart<'a>) -> Self {
+        self.counterpart = counterpart;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RecorderHilCase<'a> {
+    pub profile: HardwareProfile<'a>,
+    pub options: RecorderSmokeOptions,
+}
+
+impl<'a> RecorderHilCase<'a> {
+    pub const fn new(profile: HardwareProfile<'a>, options: RecorderSmokeOptions) -> Self {
+        Self { profile, options }
+    }
+
+    pub fn run_with_observer<B, O, const BUF: usize>(
+        &self,
+        recorder: &mut sdi12_recorder::Recorder<B>,
+        buf: &mut Vec<u8, BUF>,
+        observer: &mut O,
+    ) -> sdi12_recorder::Result<RecorderSmokeSummary, B::Error>
+    where
+        B: sdi12_bus::BlockingBus + sdi12_bus::MonotonicClock,
+        O: RecorderSmokeObserver,
+    {
+        run_recorder_smoke(recorder, self.options, buf, observer)
+    }
+
+    pub fn run<B, const BUF: usize>(
+        &self,
+        recorder: &mut sdi12_recorder::Recorder<B>,
+        buf: &mut Vec<u8, BUF>,
+    ) -> sdi12_recorder::Result<RecorderSmokeSummary, B::Error>
+    where
+        B: sdi12_bus::BlockingBus + sdi12_bus::MonotonicClock,
+    {
+        let mut observer = NoopObserver;
+        self.run_with_observer(recorder, buf, &mut observer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub struct TimingEvidence {
+    pub recorder_break: Option<Duration>,
+    pub detected_break: Option<Duration>,
+    pub detected_idle_before_command: Option<Duration>,
+    pub mark_before_command: Option<Duration>,
+    pub mark_before_response: Option<Duration>,
+    pub ascii_bit_period: Option<Duration>,
+    pub binary_bit_period: Option<Duration>,
+    pub response_start_latency: Option<Duration>,
+    pub recorder_release: Option<Duration>,
+    pub sensor_release: Option<Duration>,
+}
+
+impl TimingEvidence {
+    pub const fn expected_bit_period() -> Duration {
+        Duration::from_micros(BIT_TIME_US)
+    }
+
+    pub fn check_limits<const N: usize>(&self, out: &mut Vec<TimingLimitIssue, N>) -> usize {
+        let mut count = 0;
+        if let Some(duration) = self.recorder_break {
+            if duration.as_micros() < BREAK_MIN.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::RecorderBreakTooShort {
+                        measured: duration,
+                        minimum: BREAK_MIN,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.detected_break {
+            if duration.as_micros() < BREAK_MIN.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::DetectedBreakTooShort {
+                        measured: duration,
+                        minimum: BREAK_MIN,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.detected_idle_before_command {
+            if duration.as_micros() < MARK_BEFORE_COMMAND.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::DetectedIdleBeforeCommandTooShort {
+                        measured: duration,
+                        minimum: MARK_BEFORE_COMMAND,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.mark_before_command {
+            if duration.as_micros() < MARK_BEFORE_COMMAND.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::MarkBeforeCommandTooShort {
+                        measured: duration,
+                        minimum: MARK_BEFORE_COMMAND,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.mark_before_response {
+            if duration.as_micros() < MARK_BEFORE_RESPONSE.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::MarkBeforeResponseTooShort {
+                        measured: duration,
+                        minimum: MARK_BEFORE_RESPONSE,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.response_start_latency {
+            if duration.as_micros() > RESPONSE_START_MAX.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::ResponseStartTooLate {
+                        measured: duration,
+                        maximum: RESPONSE_START_MAX,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.recorder_release {
+            if duration.as_micros() > RECORDER_RELEASE_MAX.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::RecorderReleaseTooLate {
+                        measured: duration,
+                        maximum: RECORDER_RELEASE_MAX,
+                    },
+                );
+            }
+        }
+        if let Some(duration) = self.sensor_release {
+            if duration.as_micros() > SENSOR_RELEASE_MAX.as_micros() {
+                push_issue(
+                    out,
+                    &mut count,
+                    TimingLimitIssue::SensorReleaseTooLate {
+                        measured: duration,
+                        maximum: SENSOR_RELEASE_MAX,
+                    },
+                );
+            }
+        }
+        count
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum TimingLimitIssue {
+    RecorderBreakTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    DetectedBreakTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    DetectedIdleBeforeCommandTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    MarkBeforeCommandTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    MarkBeforeResponseTooShort {
+        measured: Duration,
+        minimum: Duration,
+    },
+    ResponseStartTooLate {
+        measured: Duration,
+        maximum: Duration,
+    },
+    RecorderReleaseTooLate {
+        measured: Duration,
+        maximum: Duration,
+    },
+    SensorReleaseTooLate {
+        measured: Duration,
+        maximum: Duration,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub struct ElectricalEvidence {
+    pub transmitter_on_source_resistance_ohms: Option<u32>,
+    pub transmitter_off_resistance_ohms: Option<u32>,
+    pub data_line_slew_rate_mv_per_us: Option<u32>,
+    pub loaded_bus_power_mv: Option<u32>,
+}
+
+impl ElectricalEvidence {
+    pub fn check_limits<const N: usize>(&self, out: &mut Vec<ElectricalLimitIssue, N>) -> usize {
+        let mut count = 0;
+        if let Some(ohms) = self.transmitter_on_source_resistance_ohms {
+            if ohms <= TRANSMITTER_ON_SOURCE_RESISTANCE_MIN_OHMS {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::TransmitterOnSourceResistanceTooLow {
+                        measured_ohms: ohms,
+                        minimum_ohms: TRANSMITTER_ON_SOURCE_RESISTANCE_MIN_OHMS,
+                    },
+                );
+            }
+            if ohms >= TRANSMITTER_ON_SOURCE_RESISTANCE_MAX_OHMS {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::TransmitterOnSourceResistanceTooHigh {
+                        measured_ohms: ohms,
+                        maximum_ohms: TRANSMITTER_ON_SOURCE_RESISTANCE_MAX_OHMS,
+                    },
+                );
+            }
+        }
+        if let Some(ohms) = self.transmitter_off_resistance_ohms {
+            if ohms < TRANSMITTER_OFF_RESISTANCE_MIN_OHMS {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::TransmitterOffResistanceTooLow {
+                        measured_ohms: ohms,
+                        minimum_ohms: TRANSMITTER_OFF_RESISTANCE_MIN_OHMS,
+                    },
+                );
+            }
+            if ohms > TRANSMITTER_OFF_RESISTANCE_MAX_OHMS {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::TransmitterOffResistanceTooHigh {
+                        measured_ohms: ohms,
+                        maximum_ohms: TRANSMITTER_OFF_RESISTANCE_MAX_OHMS,
+                    },
+                );
+            }
+        }
+        if let Some(mv_per_us) = self.data_line_slew_rate_mv_per_us {
+            if mv_per_us > MAX_DATA_LINE_SLEW_RATE_MV_PER_US {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::DataLineSlewRateTooHigh {
+                        measured_mv_per_us: mv_per_us,
+                        maximum_mv_per_us: MAX_DATA_LINE_SLEW_RATE_MV_PER_US,
+                    },
+                );
+            }
+        }
+        if let Some(mv) = self.loaded_bus_power_mv {
+            if mv < BUS_POWER_MIN_MV {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::LoadedBusPowerTooLow {
+                        measured_mv: mv,
+                        minimum_mv: BUS_POWER_MIN_MV,
+                    },
+                );
+            }
+            if mv > BUS_POWER_MAX_MV {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::LoadedBusPowerTooHigh {
+                        measured_mv: mv,
+                        maximum_mv: BUS_POWER_MAX_MV,
+                    },
+                );
+            }
+        }
+        count
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ElectricalLimitIssue {
+    TransmitterOnSourceResistanceTooLow {
+        measured_ohms: u32,
+        minimum_ohms: u32,
+    },
+    TransmitterOnSourceResistanceTooHigh {
+        measured_ohms: u32,
+        maximum_ohms: u32,
+    },
+    TransmitterOffResistanceTooLow {
+        measured_ohms: u32,
+        minimum_ohms: u32,
+    },
+    TransmitterOffResistanceTooHigh {
+        measured_ohms: u32,
+        maximum_ohms: u32,
+    },
+    DataLineSlewRateTooHigh {
+        measured_mv_per_us: u32,
+        maximum_mv_per_us: u32,
+    },
+    LoadedBusPowerTooLow {
+        measured_mv: u32,
+        minimum_mv: u32,
+    },
+    LoadedBusPowerTooHigh {
+        measured_mv: u32,
+        maximum_mv: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct BringupEvidence<'a> {
+    pub profile: HardwareProfile<'a>,
+    pub git_commit: Option<&'a str>,
+    pub firmware_binary: Option<&'a str>,
+    pub hal_or_runtime: Option<&'a str>,
+    pub pinout: Option<&'a str>,
+    pub wiring: Option<&'a str>,
+    pub command_sequence: Option<&'a str>,
+    pub parsed_output: Option<&'a str>,
+    pub timing: TimingEvidence,
+    pub electrical: ElectricalEvidence,
+    pub scope_captures: Option<&'a str>,
+    pub limitations: Option<&'a str>,
+    pub next_action: Option<&'a str>,
+    pub recorder_smoke_summary: Option<RecorderSmokeSummary>,
+}
+
+impl<'a> BringupEvidence<'a> {
+    pub const fn new(profile: HardwareProfile<'a>) -> Self {
+        Self {
+            profile,
+            git_commit: None,
+            firmware_binary: None,
+            hal_or_runtime: None,
+            pinout: None,
+            wiring: None,
+            command_sequence: None,
+            parsed_output: None,
+            timing: TimingEvidence {
+                recorder_break: None,
+                detected_break: None,
+                detected_idle_before_command: None,
+                mark_before_command: None,
+                mark_before_response: None,
+                ascii_bit_period: None,
+                binary_bit_period: None,
+                response_start_latency: None,
+                recorder_release: None,
+                sensor_release: None,
+            },
+            electrical: ElectricalEvidence {
+                transmitter_on_source_resistance_ohms: None,
+                transmitter_off_resistance_ohms: None,
+                data_line_slew_rate_mv_per_us: None,
+                loaded_bus_power_mv: None,
+            },
+            scope_captures: None,
+            limitations: None,
+            next_action: None,
+            recorder_smoke_summary: None,
+        }
+    }
+
+    pub fn missing_required_fields<const N: usize>(
+        &self,
+        out: &mut Vec<EvidenceField, N>,
+    ) -> usize {
+        let mut count = 0;
+        if self.profile.target_triple.is_none() {
+            push_issue(out, &mut count, EvidenceField::TargetTriple);
+        }
+        if self.profile.backend.is_none() {
+            push_issue(out, &mut count, EvidenceField::Backend);
+        }
+        if self.profile.data_pin.is_none() {
+            push_issue(out, &mut count, EvidenceField::DataPin);
+        }
+        if self.profile.interface_circuit.is_none() {
+            push_issue(out, &mut count, EvidenceField::InterfaceCircuit);
+        }
+        if matches!(self.profile.counterpart, Counterpart::Unknown) {
+            push_issue(out, &mut count, EvidenceField::Counterpart);
+        }
+        if self.git_commit.is_none() {
+            push_issue(out, &mut count, EvidenceField::GitCommit);
+        }
+        if self.firmware_binary.is_none() {
+            push_issue(out, &mut count, EvidenceField::FirmwareBinary);
+        }
+        if self.hal_or_runtime.is_none() {
+            push_issue(out, &mut count, EvidenceField::HalOrRuntime);
+        }
+        if self.pinout.is_none() {
+            push_issue(out, &mut count, EvidenceField::Pinout);
+        }
+        if self.wiring.is_none() {
+            push_issue(out, &mut count, EvidenceField::Wiring);
+        }
+        if self.command_sequence.is_none() {
+            push_issue(out, &mut count, EvidenceField::CommandSequence);
+        }
+        if self.parsed_output.is_none() {
+            push_issue(out, &mut count, EvidenceField::ParsedOutput);
+        }
+        if self.scope_captures.is_none() {
+            push_issue(out, &mut count, EvidenceField::ScopeCaptures);
+        }
+        if self.limitations.is_none() {
+            push_issue(out, &mut count, EvidenceField::Limitations);
+        }
+        if self.next_action.is_none() {
+            push_issue(out, &mut count, EvidenceField::NextAction);
+        }
+        match self.profile.role {
+            HardwareRole::Recorder => {
+                if self.timing.recorder_break.is_none() {
+                    push_issue(out, &mut count, EvidenceField::RecorderBreakTiming);
+                }
+                if self.timing.mark_before_command.is_none() {
+                    push_issue(out, &mut count, EvidenceField::MarkBeforeCommandTiming);
+                }
+                if self.timing.ascii_bit_period.is_none() {
+                    push_issue(out, &mut count, EvidenceField::AsciiBitPeriod);
+                }
+                if self.timing.recorder_release.is_none() {
+                    push_issue(out, &mut count, EvidenceField::RecorderReleaseTiming);
+                }
+                if self.recorder_smoke_summary.is_none() {
+                    push_issue(out, &mut count, EvidenceField::RecorderSmokeSummary);
+                }
+            }
+            HardwareRole::Sensor => {
+                if self.timing.detected_break.is_none() {
+                    push_issue(out, &mut count, EvidenceField::DetectedBreakTiming);
+                }
+                if self.timing.detected_idle_before_command.is_none() {
+                    push_issue(out, &mut count, EvidenceField::DetectedIdleTiming);
+                }
+                if self.timing.mark_before_response.is_none() {
+                    push_issue(out, &mut count, EvidenceField::MarkBeforeResponseTiming);
+                }
+                if self.timing.response_start_latency.is_none() {
+                    push_issue(out, &mut count, EvidenceField::ResponseStartLatency);
+                }
+                if self.timing.sensor_release.is_none() {
+                    push_issue(out, &mut count, EvidenceField::SensorReleaseTiming);
+                }
+            }
+        }
+        if self
+            .electrical
+            .transmitter_on_source_resistance_ohms
+            .is_none()
+        {
+            push_issue(
+                out,
+                &mut count,
+                EvidenceField::TransmitterOnSourceResistance,
+            );
+        }
+        if self.electrical.transmitter_off_resistance_ohms.is_none() {
+            push_issue(out, &mut count, EvidenceField::TransmitterOffResistance);
+        }
+        if self.electrical.data_line_slew_rate_mv_per_us.is_none() {
+            push_issue(out, &mut count, EvidenceField::DataLineSlewRate);
+        }
+        if self.electrical.loaded_bus_power_mv.is_none() {
+            push_issue(out, &mut count, EvidenceField::LoadedBusPower);
+        }
+        count
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum EvidenceField {
+    TargetTriple,
+    Backend,
+    DataPin,
+    InterfaceCircuit,
+    Counterpart,
+    GitCommit,
+    FirmwareBinary,
+    HalOrRuntime,
+    Pinout,
+    Wiring,
+    CommandSequence,
+    ParsedOutput,
+    ScopeCaptures,
+    Limitations,
+    NextAction,
+    RecorderBreakTiming,
+    DetectedBreakTiming,
+    DetectedIdleTiming,
+    MarkBeforeCommandTiming,
+    MarkBeforeResponseTiming,
+    AsciiBitPeriod,
+    RecorderReleaseTiming,
+    ResponseStartLatency,
+    SensorReleaseTiming,
+    RecorderSmokeSummary,
+    TransmitterOnSourceResistance,
+    TransmitterOffResistance,
+    DataLineSlewRate,
+    LoadedBusPower,
+}
+
+fn push_issue<T: Copy, const N: usize>(out: &mut Vec<T, N>, count: &mut usize, issue: T) {
+    *count += 1;
+    let _ = out.push(issue);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn recorder_profile() -> HardwareProfile<'static> {
+        HardwareProfile::new(
+            "pico recorder",
+            BoardFamily::RpPico,
+            HardwareRole::Recorder,
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend("PIO0 SM0")
+        .with_target_triple("thumbv6m-none-eabi")
+        .with_data_pin("GP16")
+        .with_interface_circuit("bench rev A")
+        .with_counterpart(Counterpart::KnownGoodSensor("bench sensor"))
+    }
+
+    #[test]
+    fn complete_recorder_evidence_has_no_missing_fields() {
+        let mut evidence = BringupEvidence::new(recorder_profile());
+        evidence.git_commit = Some("abc123");
+        evidence.firmware_binary = Some("rp-recorder-smoke");
+        evidence.hal_or_runtime = Some("embassy-rp");
+        evidence.pinout = Some("GP16 data");
+        evidence.wiring = Some("shared ground, current-limited 12 V");
+        evidence.command_sequence = Some("?!, 0!, 0I!, 0M!, 0D0!");
+        evidence.parsed_output = Some("address 0, three values");
+        evidence.scope_captures = Some("scope/rp-recorder");
+        evidence.limitations = Some("known-good sensor lacks high-volume binary");
+        evidence.next_action = Some("run RP sensor mode");
+        evidence.recorder_smoke_summary = Some(RecorderSmokeSummary {
+            attempted: 4,
+            succeeded: 4,
+            skipped: 5,
+        });
+        evidence.timing.recorder_break = Some(BREAK_MIN);
+        evidence.timing.mark_before_command = Some(MARK_BEFORE_COMMAND);
+        evidence.timing.ascii_bit_period = Some(TimingEvidence::expected_bit_period());
+        evidence.timing.recorder_release = Some(RECORDER_RELEASE_MAX);
+        evidence.electrical.transmitter_on_source_resistance_ohms = Some(1_500);
+        evidence.electrical.transmitter_off_resistance_ohms = Some(220_000);
+        evidence.electrical.data_line_slew_rate_mv_per_us = Some(1_000);
+        evidence.electrical.loaded_bus_power_mv = Some(12_000);
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        assert_eq!(evidence.missing_required_fields(&mut missing), 0);
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn missing_fields_are_counted_even_when_report_buffer_is_small() {
+        let evidence = BringupEvidence::new(HardwareProfile::new(
+            "pico recorder",
+            BoardFamily::RpPico,
+            HardwareRole::Recorder,
+            "sdi12-adapter-embassy-rp",
+        ));
+        let mut missing = Vec::<EvidenceField, 2>::new();
+
+        let count = evidence.missing_required_fields(&mut missing);
+
+        assert!(count > missing.len());
+        assert_eq!(missing.len(), 2);
+    }
+
+    #[test]
+    fn sensor_evidence_requires_break_idle_response_and_release_timing() {
+        let profile = HardwareProfile::new(
+            "pico sensor",
+            BoardFamily::RpPico,
+            HardwareRole::Sensor,
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend("PIO0 SM1")
+        .with_target_triple("thumbv6m-none-eabi")
+        .with_data_pin("GP16")
+        .with_interface_circuit("bench rev A")
+        .with_counterpart(Counterpart::KnownGoodRecorder("bench recorder"));
+        let evidence = BringupEvidence::new(profile);
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        evidence.missing_required_fields(&mut missing);
+
+        assert!(missing.contains(&EvidenceField::DetectedBreakTiming));
+        assert!(missing.contains(&EvidenceField::DetectedIdleTiming));
+        assert!(missing.contains(&EvidenceField::MarkBeforeResponseTiming));
+        assert!(missing.contains(&EvidenceField::ResponseStartLatency));
+        assert!(missing.contains(&EvidenceField::SensorReleaseTiming));
+        assert!(!missing.contains(&EvidenceField::RecorderSmokeSummary));
+    }
+
+    #[test]
+    fn electrical_limits_flag_out_of_range_measurements() {
+        let evidence = ElectricalEvidence {
+            transmitter_on_source_resistance_ohms: Some(900),
+            transmitter_off_resistance_ohms: Some(400_000),
+            data_line_slew_rate_mv_per_us: Some(1_600),
+            loaded_bus_power_mv: Some(9_000),
+        };
+        let mut issues = Vec::<ElectricalLimitIssue, 8>::new();
+
+        let count = evidence.check_limits(&mut issues);
+
+        assert_eq!(count, 4);
+        assert_eq!(
+            issues[0],
+            ElectricalLimitIssue::TransmitterOnSourceResistanceTooLow {
+                measured_ohms: 900,
+                minimum_ohms: 1_000,
+            }
+        );
+    }
+
+    #[test]
+    fn timing_limits_flag_protocol_boundary_violations() {
+        let evidence = TimingEvidence {
+            recorder_break: Some(Duration::from_millis(11)),
+            mark_before_command: Some(Duration::from_micros(8_000)),
+            response_start_latency: Some(Duration::from_millis(16)),
+            recorder_release: Some(Duration::from_micros(8_000)),
+            ..TimingEvidence::default()
+        };
+        let mut issues = Vec::<TimingLimitIssue, 8>::new();
+
+        let count = evidence.check_limits(&mut issues);
+
+        assert_eq!(count, 4);
+        assert!(matches!(
+            issues[0],
+            TimingLimitIssue::RecorderBreakTooShort { .. }
+        ));
+    }
+}

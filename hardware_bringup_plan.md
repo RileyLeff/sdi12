@@ -105,6 +105,10 @@ Tasks:
   `sdi12-bringup::BringupDemoSensor` as the default demo profile.
 - Add `ignored` or feature-gated hardware-in-the-loop test entry points, but do
   not make them part of default CI yet.
+- Record each real bench run with `sdi12-bringup::evidence` so the board
+  profile, command suite, scope captures, timing measurements, electrical
+  measurements, limitations, and next action are checked against one typed
+  evidence shape.
 
 Completion check:
 
@@ -112,6 +116,9 @@ Completion check:
 - Firmware prints enough serial/log output to correlate commands with scope
   captures.
 - Exact pinout and circuit revision are recorded before connecting a sensor.
+- Ignored HIL templates compile, and any real hardware run can produce a
+  `BringupEvidence` record with no missing required fields and no electrical or
+  timing limit failures.
 
 ## Phase 1: Electrical Interface Safety
 
