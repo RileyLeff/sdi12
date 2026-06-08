@@ -24,6 +24,8 @@ Already done:
   heavily tested.
 - `sdi12-sim` integration tests exercise real recorder and sensor state
   machines.
+- `sdi12-bringup` provides a reusable recorder smoke sequence and demo sensor
+  profile for board firmware.
 - Generic semantic GPIO bus exists and is fake-time tested.
 - RP, STM32, and ESP adapter crates exist as opt-in bring-up crates.
 - Board notes and platform validation docs exist.
@@ -95,10 +97,12 @@ Tasks:
 - Add a shared hardware smoke sequence that can run on each recorder target:
   `?!`, `a!`, `aI!`, `aM!`, wait/service request as needed, `aD0!`, CRC
   measurement, continuous read, metadata if supported, high-volume ASCII/binary
-  if supported by the sensor.
+  if supported by the sensor. Use `sdi12-bringup::run_recorder_smoke` as the
+  shared sequence.
 - Add a shared sensor demo profile mirroring a simulator fixture: identify,
   acknowledge, measurement, CRC measurement, continuous read, metadata, and
-  high-volume responses where the adapter can support them.
+  high-volume responses where the adapter can support them. Use
+  `sdi12-bringup::BringupDemoSensor` as the default demo profile.
 - Add `ignored` or feature-gated hardware-in-the-loop test entry points, but do
   not make them part of default CI yet.
 

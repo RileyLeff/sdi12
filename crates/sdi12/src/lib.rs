@@ -11,7 +11,8 @@
 //! re-export responder-device workflows. Enable `async` together with
 //! `recorder` for [`AsyncRecorder`], and together with `sensor` for async
 //! responder runtime methods on [`Responder`] plus [`AsyncResponder`] for
-//! handlers that need to await peripheral work. Optional ecosystem features
+//! handlers that need to await peripheral work. Enable `bringup` for shared
+//! hardware smoke flows and a demo sensor profile. Optional ecosystem features
 //! such as `std`, `serde`, `defmt`, `async`, and adapter features such as
 //! `packed-uart`, `bitbang`, `gpio`, `linux-gpio`, `rppal`, `serialport`, and
 //! family bring-up features such as `embassy-rp-pio`, `embassy-stm32-uart`,
@@ -29,6 +30,9 @@ pub use sdi12_recorder as recorder;
 
 #[cfg(feature = "sensor")]
 pub use sdi12_sensor as sensor;
+
+#[cfg(feature = "bringup")]
+pub use sdi12_bringup as bringup;
 
 #[cfg(feature = "packed-uart")]
 pub use sdi12_adapter_packed_uart as packed_uart;

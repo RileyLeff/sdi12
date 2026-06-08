@@ -1,0 +1,893 @@
+//! Reusable hardware bring-up flows for SDI-12 boards.
+//!
+//! This crate contains protocol workloads that board binaries can run once a
+//! real bus adapter is wired in. The code is hardware agnostic: it drives the
+//! public recorder/responder APIs over `sdi12-bus` traits, so RP, STM32, ESP,
+//! Linux, and host serial bring-up can share the same smoke sequence.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+#![deny(unsafe_code)]
+
+use core::convert::Infallible;
+
+use heapless::Vec;
+use sdi12_bus::{BlockingBus, MonotonicClock};
+use sdi12_core::{
+    Address, AsciiValue, BinaryDataType, DataResponse, Identification, MeasurementKind,
+    MeasurementStatus, MetadataResponse, Version,
+};
+use sdi12_recorder::{CollectedBinaryData, CollectedData, Recorder};
+use sdi12_sensor::{
+    BinaryDataInfo, BinaryDataRequest, DataRequest, IdentificationParts, MeasurementPlan,
+    SensorHandler,
+};
+
+pub use sdi12_bus as bus;
+pub use sdi12_core as protocol;
+pub use sdi12_recorder as recorder;
+pub use sdi12_sensor as sensor;
+
+const SMOKE_ASCII_TOTAL: usize = 32;
+const SMOKE_ASCII_FRAGMENT_VALUES: usize = 8;
+const SMOKE_BINARY_TOTAL: usize = 32;
+const SMOKE_BINARY_PACKET_VALUES: usize = 16;
+const SMOKE_METADATA_FIELDS: usize = 8;
+const SMOKE_CONTINUOUS_VALUES: usize = 16;
+const RECORDER_SMOKE_STEPS: u8 = 9;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RecorderSmokeStep {
+    AddressQuery,
+    Acknowledge,
+    Identify,
+    Measurement,
+    CrcMeasurement,
+    Continuous,
+    Metadata,
+    HighVolumeAscii,
+    HighVolumeBinary,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum SmokeSkipReason {
+    Disabled,
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub struct RecorderSmokeSummary {
+    pub attempted: u8,
+    pub succeeded: u8,
+    pub skipped: u8,
+}
+
+impl RecorderSmokeSummary {
+    const fn new() -> Self {
+        Self {
+            attempted: 0,
+            succeeded: 0,
+            skipped: 0,
+        }
+    }
+
+    fn start(&mut self) {
+        self.attempted += 1;
+    }
+
+    fn succeed(&mut self) {
+        self.succeeded += 1;
+    }
+
+    fn skip(&mut self) {
+        self.skipped += 1;
+    }
+
+    pub const fn total_steps(self) -> u8 {
+        RECORDER_SMOKE_STEPS
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RecorderSmokeOptions {
+    pub address: Address,
+    pub require_address_query_match: bool,
+    pub address_query: bool,
+    pub acknowledge: bool,
+    pub identify: bool,
+    pub measurement: bool,
+    pub crc_measurement: bool,
+    pub continuous: bool,
+    pub metadata: bool,
+    pub high_volume_ascii: bool,
+    pub high_volume_binary: bool,
+}
+
+impl RecorderSmokeOptions {
+    pub const fn minimal(address: Address) -> Self {
+        Self {
+            address,
+            require_address_query_match: true,
+            address_query: false,
+            acknowledge: true,
+            identify: true,
+            measurement: true,
+            crc_measurement: false,
+            continuous: false,
+            metadata: false,
+            high_volume_ascii: false,
+            high_volume_binary: false,
+        }
+    }
+
+    pub const fn standard(address: Address) -> Self {
+        Self {
+            address,
+            require_address_query_match: true,
+            address_query: true,
+            acknowledge: true,
+            identify: true,
+            measurement: true,
+            crc_measurement: true,
+            continuous: true,
+            metadata: false,
+            high_volume_ascii: false,
+            high_volume_binary: false,
+        }
+    }
+
+    pub const fn full(address: Address) -> Self {
+        Self {
+            address,
+            require_address_query_match: true,
+            address_query: true,
+            acknowledge: true,
+            identify: true,
+            measurement: true,
+            crc_measurement: true,
+            continuous: true,
+            metadata: true,
+            high_volume_ascii: true,
+            high_volume_binary: true,
+        }
+    }
+}
+
+pub trait RecorderSmokeObserver {
+    fn step_started(&mut self, _step: RecorderSmokeStep) {}
+
+    fn step_skipped(&mut self, _step: RecorderSmokeStep, _reason: SmokeSkipReason) {}
+
+    fn address_query(&mut self, _actual: Address) {}
+
+    fn acknowledged(&mut self, _address: Address) {}
+
+    fn identification(&mut self, _identification: &Identification<'_>) {}
+
+    fn measurement_status(&mut self, _kind: MeasurementKind, _status: &MeasurementStatus) {}
+
+    fn ascii_collection<const N: usize>(
+        &mut self,
+        _kind: MeasurementKind,
+        _data: &CollectedData<N>,
+    ) {
+    }
+
+    fn continuous_data<const N: usize>(&mut self, _crc: bool, _response: &DataResponse<N>) {}
+
+    fn metadata<const N: usize>(
+        &mut self,
+        _kind: MeasurementKind,
+        _parameter: u16,
+        _response: &MetadataResponse<'_, N>,
+    ) {
+    }
+
+    fn binary_collection<const N: usize>(&mut self, _data: &CollectedBinaryData<N>) {}
+}
+
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub struct NoopObserver;
+
+impl RecorderSmokeObserver for NoopObserver {}
+
+pub fn run_recorder_smoke<B, O, const BUF: usize>(
+    recorder: &mut Recorder<B>,
+    options: RecorderSmokeOptions,
+    buf: &mut Vec<u8, BUF>,
+    observer: &mut O,
+) -> sdi12_recorder::Result<RecorderSmokeSummary, B::Error>
+where
+    B: BlockingBus + MonotonicClock,
+    O: RecorderSmokeObserver,
+{
+    let mut summary = RecorderSmokeSummary::new();
+    let address = options.address;
+
+    if options.address_query {
+        start_step(RecorderSmokeStep::AddressQuery, &mut summary, observer);
+        let actual = recorder.query_address(buf)?;
+        if options.require_address_query_match && actual != address {
+            return Err(sdi12_recorder::Error::UnexpectedAddress {
+                expected: address,
+                actual,
+            });
+        }
+        observer.address_query(actual);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::AddressQuery, &mut summary, observer);
+    }
+
+    if options.acknowledge {
+        start_step(RecorderSmokeStep::Acknowledge, &mut summary, observer);
+        recorder.acknowledge(address)?;
+        observer.acknowledged(address);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Acknowledge, &mut summary, observer);
+    }
+
+    if options.identify {
+        start_step(RecorderSmokeStep::Identify, &mut summary, observer);
+        let identification = recorder.identify(address, buf)?;
+        observer.identification(&identification);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Identify, &mut summary, observer);
+    }
+
+    if options.measurement {
+        let kind = MeasurementKind::Measurement {
+            index: 0,
+            crc: false,
+        };
+        start_step(RecorderSmokeStep::Measurement, &mut summary, observer);
+        let mut session = recorder.start_measurement_session(address, kind, buf)?;
+        observer.measurement_status(kind, &session.status);
+        recorder.wait_for_measurement_ready(&mut session, buf)?;
+        let data = recorder
+            .collect_ascii_from_session::<SMOKE_ASCII_TOTAL, SMOKE_ASCII_FRAGMENT_VALUES, BUF>(
+                &session, buf,
+            )?;
+        observer.ascii_collection(kind, &data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Measurement, &mut summary, observer);
+    }
+
+    if options.crc_measurement {
+        let kind = MeasurementKind::Measurement {
+            index: 0,
+            crc: true,
+        };
+        start_step(RecorderSmokeStep::CrcMeasurement, &mut summary, observer);
+        let mut session = recorder.start_measurement_session(address, kind, buf)?;
+        observer.measurement_status(kind, &session.status);
+        recorder.wait_for_measurement_ready(&mut session, buf)?;
+        let data = recorder
+            .collect_ascii_from_session::<SMOKE_ASCII_TOTAL, SMOKE_ASCII_FRAGMENT_VALUES, BUF>(
+                &session, buf,
+            )?;
+        observer.ascii_collection(kind, &data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::CrcMeasurement, &mut summary, observer);
+    }
+
+    if options.continuous {
+        start_step(RecorderSmokeStep::Continuous, &mut summary, observer);
+        let response =
+            recorder.continuous::<SMOKE_CONTINUOUS_VALUES, BUF>(address, 0, false, buf)?;
+        observer.continuous_data(false, &response);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Continuous, &mut summary, observer);
+    }
+
+    if options.metadata {
+        let kind = MeasurementKind::Measurement {
+            index: 0,
+            crc: false,
+        };
+        start_step(RecorderSmokeStep::Metadata, &mut summary, observer);
+        let response =
+            recorder.metadata_parameter::<SMOKE_METADATA_FIELDS, BUF>(address, kind, 1, buf)?;
+        observer.metadata(kind, 1, &response);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::Metadata, &mut summary, observer);
+    }
+
+    if options.high_volume_ascii {
+        let kind = MeasurementKind::HighVolumeAscii;
+        start_step(RecorderSmokeStep::HighVolumeAscii, &mut summary, observer);
+        let data = recorder.collect_ascii::<SMOKE_ASCII_TOTAL, SMOKE_ASCII_FRAGMENT_VALUES, BUF>(
+            address, kind, buf,
+        )?;
+        observer.ascii_collection(kind, &data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::HighVolumeAscii, &mut summary, observer);
+    }
+
+    if options.high_volume_binary {
+        start_step(RecorderSmokeStep::HighVolumeBinary, &mut summary, observer);
+        let data = recorder
+            .collect_binary::<SMOKE_BINARY_TOTAL, SMOKE_BINARY_PACKET_VALUES, BUF>(address, buf)?;
+        observer.binary_collection(&data);
+        summary.succeed();
+    } else {
+        skip_step(RecorderSmokeStep::HighVolumeBinary, &mut summary, observer);
+    }
+
+    Ok(summary)
+}
+
+fn start_step<O: RecorderSmokeObserver>(
+    step: RecorderSmokeStep,
+    summary: &mut RecorderSmokeSummary,
+    observer: &mut O,
+) {
+    summary.start();
+    observer.step_started(step);
+}
+
+fn skip_step<O: RecorderSmokeObserver>(
+    step: RecorderSmokeStep,
+    summary: &mut RecorderSmokeSummary,
+    observer: &mut O,
+) {
+    summary.skip();
+    observer.step_skipped(step, SmokeSkipReason::Disabled);
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BringupDemoSensor {
+    address: Address,
+    measurement_delay_seconds: u16,
+}
+
+impl BringupDemoSensor {
+    pub const fn new(address: Address) -> Self {
+        Self {
+            address,
+            measurement_delay_seconds: 0,
+        }
+    }
+
+    pub const fn with_measurement_delay(mut self, seconds: u16) -> Self {
+        self.measurement_delay_seconds = seconds;
+        self
+    }
+
+    fn identification_parts(&self) -> IdentificationParts<'_> {
+        IdentificationParts {
+            compatibility: Version::new(1, 4),
+            vendor: "RUSTSDI ",
+            model: "BRING1",
+            sensor_version: "001",
+            extra: "HIL",
+        }
+    }
+
+    fn plan_for_kind(&self, kind: MeasurementKind) -> MeasurementPlan {
+        match kind {
+            MeasurementKind::Measurement { index: 0, .. }
+            | MeasurementKind::Concurrent { index: 0, .. } => MeasurementPlan {
+                seconds: self.measurement_delay_seconds,
+                count: 3,
+            },
+            MeasurementKind::Continuous { index: 0, .. } => MeasurementPlan::immediate(3),
+            MeasurementKind::Verification => MeasurementPlan::immediate(1),
+            MeasurementKind::HighVolumeAscii => MeasurementPlan::immediate(4),
+            MeasurementKind::HighVolumeBinary => MeasurementPlan::immediate(4),
+            _ => MeasurementPlan::unavailable(),
+        }
+    }
+
+    fn push_ascii<const N: usize>(out: &mut Vec<AsciiValue, N>, values: &[&str]) {
+        for value in values {
+            if let Ok(value) = AsciiValue::new(value) {
+                out.push(value).ok();
+            }
+        }
+    }
+
+    fn fill_ascii<const N: usize>(&self, request: DataRequest, out: &mut Vec<AsciiValue, N>) {
+        out.clear();
+        match (request.kind, request.index) {
+            (
+                Some(
+                    MeasurementKind::Measurement { index: 0, .. }
+                    | MeasurementKind::Concurrent { index: 0, .. }
+                    | MeasurementKind::Continuous { index: 0, .. },
+                ),
+                0,
+            ) => Self::push_ascii(out, &["+21.5", "+48.0", "+101.3"]),
+            (Some(MeasurementKind::Verification), 0) => Self::push_ascii(out, &["+0"]),
+            (Some(MeasurementKind::HighVolumeAscii), 0) => {
+                Self::push_ascii(out, &["+1.0", "+2.0", "+3.0", "+4.0"]);
+            }
+            _ => {}
+        }
+    }
+
+    fn fill_binary<const N: usize>(
+        &self,
+        request: BinaryDataRequest,
+        out: &mut Vec<u8, N>,
+    ) -> BinaryDataInfo {
+        out.clear();
+        if matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) && request.index == 0 {
+            for value in [-1_i16, 1, 2, 3] {
+                out.extend_from_slice(&value.to_le_bytes()).ok();
+            }
+            BinaryDataInfo {
+                data_type: BinaryDataType::I16,
+            }
+        } else {
+            BinaryDataInfo {
+                data_type: BinaryDataType::InvalidRequest,
+            }
+        }
+    }
+
+    fn fill_metadata<'a, const N: usize>(&'a self, parameter: u16, out: &mut Vec<&'a str, N>) {
+        out.clear();
+        match parameter {
+            1 => {
+                out.push("TA").ok();
+                out.push("C").ok();
+                out.push("air temperature").ok();
+            }
+            2 => {
+                out.push("RH").ok();
+                out.push("%").ok();
+                out.push("relative humidity").ok();
+            }
+            3 => {
+                out.push("BP").ok();
+                out.push("kPa").ok();
+                out.push("barometric pressure").ok();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl SensorHandler for BringupDemoSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    fn set_address(&mut self, new_address: Address) -> Result<Address, Self::Error> {
+        self.address = new_address;
+        Ok(new_address)
+    }
+
+    fn identification(&self) -> IdentificationParts<'_> {
+        self.identification_parts()
+    }
+
+    fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(self.plan_for_kind(kind))
+    }
+
+    fn start_measurement(&mut self, kind: MeasurementKind) -> Result<MeasurementPlan, Self::Error> {
+        Ok(self.plan_for_kind(kind))
+    }
+
+    fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut Vec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        self.fill_ascii(request, out);
+        Ok(())
+    }
+
+    fn read_all_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut Vec<AsciiValue, N>,
+    ) -> Result<bool, Self::Error> {
+        if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
+            self.fill_ascii(request, out);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn read_binary_data<const N: usize>(
+        &mut self,
+        request: BinaryDataRequest,
+        out: &mut Vec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        Ok(self.fill_binary(request, out))
+    }
+
+    fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        _kind: MeasurementKind,
+        parameter: u16,
+        out: &mut Vec<&'a str, N>,
+    ) -> Result<(), Self::Error> {
+        self.fill_metadata(parameter, out);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "async")]
+impl sdi12_sensor::AsyncSensorHandler for BringupDemoSensor {
+    type Error = Infallible;
+
+    fn address(&self) -> Address {
+        self.address
+    }
+
+    async fn set_address(&mut self, new_address: Address) -> Result<Address, Self::Error> {
+        self.address = new_address;
+        Ok(new_address)
+    }
+
+    async fn identification(&self) -> IdentificationParts<'_> {
+        self.identification_parts()
+    }
+
+    async fn identify_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(self.plan_for_kind(kind))
+    }
+
+    async fn start_measurement(
+        &mut self,
+        kind: MeasurementKind,
+    ) -> Result<MeasurementPlan, Self::Error> {
+        Ok(self.plan_for_kind(kind))
+    }
+
+    async fn read_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut Vec<AsciiValue, N>,
+    ) -> Result<(), Self::Error> {
+        self.fill_ascii(request, out);
+        Ok(())
+    }
+
+    async fn read_all_ascii_data<const N: usize>(
+        &mut self,
+        request: DataRequest,
+        out: &mut Vec<AsciiValue, N>,
+    ) -> Result<bool, Self::Error> {
+        if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
+            self.fill_ascii(request, out);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn read_binary_data<const N: usize>(
+        &mut self,
+        request: BinaryDataRequest,
+        out: &mut Vec<u8, N>,
+    ) -> Result<BinaryDataInfo, Self::Error> {
+        Ok(self.fill_binary(request, out))
+    }
+
+    async fn metadata_fields<'a, const N: usize>(
+        &'a mut self,
+        _kind: MeasurementKind,
+        parameter: u16,
+        out: &mut Vec<&'a str, N>,
+    ) -> Result<(), Self::Error> {
+        self.fill_metadata(parameter, out);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heapless::String;
+    use sdi12_bus::fake::FakeBus;
+    use sdi12_core::{BinaryValue, ValuesFieldLimit};
+    use sdi12_sensor::{Responder, WireResponse};
+
+    #[derive(Default)]
+    struct CountingObserver {
+        starts: u8,
+        skips: u8,
+        ascii_collections: u8,
+        binary_collections: u8,
+        metadata: u8,
+    }
+
+    impl RecorderSmokeObserver for CountingObserver {
+        fn step_started(&mut self, _step: RecorderSmokeStep) {
+            self.starts += 1;
+        }
+
+        fn step_skipped(&mut self, _step: RecorderSmokeStep, _reason: SmokeSkipReason) {
+            self.skips += 1;
+        }
+
+        fn ascii_collection<const N: usize>(
+            &mut self,
+            _kind: MeasurementKind,
+            data: &CollectedData<N>,
+        ) {
+            assert!(!data.values.is_empty());
+            self.ascii_collections += 1;
+        }
+
+        fn metadata<const N: usize>(
+            &mut self,
+            _kind: MeasurementKind,
+            _parameter: u16,
+            response: &MetadataResponse<'_, N>,
+        ) {
+            assert!(!response.fields.is_empty());
+            self.metadata += 1;
+        }
+
+        fn binary_collection<const N: usize>(&mut self, data: &CollectedBinaryData<N>) {
+            assert_eq!(data.values.len(), 4);
+            self.binary_collections += 1;
+        }
+    }
+
+    #[test]
+    fn recorder_smoke_runs_full_sequence_over_fake_bus() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        push_full_smoke_responses(&mut bus, address);
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 128> = Vec::new();
+        let mut observer = CountingObserver::default();
+
+        let summary = run_recorder_smoke(
+            &mut recorder,
+            RecorderSmokeOptions::full(address),
+            &mut buf,
+            &mut observer,
+        )
+        .unwrap();
+
+        assert_eq!(summary.attempted, summary.total_steps());
+        assert_eq!(summary.succeeded, summary.total_steps());
+        assert_eq!(summary.skipped, 0);
+        assert_eq!(observer.starts, summary.total_steps());
+        assert_eq!(observer.skips, 0);
+        assert_eq!(observer.ascii_collections, 3);
+        assert_eq!(observer.metadata, 1);
+        assert_eq!(observer.binary_collections, 1);
+
+        let bus = recorder.into_inner();
+        let written = bus.written_bytes();
+        assert!(written.windows(2).any(|window| window == b"?!"));
+        assert!(written.windows(4).any(|window| window == b"0HB!"));
+    }
+
+    #[test]
+    fn recorder_smoke_reports_query_address_mismatch() {
+        let mut bus = FakeBus::new();
+        push_ack(&mut bus, Address::new(b'1').unwrap());
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 16> = Vec::new();
+        let mut observer = NoopObserver;
+
+        let err = run_recorder_smoke(
+            &mut recorder,
+            RecorderSmokeOptions::standard(Address::zero()),
+            &mut buf,
+            &mut observer,
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            err,
+            sdi12_recorder::Error::UnexpectedAddress { expected, actual }
+                if expected == Address::zero() && actual == Address::new(b'1').unwrap()
+        ));
+    }
+
+    #[test]
+    fn demo_sensor_handles_bringup_command_families() {
+        let address = Address::zero();
+        let mut responder = Responder::new(BringupDemoSensor::new(address));
+
+        let (_, response) = responder.handle_command::<96, 96>(b"0I!").unwrap();
+        assert!(matches!(response, WireResponse::Ascii(_)));
+
+        let (_, response) = responder.handle_command::<96, 96>(b"0M!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00003\r\n"));
+
+        let (_, response) = responder.handle_command::<96, 96>(b"0D0!").unwrap();
+        let parsed =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), false)
+                .unwrap();
+        assert_eq!(parsed.values.len(), 3);
+        assert_eq!(parsed.values[0].as_str(), "+21.5");
+
+        let (_, response) = responder.handle_command::<96, 96>(b"0MC!").unwrap();
+        assert_eq!(response.as_ascii(), Some("00003\r\n"));
+        let (_, response) = responder.handle_command::<96, 96>(b"0D0!").unwrap();
+        sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+            .unwrap();
+
+        let (_, response) = responder.handle_command::<128, 96>(b"0IM_001!").unwrap();
+        let metadata = sdi12_core::parse_metadata_response::<8>(
+            response.as_ascii().unwrap().as_bytes(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(metadata.fields[0], "TA");
+
+        let (_, response) = responder.handle_command::<128, 96>(b"0HA!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000004\r\n"));
+        let (_, response) = responder.handle_command::<128, 96>(b"0D0!").unwrap();
+        let high_volume =
+            sdi12_core::parse_data_response::<8>(response.as_ascii().unwrap().as_bytes(), true)
+                .unwrap();
+        assert_eq!(high_volume.values.len(), 4);
+
+        let (_, response) = responder.handle_command::<128, 96>(b"0HB!").unwrap();
+        assert_eq!(response.as_ascii(), Some("0000004\r\n"));
+        let (_, response) = responder.handle_command::<128, 96>(b"0DB0!").unwrap();
+        let packet = sdi12_core::parse_binary_packet(response.as_binary().unwrap()).unwrap();
+        assert_eq!(packet.data_type, BinaryDataType::I16);
+    }
+
+    fn push_full_smoke_responses(bus: &mut FakeBus, address: Address) {
+        push_ack(bus, address);
+        push_ack(bus, address);
+        push_identification(bus, address);
+        push_status(
+            bus,
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            0,
+            3,
+        );
+        push_data(
+            bus,
+            address,
+            &["+21.5", "+48.0", "+101.3"],
+            false,
+            ValuesFieldLimit::Standard,
+        );
+        push_status(
+            bus,
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: true,
+            },
+            0,
+            3,
+        );
+        push_data(
+            bus,
+            address,
+            &["+21.5", "+48.0", "+101.3"],
+            true,
+            ValuesFieldLimit::Standard,
+        );
+        push_data(
+            bus,
+            address,
+            &["+21.5", "+48.0", "+101.3"],
+            false,
+            ValuesFieldLimit::Large,
+        );
+        push_metadata(bus, address);
+        push_status(bus, address, MeasurementKind::HighVolumeAscii, 0, 4);
+        push_data(
+            bus,
+            address,
+            &["+1.0", "+2.0", "+3.0", "+4.0"],
+            true,
+            ValuesFieldLimit::Large,
+        );
+        push_status(bus, address, MeasurementKind::HighVolumeBinary, 0, 4);
+        push_binary(bus, address);
+    }
+
+    fn push_ack(bus: &mut FakeBus, address: Address) {
+        let mut line: String<8> = String::new();
+        sdi12_core::write_ack_response(address, &mut line).unwrap();
+        bus.push_bytes(line.as_bytes());
+    }
+
+    fn push_identification(bus: &mut FakeBus, address: Address) {
+        let mut line: String<64> = String::new();
+        sdi12_core::write_identification_response(
+            address,
+            Version::new(1, 4),
+            "RUSTSDI ",
+            "BRING1",
+            "001",
+            "HIL",
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+    }
+
+    fn push_status(
+        bus: &mut FakeBus,
+        address: Address,
+        kind: MeasurementKind,
+        seconds: u16,
+        count: u16,
+    ) {
+        let mut line: String<16> = String::new();
+        sdi12_core::write_measurement_status_response(
+            address,
+            seconds,
+            count,
+            kind.count_width(),
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+    }
+
+    fn push_data(
+        bus: &mut FakeBus,
+        address: Address,
+        values: &[&str],
+        crc: bool,
+        limit: ValuesFieldLimit,
+    ) {
+        let mut parsed: Vec<AsciiValue, 8> = Vec::new();
+        for value in values {
+            parsed.push(AsciiValue::new(value).unwrap()).ok();
+        }
+        let mut line: String<96> = String::new();
+        sdi12_core::write_data_response_limited(address, parsed.as_slice(), crc, limit, &mut line)
+            .unwrap();
+        bus.push_bytes(line.as_bytes());
+    }
+
+    fn push_metadata(bus: &mut FakeBus, address: Address) {
+        let mut line: String<96> = String::new();
+        sdi12_core::write_metadata_response(
+            address,
+            &["TA", "C", "air temperature"],
+            false,
+            &mut line,
+        )
+        .unwrap();
+        bus.push_bytes(line.as_bytes());
+    }
+
+    fn push_binary(bus: &mut FakeBus, address: Address) {
+        let mut packet: Vec<u8, 64> = Vec::new();
+        sdi12_core::write_binary_values_packet(
+            address,
+            &[
+                BinaryValue::I16(-1),
+                BinaryValue::I16(1),
+                BinaryValue::I16(2),
+                BinaryValue::I16(3),
+            ],
+            &mut packet,
+        )
+        .unwrap();
+        bus.push_bytes(packet.as_slice());
+    }
+}

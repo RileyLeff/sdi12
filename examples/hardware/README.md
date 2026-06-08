@@ -8,6 +8,10 @@ The board examples use the same core recorder/sensor application shape:
 
 - Put protocol logic in a shared `no_std` library.
 - Use `sdi12-sim` or fake buses on the host while developing.
+- Use `sdi12-bringup::run_recorder_smoke` for a common recorder command
+  sequence once a hardware bus exists.
+- Use `sdi12-bringup::BringupDemoSensor` as the first responder firmware
+  profile unless a board-specific sensor behavior is being tested.
 - Select one hardware adapter crate in the board binary.
 - Wire the board's GPIO, UART, PIO, RMT, or timer resources into the adapter.
 - Validate line timing and electrical behavior before claiming compliance.

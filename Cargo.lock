@@ -556,6 +556,7 @@ dependencies = [
  "sdi12-adapter-packed-uart",
  "sdi12-adapter-rppal",
  "sdi12-adapter-serialport",
+ "sdi12-bringup",
  "sdi12-bus",
  "sdi12-core",
  "sdi12-recorder",
@@ -650,6 +651,17 @@ version = "0.1.0"
 dependencies = [
  "sdi12-bus",
  "serialport",
+]
+
+[[package]]
+name = "sdi12-bringup"
+version = "0.1.0"
+dependencies = [
+ "heapless",
+ "sdi12-bus",
+ "sdi12-core",
+ "sdi12-recorder",
+ "sdi12-sensor",
 ]
 
 [[package]]

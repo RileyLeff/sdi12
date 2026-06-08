@@ -7,6 +7,20 @@ hardware, procedure, current confidence, and resume criteria.
 The core protocol crates, fake-time recorder/sensor tests, and generic adapters
 should continue independently of these hardware checkpoints.
 
+## Shared Bring-Up Workload
+
+The `sdi12-bringup` crate provides the reusable software workload for the
+hardware phases:
+
+- `run_recorder_smoke` drives a configurable recorder sequence over any
+  `sdi12-recorder::Recorder<B>` where `B` is a real hardware bus.
+- `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
+  identification, ordinary measurement, CRC measurement, continuous data,
+  metadata, high-volume ASCII, and high-volume binary behavior.
+
+Board-specific binaries should use these before adding custom application logic.
+This keeps RP, STM32, ESP, Linux GPIO, and host-serial evidence comparable.
+
 ## Linux GPIO Adapter
 
 Required hardware:

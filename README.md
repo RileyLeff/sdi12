@@ -17,6 +17,8 @@ Apache-2.0, at your option.
   transports for deterministic tests.
 - `sdi12-recorder`: recorder/logger workflows over a `sdi12-bus` transport.
 - `sdi12-sensor`: responder framework for building SDI-12 sensor devices.
+- `sdi12-bringup`: reusable hardware smoke sequence and demo sensor profile for
+  board bring-up firmware.
 - `sdi12-adapter-bitbang`: generic `embedded-hal` GPIO/delay transmit adapter
   for recorder breaks and bit-banged writes, with optional `std` delay support
   for host-side experiments.
@@ -50,6 +52,7 @@ Defaults are intentionally empty. Common facade features:
 - `std`: host conveniences and lower-crate `std` support.
 - `recorder`: re-export recorder/logger APIs.
 - `sensor`: re-export sensor/responder APIs.
+- `bringup`: re-export hardware bring-up smoke flows and demo sensor profile.
 - `async`: forward async bus traits, `AsyncRecorder`, and async responder
   runtime methods when combined with `recorder` or `sensor`.
 - `serde`, `defmt`: forward optional ecosystem integrations.
@@ -122,6 +125,7 @@ cargo run -p sdi12 --example fake_recorder --features std,recorder
 cargo run -p sdi12 --example fake_sensor --features std,sensor
 cargo run -p sdi12 --example fake_async_recorder --features std,recorder,async
 cargo run -p sdi12 --example fake_async_sensor --features std,sensor,async
+cargo run -p sdi12-bringup --example fake_smoke --features std
 cargo run -p sdi12-adapter-linux-gpio --example gpiocdev_recorder -- /dev/gpiochip0 4 0
 cargo run -p sdi12-adapter-rppal --example recorder -- 4 0
 ```

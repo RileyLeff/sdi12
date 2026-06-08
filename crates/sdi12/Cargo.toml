@@ -25,6 +25,7 @@ std = [
     "sdi12-adapter-packed-uart?/std",
     "sdi12-adapter-rppal?/std",
     "sdi12-adapter-serialport?/std",
+    "sdi12-bringup?/std",
 ]
 defmt = ["sdi12-core/defmt"]
 serde = ["sdi12-core/serde"]
@@ -34,9 +35,11 @@ async = [
     "sdi12-sensor?/async",
     "sdi12-adapter-embedded-io?/async",
     "sdi12-adapter-packed-uart?/async",
+    "sdi12-bringup?/async",
 ]
 recorder = ["dep:sdi12-recorder"]
 sensor = ["dep:sdi12-sensor"]
+bringup = ["dep:sdi12-bringup"]
 bitbang = ["dep:sdi12-adapter-bitbang"]
 embedded-io = ["dep:sdi12-adapter-embedded-io"]
 embassy-rp-pio = ["dep:sdi12-adapter-embassy-rp"]
@@ -65,6 +68,7 @@ sdi12-adapter-linux-gpio = { workspace = true, optional = true }
 sdi12-adapter-packed-uart = { workspace = true, optional = true }
 sdi12-adapter-rppal = { workspace = true, optional = true }
 sdi12-adapter-serialport = { workspace = true, optional = true }
+sdi12-bringup = { workspace = true, optional = true }
 
 [dev-dependencies]
 heapless.workspace = true
