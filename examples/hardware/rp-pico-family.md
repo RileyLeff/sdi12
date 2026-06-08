@@ -28,7 +28,12 @@ Target triples:
 - Pico and Pico W: `thumbv6m-none-eabi`.
 - Pico 2 and Pico 2 W: `thumbv8m.main-none-eabihf`.
 
-Build shape:
+Future board-binary build shape:
+
+These commands are templates for the eventual board firmware crates or binaries.
+They are not directly runnable from the workspace root until a concrete
+Embassy-RP board binary selects pins, PIO resources, panic/probe setup, memory
+layout, and the real PIO adapter implementation.
 
 ```sh
 cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,recorder,async

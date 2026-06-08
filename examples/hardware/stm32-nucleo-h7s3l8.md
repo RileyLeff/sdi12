@@ -25,7 +25,12 @@ Target triple:
 
 - `thumbv7em-none-eabihf`
 
-Build shape:
+Future board-binary build shape:
+
+These commands are templates for the eventual board firmware crates or binaries.
+They are not directly runnable from the workspace root until a concrete
+Embassy-STM32 board binary selects pins, USART/timer resources, panic/probe
+setup, memory layout, and the real STM32 adapter implementation.
 
 ```sh
 cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,recorder,async

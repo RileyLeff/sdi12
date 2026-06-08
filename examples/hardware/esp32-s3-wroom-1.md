@@ -26,7 +26,12 @@ Target triple:
 
 - `xtensa-esp32s3-none-elf`
 
-Build shape:
+Future board-binary build shape:
+
+These commands are templates for the eventual board firmware crates or binaries.
+They are not directly runnable from the workspace root until a concrete ESP32-S3
+board binary selects pins, UART/RMT resources, panic/probe setup, memory layout,
+and the real ESP adapter implementation.
 
 ```sh
 cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,recorder
