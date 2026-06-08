@@ -1,15 +1,19 @@
 use heapless::Vec;
 use sdi12_bringup::evidence::{
-    BoardFamily, Counterpart, HardwareProfile, HardwareRole, RecorderHilCase,
+    BoardFamily, Counterpart, HardwareProfile, HardwareRole, RecorderHilCase, SensorHilCase,
 };
 #[cfg(feature = "async")]
 use sdi12_bringup::run_async_recorder_smoke;
-use sdi12_bringup::{RecorderSmokeOptions, run_recorder_smoke};
-use sdi12_bus::fake::FakeBus;
+use sdi12_bringup::{BringupDemoSensor, RecorderSmokeOptions, run_recorder_smoke};
+use sdi12_bus::fake::{FakeBus, WriteOp};
+use sdi12_bus::{BREAK_MIN, BusEvent, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE};
 use sdi12_core::{Address, AsciiValue, MeasurementKind, ValuesFieldLimit};
 #[cfg(feature = "async")]
 use sdi12_recorder::AsyncRecorder;
 use sdi12_recorder::Recorder;
+#[cfg(feature = "async")]
+use sdi12_sensor::AsyncResponder;
+use sdi12_sensor::{Responder, ServeOutcome};
 
 #[cfg(feature = "async")]
 struct NoopWaker;
@@ -123,6 +127,52 @@ fn async_recorder_hil_case_matches_plain_smoke_runner() {
     assert_eq!(case_summary, direct_summary);
 }
 
+#[test]
+fn sensor_hil_case_serves_demo_sensor_command_over_fake_bus() {
+    let address = Address::zero();
+    let profile = HardwareProfile::new(
+        "host template sensor smoke",
+        BoardFamily::Other("template"),
+        HardwareRole::Sensor,
+        "board-adapter-under-test",
+    );
+    let case = SensorHilCase::new(profile);
+    let mut responder = Responder::new(BringupDemoSensor::new(address));
+    let mut bus = fake_known_good_recorder_command(b"0I!");
+
+    let outcome = case
+        .serve_one::<_, _, 8, 96, 96>(&mut responder, &mut bus)
+        .unwrap();
+
+    assert!(matches!(outcome, ServeOutcome::Responded { .. }));
+    assert!(bus.written_bytes().starts_with(b"014RUSTSDI "));
+    assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
+    assert!(bus.writes().contains(&WriteOp::Release));
+}
+
+#[cfg(feature = "async")]
+#[test]
+fn async_sensor_hil_case_serves_demo_sensor_command_over_fake_bus() {
+    let address = Address::zero();
+    let profile = HardwareProfile::new(
+        "host template async sensor smoke",
+        BoardFamily::Other("template"),
+        HardwareRole::Sensor,
+        "board-adapter-under-test",
+    );
+    let case = SensorHilCase::new(profile);
+    let mut responder = AsyncResponder::new(BringupDemoSensor::new(address));
+    let mut bus = fake_known_good_recorder_command(b"0I!");
+
+    let outcome =
+        block_on(case.serve_one_async::<_, _, 8, 96, 96>(&mut responder, &mut bus)).unwrap();
+
+    assert!(matches!(outcome, ServeOutcome::Responded { .. }));
+    assert!(bus.written_bytes().starts_with(b"014RUSTSDI "));
+    assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
+    assert!(bus.writes().contains(&WriteOp::Release));
+}
+
 fn fake_known_good_sensor(address: Address) -> FakeBus {
     let mut bus = FakeBus::new();
     let mut line: heapless::String<64> = heapless::String::new();
@@ -170,5 +220,13 @@ fn fake_known_good_sensor(address: Address) -> FakeBus {
     .unwrap();
     bus.push_bytes(line.as_bytes());
 
+    bus
+}
+
+fn fake_known_good_recorder_command(command: &[u8]) -> FakeBus {
+    let mut bus = FakeBus::new();
+    bus.push_event(BusEvent::Break(BREAK_MIN));
+    bus.push_event(BusEvent::Idle(MARK_BEFORE_COMMAND));
+    bus.push_bytes(command);
     bus
 }

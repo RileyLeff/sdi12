@@ -19,6 +19,9 @@ hardware phases:
 - `BringupDemoSensor` is a no-std responder profile that exposes acknowledge,
   identification, ordinary measurement, CRC measurement, continuous data,
   metadata, high-volume ASCII, and high-volume binary behavior.
+- `RecorderHilCase` and `SensorHilCase` wrap the recorder and responder smoke
+  entry points so board firmware can share the same blocking or async HIL
+  harness shape.
 
 Board-specific binaries should use these before adding custom application logic.
 This keeps RP, STM32, ESP, Linux GPIO, and host-serial evidence comparable.

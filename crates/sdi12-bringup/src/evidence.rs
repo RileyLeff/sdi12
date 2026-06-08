@@ -181,6 +181,93 @@ impl<'a> RecorderHilCase<'a> {
     }
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct SensorHilCase<'a> {
+    pub profile: HardwareProfile<'a>,
+}
+
+impl<'a> SensorHilCase<'a> {
+    pub const fn new(profile: HardwareProfile<'a>) -> Self {
+        Self { profile }
+    }
+
+    pub fn serve_one<H, B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &self,
+        responder: &mut sdi12_sensor::Responder<H>,
+        bus: &mut B,
+    ) -> core::result::Result<
+        sdi12_sensor::ServeOutcome,
+        sdi12_sensor::RuntimeError<B::Error, H::Error>,
+    >
+    where
+        H: sdi12_sensor::SensorHandler,
+        B: sdi12_bus::BlockingResponderBus + sdi12_bus::MonotonicClock,
+    {
+        responder.serve_one::<B, CMD, ASCII, BINARY>(bus)
+    }
+
+    pub fn serve_one_without_break<
+        H,
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &self,
+        responder: &mut sdi12_sensor::Responder<H>,
+        bus: &mut B,
+    ) -> core::result::Result<
+        sdi12_sensor::ServeOutcome,
+        sdi12_sensor::RuntimeError<B::Error, H::Error>,
+    >
+    where
+        H: sdi12_sensor::SensorHandler,
+        B: sdi12_bus::BlockingBus + sdi12_bus::MonotonicClock,
+    {
+        responder.serve_one_without_break::<B, CMD, ASCII, BINARY>(bus)
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_one_async<H, B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &self,
+        responder: &mut sdi12_sensor::AsyncResponder<H>,
+        bus: &mut B,
+    ) -> core::result::Result<
+        sdi12_sensor::ServeOutcome,
+        sdi12_sensor::RuntimeError<B::Error, H::Error>,
+    >
+    where
+        H: sdi12_sensor::AsyncSensorHandler,
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        responder.serve_one::<B, CMD, ASCII, BINARY>(bus).await
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_one_without_break_async<
+        H,
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &self,
+        responder: &mut sdi12_sensor::AsyncResponder<H>,
+        bus: &mut B,
+    ) -> core::result::Result<
+        sdi12_sensor::ServeOutcome,
+        sdi12_sensor::RuntimeError<B::Error, H::Error>,
+    >
+    where
+        H: sdi12_sensor::AsyncSensorHandler,
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        responder
+            .serve_one_without_break::<B, CMD, ASCII, BINARY>(bus)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct TimingEvidence {
     pub recorder_break: Option<Duration>,
