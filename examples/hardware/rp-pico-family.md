@@ -16,6 +16,10 @@ Adapter crate:
 
 - `sdi12-adapter-embassy-rp`
 
+Compile-checked bring-up example:
+
+- `cargo run -p sdi12-adapter-embassy-rp --example rp_bringup`
+
 Facade features:
 
 - `embassy-rp-pio`
@@ -33,7 +37,8 @@ Future board-binary build shape:
 These commands are templates for the eventual board firmware crates or binaries.
 They are not directly runnable from the workspace root until a concrete
 Embassy-RP board binary selects pins, PIO resources, panic/probe setup, memory
-layout, and the real PIO adapter implementation.
+layout, and the real PIO adapter implementation. The host-runnable
+`rp_bringup` example only checks the profile plus shared smoke/demo wiring.
 
 ```sh
 cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,recorder,async

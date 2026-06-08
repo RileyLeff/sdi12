@@ -14,6 +14,10 @@ Adapter crate:
 
 - `sdi12-adapter-esp`
 
+Compile-checked bring-up example:
+
+- `cargo run -p sdi12-adapter-esp --example esp_bringup`
+
 Facade features:
 
 - `esp-rmt` for RMT-assisted waveform work.
@@ -31,7 +35,8 @@ Future board-binary build shape:
 These commands are templates for the eventual board firmware crates or binaries.
 They are not directly runnable from the workspace root until a concrete ESP32-S3
 board binary selects pins, UART/RMT resources, panic/probe setup, memory layout,
-and the real ESP adapter implementation.
+and the real ESP adapter implementation. The host-runnable `esp_bringup`
+example only checks the profile plus shared smoke/demo wiring.
 
 ```sh
 cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,recorder

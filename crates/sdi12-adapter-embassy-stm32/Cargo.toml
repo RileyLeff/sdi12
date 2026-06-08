@@ -13,3 +13,7 @@ std = []
 [dependencies]
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+
+[dev-dependencies]
+sdi12-bringup.workspace = true
+sdi12-core.workspace = true
