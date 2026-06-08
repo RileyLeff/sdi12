@@ -13,7 +13,9 @@
 //! responder runtime methods on [`Responder`] plus [`AsyncResponder`] for
 //! handlers that need to await peripheral work. Optional ecosystem features
 //! such as `std`, `serde`, `defmt`, `async`, and adapter features such as
-//! `packed-uart`, `bitbang`, `gpio`, `linux-gpio`, `rppal`, and `serialport` are
+//! `packed-uart`, `bitbang`, `gpio`, `linux-gpio`, `rppal`, `serialport`, and
+//! family bring-up features such as `embassy-rp-pio`, `embassy-stm32-uart`,
+//! `esp-uart`, and `esp-rmt` are
 //! forwarded to the lower-level crates without becoming defaults.
 
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -36,6 +38,15 @@ pub use sdi12_adapter_bitbang as bitbang;
 
 #[cfg(feature = "embedded-io")]
 pub use sdi12_adapter_embedded_io as embedded_io;
+
+#[cfg(feature = "embassy-rp-pio")]
+pub use sdi12_adapter_embassy_rp as embassy_rp;
+
+#[cfg(feature = "embassy-stm32-uart")]
+pub use sdi12_adapter_embassy_stm32 as embassy_stm32;
+
+#[cfg(any(feature = "esp-uart", feature = "esp-rmt"))]
+pub use sdi12_adapter_esp as esp;
 
 #[cfg(feature = "gpio")]
 pub use sdi12_adapter_gpio as gpio;

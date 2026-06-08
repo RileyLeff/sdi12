@@ -22,6 +22,12 @@ Apache-2.0, at your option.
   for host-side experiments.
 - `sdi12-adapter-embedded-io`: byte-stream adapter over `embedded-io` traits
   for transports that do not expose SDI-12 line control.
+- `sdi12-adapter-embassy-rp`: RP2040/RP2350 Embassy RP PIO bring-up boundary
+  with compile-checked Pico-family profiles and validation steps.
+- `sdi12-adapter-embassy-stm32`: Embassy STM32 UART/GPIO/timer bring-up
+  boundary with an STM32H7 Nucleo profile and validation steps.
+- `sdi12-adapter-esp`: ESP32-family UART/RMT bring-up boundary with an ESP32-S3
+  profile and validation steps.
 - `sdi12-adapter-gpio`: generic semantic GPIO bus over line-control and timer
   backends, with fake-time coverage for break, idle, release, 7E1, and 8N1
   behavior.
@@ -31,7 +37,7 @@ Apache-2.0, at your option.
 - `sdi12-adapter-packed-uart`: adapter wrapper for carrying SDI-12 7E1 ASCII
   over raw 8N1 UART byte transports.
 - `sdi12-adapter-rppal`: Raspberry Pi GPIO adapter over `rppal`, reusing the
-  shared Linux GPIO bus.
+  shared generic GPIO bus.
 - `sdi12-adapter-serialport`: `std` host serial adapter for Linux, desktop, and
   SBC recorder use through serial/USB SDI-12 interfaces.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and
@@ -47,11 +53,15 @@ Defaults are intentionally empty. Common facade features:
 - `async`: forward async bus traits, `AsyncRecorder`, and async responder
   runtime methods when combined with `recorder` or `sensor`.
 - `serde`, `defmt`: forward optional ecosystem integrations.
-- `bitbang`, `embedded-io`, `gpio`, `gpio-embedded-hal`, `linux-gpio`, `packed-uart`, `rppal`,
-  `serialport`: opt-in adapter re-exports.
+- `bitbang`, `embedded-io`, `gpio`, `gpio-embedded-hal`, `linux-gpio`,
+  `packed-uart`, `rppal`, `serialport`: opt-in generic, host, and SBC adapter
+  re-exports.
+- `embassy-rp-pio`, `embassy-stm32-uart`, `esp-uart`, `esp-rmt`: opt-in
+  hardware-family bring-up crates. These do not pull chip HALs into default
+  builds.
 
-Chip-specific adapters will land as opt-in crates/features rather than default
-dependencies.
+Chip-specific HAL dependencies and validated peripheral implementations should
+land behind opt-in features rather than default dependencies.
 
 ## Recorder Scheduling
 
@@ -103,6 +113,7 @@ boundaries, `docs/hardware.md` for electrical-interface assumptions and hardware
 validation checklists, and `docs/sensor_handler_contract.md` for obligations
 owned by sensor application code. See `docs/platform_validation.md` for hardware
 checkpoints for Linux, Raspberry Pi, Embassy, and ESP adapters.
+See `examples/hardware/` for board bring-up notes.
 
 ## Examples
 

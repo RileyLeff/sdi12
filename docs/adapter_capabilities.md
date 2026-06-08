@@ -28,6 +28,9 @@ than they are.
 | `sdi12-adapter-gpio` | Generic semantic GPIO bus | yes | yes | yes | yes | backend-defined | yes | Full logical behavior is fake-time tested; electrical timing and true high-Z release depend on the supplied `SemanticLine` and `Timer`. |
 | `sdi12-adapter-linux-gpio` | Linux `gpiocdev` backend | via generic GPIO | via generic GPIO | via generic GPIO | via generic GPIO | input or drive-marking | via generic GPIO | Linux userspace scheduling, line release, and electrical behavior must be measured on the target SBC/interface circuit. |
 | `sdi12-adapter-rppal` | Raspberry Pi GPIO backend | via generic GPIO | via generic GPIO | via generic GPIO | via generic GPIO | input or drive-marking | via generic GPIO | Raspberry Pi Linux timing and electrical behavior must be measured on the target board/interface circuit. |
+| `sdi12-adapter-embassy-rp` | RP2040/RP2350 PIO bring-up | profile only today | profile only today | profile only today | profile only today | profile only today | profile only today | PIO program, waveform timing, and electrical behavior must be validated on Pico-family hardware. |
+| `sdi12-adapter-embassy-stm32` | STM32 UART/GPIO/timer bring-up | profile only today | profile only today | profile only today | profile only today | profile only today | profile only today | Selected USART/GPIO/timer resources must be validated on the target STM32 board. |
+| `sdi12-adapter-esp` | ESP UART/RMT bring-up | profile only today | profile only today | profile only today | profile only today | profile only today | profile only today | Selected UART/RMT/GPIO resources must be validated on the target ESP32-family board. |
 | `sdi12-adapter-serialport` | Host recorder through SDI-12 serial interface | yes | host break request | no generic support | no generic support | adapter/driver-defined | yes | Requires an external SDI-12 serial interface that proves break, release, negative logic, and electrical behavior. |
 
 ## Practical Rules

@@ -119,12 +119,17 @@ Validation procedure:
 Current confidence:
 
 - RP PIO is a strong fit for strict recorder and responder timing.
-- No PIO program or target compile check is in the workspace yet.
+- `sdi12-adapter-embassy-rp` now exists as a compile-checked bring-up crate with
+  Pico-family profiles and validation steps.
+- No validated PIO program or target hardware timing capture is in the workspace
+  yet.
 
 Resume criteria:
 
-- Add an opt-in `sdi12-adapter-embassy-rp` crate with target-specific CI or a
-  documented local build command.
+- Add the real PIO program and target-specific Embassy RP example once a Pico
+  reference board is attached.
+- Add target-specific CI or a documented local build command once the HAL
+  version and probe workflow are selected.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter
@@ -154,13 +159,17 @@ Validation procedure:
 Current confidence:
 
 - The bus traits are suitable for an Embassy STM32 adapter.
-- STM32 family differences make a generic implementation unsafe to claim
-  without choosing specific peripherals.
+- `sdi12-adapter-embassy-stm32` now exists as a compile-checked bring-up crate
+  with an STM32 NUCLEO-H7S3L8 profile and validation steps.
+- STM32 family differences still make a generic implementation unsafe to claim
+  without validating specific USART/GPIO/timer resources.
 
 Resume criteria:
 
-- Pick one supported Nucleo/Discovery board as the reference target.
-- Add a compile-checked adapter example before expanding families.
+- Use the NUCLEO-H7S3L8 as the first reference target unless hardware findings
+  force a different board.
+- Add a target-specific Embassy STM32 example after selecting exact USART, timer,
+  pins, HAL version, and probe workflow.
 
 ## ESP UART/RMT Adapter
 
@@ -188,9 +197,13 @@ Current confidence:
 
 - The packed UART adapter and bus traits should compose with ESP UART/RMT
   peripherals.
-- Family differences require target hardware before claiming a reusable crate.
+- `sdi12-adapter-esp` now exists as a compile-checked bring-up crate with an
+  ESP32-S3-WROOM-1 profile and validation steps.
+- Family differences require target hardware before claiming a validated UART or
+  RMT implementation.
 
 Resume criteria:
 
-- Pick one ESP32 family and HAL version.
+- Use ESP32-S3-WROOM-1 as the first reference target unless hardware findings
+  force a different board.
 - Add target compile checks and timing captures for recorder mode first.

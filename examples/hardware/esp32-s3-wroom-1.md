@@ -1,0 +1,56 @@
+# ESP32-S3-WROOM-1
+
+Board:
+
+- ESP32-S3-WROOM-1 development board.
+
+Roles:
+
+- Recorder/logger.
+- Sensor/responder after RMT/GPIO interrupt timing and release behavior are
+  measured.
+
+Adapter crate:
+
+- `sdi12-adapter-esp`
+
+Facade features:
+
+- `esp-rmt` for RMT-assisted waveform work.
+- `esp-uart` for UART-assisted frame work.
+- `recorder` for logger firmware.
+- `sensor` for responder firmware.
+- `async` if the selected runtime uses async tasks.
+
+Target triple:
+
+- `xtensa-esp32s3-none-elf`
+
+Build shape:
+
+```sh
+cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,recorder
+cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,sensor
+```
+
+Pinout:
+
+- Choose one data GPIO connected through an external SDI-12 line interface.
+- Select UART and RMT resources in the board binary after checking conflicts
+  with USB, logging, and application peripherals.
+
+Circuit boundary:
+
+- Do not connect ESP GPIO directly to a field SDI-12 bus.
+- The external interface must provide negative logic, releasable drive,
+  current-limited output, compliant source/release resistance, slew-rate
+  limiting, and protection.
+
+Validation steps:
+
+- Validate UART 1200-baud 7E1 support or packed 8N1 operation.
+- Capture RMT/GPIO break generation and release timing.
+- Capture ASCII and high-volume binary frame timing.
+- Verify parity/framing event handling or document the retry fallback.
+- Validate responder break/idle detection under interrupt load.
+- Exercise basic, measurement, CRC, metadata, and high-volume command families.

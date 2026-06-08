@@ -55,10 +55,14 @@ Implemented crates:
 - `sdi12-sensor`: responder framework, address handling, optional post-address-change quiet windows, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior, and opt-in async handler support through `AsyncSensorHandler`/`AsyncResponder`.
 - `sdi12-adapter-bitbang`: opt-in `embedded-hal` GPIO/delay transmit adapter for recorder breaks and bit-banged writes.
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.
-- `sdi12-adapter-linux-gpio`: opt-in best-effort Linux GPIO adapter with semantic line backend, fake-time tests, and Linux `gpiocdev` backend for hardware validation.
+- `sdi12-adapter-gpio`: opt-in generic semantic GPIO bus over `SemanticLine` and `Timer` backends, with fake-time tests for release, break/idle detection, 7E1/8N1 frame timing, parity, and framing behavior.
+- `sdi12-adapter-linux-gpio`: opt-in best-effort Linux GPIO adapter with Linux `gpiocdev` backend over the generic GPIO bus for hardware validation.
 - `sdi12-adapter-packed-uart`: opt-in adapter wrapper that packs 7E1 ASCII traffic into raw 8N1 bytes and passes binary traffic through.
-- `sdi12-adapter-rppal`: opt-in Raspberry Pi GPIO adapter over `rppal`, reusing the shared Linux GPIO bus.
+- `sdi12-adapter-rppal`: opt-in Raspberry Pi GPIO adapter over `rppal`, reusing the shared generic GPIO bus.
 - `sdi12-adapter-serialport`: opt-in `std` host serial adapter for 1200-baud 7E1/8N1 frame switching, byte I/O, and serial break control.
+- `sdi12-adapter-embassy-rp`: opt-in RP2040/RP2350 Embassy RP PIO bring-up crate with compile-checked Pico-family profiles and validation steps.
+- `sdi12-adapter-embassy-stm32`: opt-in Embassy STM32 UART/GPIO/timer bring-up crate with a NUCLEO-H7S3L8 profile and validation steps.
+- `sdi12-adapter-esp`: opt-in ESP32-family UART/RMT bring-up crate with an ESP32-S3-WROOM-1 profile and validation steps.
 - `sdi12`: facade crate re-exporting protocol and bus APIs, with recorder and sensor APIs behind opt-in features.
 
 Execution-model status: blocking recorder/sensor workflows and opt-in async
@@ -67,12 +71,15 @@ present as an adapter-facing capability surface, but high-level polling
 recorder/sensor state machines are not yet complete and should not be claimed
 as workflow parity until they have their own tests and examples.
 
-Documented hardware/target-selection stopping points:
+Hardware/target-selection stopping points:
 
-- Embassy RP PIO, Embassy STM32, and ESP UART/RMT adapters are recorded in
-  `docs/platform_validation.md` with required hardware, validation procedure,
-  current confidence, and resume criteria. They should become opt-in crates once
-  a reference board, HAL version, and timing-capture workflow are selected.
+- Embassy RP PIO, Embassy STM32, and ESP UART/RMT bring-up crates now exist and
+  are recorded in `docs/platform_validation.md` with required hardware,
+  validation procedure, current confidence, and resume criteria.
+- These crates are compile-checked profile and validation boundaries today. Real
+  PIO, USART/GPIO/timer, and RMT implementations should be added after reference
+  hardware, HAL versions, probe workflows, and timing-capture procedures are
+  selected.
 
 Current validation:
 
@@ -164,6 +171,8 @@ Facade feature flags:
 - `bitbang`
 - `packed-uart`
 - `embedded-io`
+- `gpio`
+- `gpio-embedded-hal`
 - `serialport`
 - `linux-gpio`
 - `rppal`

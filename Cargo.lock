@@ -547,7 +547,10 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "sdi12-adapter-bitbang",
+ "sdi12-adapter-embassy-rp",
+ "sdi12-adapter-embassy-stm32",
  "sdi12-adapter-embedded-io",
+ "sdi12-adapter-esp",
  "sdi12-adapter-gpio",
  "sdi12-adapter-linux-gpio",
  "sdi12-adapter-packed-uart",
@@ -569,12 +572,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdi12-adapter-embassy-rp"
+version = "0.1.0"
+dependencies = [
+ "sdi12-adapter-gpio",
+ "sdi12-bus",
+]
+
+[[package]]
+name = "sdi12-adapter-embassy-stm32"
+version = "0.1.0"
+dependencies = [
+ "sdi12-adapter-gpio",
+ "sdi12-bus",
+]
+
+[[package]]
 name = "sdi12-adapter-embedded-io"
 version = "0.1.0"
 dependencies = [
  "embedded-io",
  "embedded-io-async",
  "heapless",
+ "sdi12-bus",
+]
+
+[[package]]
+name = "sdi12-adapter-esp"
+version = "0.1.0"
+dependencies = [
+ "sdi12-adapter-gpio",
  "sdi12-bus",
 ]
 

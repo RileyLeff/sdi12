@@ -1,0 +1,19 @@
+# Hardware Example Notes
+
+These notes are bring-up guides for real boards. They are intentionally separate
+from the simulator and host examples because they require an SDI-12 interface
+circuit, target toolchain, and timing measurements.
+
+The board examples use the same core recorder/sensor application shape:
+
+- Put protocol logic in a shared `no_std` library.
+- Use `sdi12-sim` or fake buses on the host while developing.
+- Select one hardware adapter crate in the board binary.
+- Wire the board's GPIO, UART, PIO, RMT, or timer resources into the adapter.
+- Validate line timing and electrical behavior before claiming compliance.
+
+Current board guides:
+
+- `rp-pico-family.md`: Raspberry Pi Pico, Pico W, Pico 2, and Pico 2 W.
+- `stm32-nucleo-h7s3l8.md`: STM32 NUCLEO-H7S3L8.
+- `esp32-s3-wroom-1.md`: ESP32-S3-WROOM-1 boards.

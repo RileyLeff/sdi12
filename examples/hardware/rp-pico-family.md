@@ -1,0 +1,62 @@
+# Raspberry Pi Pico Family
+
+Boards:
+
+- Raspberry Pi Pico
+- Raspberry Pi Pico W
+- Raspberry Pi Pico 2
+- Raspberry Pi Pico 2 W
+
+Roles:
+
+- Recorder/logger.
+- Sensor/responder.
+
+Adapter crate:
+
+- `sdi12-adapter-embassy-rp`
+
+Facade features:
+
+- `embassy-rp-pio`
+- `recorder` for logger firmware.
+- `sensor` for responder firmware.
+- `async` when using Embassy tasks.
+
+Target triples:
+
+- Pico and Pico W: `thumbv6m-none-eabi`.
+- Pico 2 and Pico 2 W: `thumbv8m.main-none-eabihf`.
+
+Build shape:
+
+```sh
+cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,recorder,async
+cargo build --target thumbv6m-none-eabi --features embassy-rp-pio,sensor,async
+cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,recorder,async
+cargo build --target thumbv8m.main-none-eabihf --features embassy-rp-pio,sensor,async
+```
+
+Pinout:
+
+- Choose one data GPIO connected through an external SDI-12 line interface.
+- Start with PIO0 unless the application already reserves it.
+- Keep the SDI-12 data conductor, ground, and 12 V sensor power documented in
+  the firmware README for the specific harness.
+
+Circuit boundary:
+
+- Do not connect a Pico GPIO directly to a field SDI-12 bus.
+- The interface circuit must handle negative logic, line release, current
+  limiting, source/release resistance, slew-rate limits, and transient
+  protection.
+
+Validation steps:
+
+- Capture recorder break duration and release timing.
+- Capture 1200-baud ASCII 7E1 bit timing.
+- Capture high-volume binary 8N1 timing.
+- Validate responder break detection, idle detection, response mark, first-byte
+  latency, and release timing.
+- Exercise `?!`, `a!`, `aI!`, `aM!`, `aD0!`, CRC, and high-volume commands with
+  a known-good device.
