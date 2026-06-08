@@ -200,6 +200,11 @@ result in `docs/platform_validation.md`. The evidence record should include:
   rate.
 - Known limitations, especially for responder mode.
 
+For recorder smoke runs, prefer checking the record through
+`RecorderHilCase::missing_required_evidence_fields`. That keeps the evidence
+requirements tied to the exact smoke options; for example, a full smoke run that
+includes high-volume binary also requires a captured 8N1 binary bit period.
+
 If a subtask reaches this checklist and cannot proceed without hardware, it is
 a valid stopping point for that adapter only. Core protocol, fake-time state
 machines, feature gates, and non-hardware tests should continue independently.

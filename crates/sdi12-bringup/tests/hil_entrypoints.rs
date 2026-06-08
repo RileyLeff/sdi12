@@ -2,10 +2,38 @@ use heapless::Vec;
 use sdi12_bringup::evidence::{
     BoardFamily, Counterpart, HardwareProfile, HardwareRole, RecorderHilCase,
 };
+#[cfg(feature = "async")]
+use sdi12_bringup::run_async_recorder_smoke;
 use sdi12_bringup::{RecorderSmokeOptions, run_recorder_smoke};
 use sdi12_bus::fake::FakeBus;
 use sdi12_core::{Address, AsciiValue, MeasurementKind, ValuesFieldLimit};
+#[cfg(feature = "async")]
+use sdi12_recorder::AsyncRecorder;
 use sdi12_recorder::Recorder;
+
+#[cfg(feature = "async")]
+struct NoopWaker;
+
+#[cfg(feature = "async")]
+impl std::task::Wake for NoopWaker {
+    fn wake(self: std::sync::Arc<Self>) {}
+}
+
+#[cfg(feature = "async")]
+fn block_on<F>(future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::boxed::Box::pin(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(output) => return output,
+            std::task::Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
 
 #[test]
 #[ignore = "template for a real recorder adapter wired to a known-good SDI-12 sensor"]
@@ -60,6 +88,36 @@ fn recorder_hil_case_matches_plain_smoke_runner() {
         &mut direct_buf,
         &mut sdi12_bringup::NoopObserver,
     )
+    .unwrap();
+
+    assert_eq!(case_summary, direct_summary);
+}
+
+#[cfg(feature = "async")]
+#[test]
+fn async_recorder_hil_case_matches_plain_smoke_runner() {
+    let address = Address::zero();
+    let options = RecorderSmokeOptions::minimal(address);
+    let profile = HardwareProfile::new(
+        "host template async recorder smoke",
+        BoardFamily::Other("template"),
+        HardwareRole::Recorder,
+        "board-adapter-under-test",
+    );
+    let case = RecorderHilCase::new(profile, options);
+
+    let mut case_recorder = AsyncRecorder::new(fake_known_good_sensor(address));
+    let mut direct_recorder = AsyncRecorder::new(fake_known_good_sensor(address));
+    let mut case_buf = Vec::<u8, 96>::new();
+    let mut direct_buf = Vec::<u8, 96>::new();
+
+    let case_summary = block_on(case.run_async(&mut case_recorder, &mut case_buf)).unwrap();
+    let direct_summary = block_on(run_async_recorder_smoke(
+        &mut direct_recorder,
+        options,
+        &mut direct_buf,
+        &mut sdi12_bringup::NoopObserver,
+    ))
     .unwrap();
 
     assert_eq!(case_summary, direct_summary);

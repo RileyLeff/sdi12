@@ -10,6 +10,8 @@ use sdi12_bus::{
     RECORDER_RELEASE_MAX, RESPONSE_START_MAX, SENSOR_RELEASE_MAX,
 };
 
+#[cfg(feature = "async")]
+use crate::run_async_recorder_smoke;
 use crate::{
     NoopObserver, RecorderSmokeObserver, RecorderSmokeOptions, RecorderSmokeSummary,
     run_recorder_smoke,
@@ -148,6 +150,34 @@ impl<'a> RecorderHilCase<'a> {
     {
         let mut observer = NoopObserver;
         self.run_with_observer(recorder, buf, &mut observer)
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn run_async_with_observer<B, O, const BUF: usize>(
+        &self,
+        recorder: &mut sdi12_recorder::AsyncRecorder<B>,
+        buf: &mut Vec<u8, BUF>,
+        observer: &mut O,
+    ) -> sdi12_recorder::Result<RecorderSmokeSummary, B::Error>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+        O: RecorderSmokeObserver,
+    {
+        run_async_recorder_smoke(recorder, self.options, buf, observer).await
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn run_async<B, const BUF: usize>(
+        &self,
+        recorder: &mut sdi12_recorder::AsyncRecorder<B>,
+        buf: &mut Vec<u8, BUF>,
+    ) -> sdi12_recorder::Result<RecorderSmokeSummary, B::Error>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let mut observer = NoopObserver;
+        self.run_async_with_observer(recorder, buf, &mut observer)
+            .await
     }
 }
 
@@ -661,6 +691,31 @@ impl<'a> BringupEvidence<'a> {
         }
         count
     }
+
+    pub fn missing_required_fields_for_recorder_options<const N: usize>(
+        &self,
+        options: RecorderSmokeOptions,
+        out: &mut Vec<EvidenceField, N>,
+    ) -> usize {
+        let mut count = self.missing_required_fields(out);
+        if matches!(self.profile.role, HardwareRole::Recorder)
+            && options.high_volume_binary
+            && self.timing.binary_bit_period.is_none()
+        {
+            push_issue(out, &mut count, EvidenceField::BinaryBitPeriod);
+        }
+        count
+    }
+}
+
+impl<'a> RecorderHilCase<'a> {
+    pub fn missing_required_evidence_fields<const N: usize>(
+        &self,
+        evidence: &BringupEvidence<'_>,
+        out: &mut Vec<EvidenceField, N>,
+    ) -> usize {
+        evidence.missing_required_fields_for_recorder_options(self.options, out)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -686,6 +741,7 @@ pub enum EvidenceField {
     MarkBeforeCommandTiming,
     MarkBeforeResponseTiming,
     AsciiBitPeriod,
+    BinaryBitPeriod,
     RecorderReleaseTiming,
     ResponseStartLatency,
     SensorReleaseTiming,
@@ -704,6 +760,7 @@ fn push_issue<T: Copy, const N: usize>(out: &mut Vec<T, N>, count: &mut usize, i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sdi12_core::Address;
 
     fn recorder_profile() -> HardwareProfile<'static> {
         HardwareProfile::new(
@@ -719,8 +776,7 @@ mod tests {
         .with_counterpart(Counterpart::KnownGoodSensor("bench sensor"))
     }
 
-    #[test]
-    fn complete_recorder_evidence_has_no_missing_fields() {
+    fn complete_recorder_evidence() -> BringupEvidence<'static> {
         let mut evidence = BringupEvidence::new(recorder_profile());
         evidence.git_commit = Some("abc123");
         evidence.firmware_binary = Some("rp-recorder-smoke");
@@ -745,9 +801,37 @@ mod tests {
         evidence.electrical.transmitter_off_resistance_ohms = Some(220_000);
         evidence.electrical.data_line_slew_rate_mv_per_us = Some(1_000);
         evidence.electrical.loaded_bus_power_mv = Some(12_000);
+        evidence
+    }
 
+    #[test]
+    fn complete_recorder_evidence_has_no_missing_fields() {
+        let evidence = complete_recorder_evidence();
         let mut missing = Vec::<EvidenceField, 32>::new();
+
         assert_eq!(evidence.missing_required_fields(&mut missing), 0);
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn full_recorder_hil_case_requires_binary_bit_period_evidence() {
+        let address = Address::zero();
+        let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::full(address));
+        let mut evidence = complete_recorder_evidence();
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        let count = case.missing_required_evidence_fields(&evidence, &mut missing);
+
+        assert_eq!(count, 1);
+        assert_eq!(missing.as_slice(), &[EvidenceField::BinaryBitPeriod]);
+
+        evidence.timing.binary_bit_period = Some(TimingEvidence::expected_bit_period());
+        missing.clear();
+
+        assert_eq!(
+            case.missing_required_evidence_fields(&evidence, &mut missing),
+            0
+        );
         assert!(missing.is_empty());
     }
 
