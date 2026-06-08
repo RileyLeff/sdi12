@@ -54,8 +54,9 @@ embassy-stm32-h7s3l8 = [
     "embassy-stm32-uart",
     "sdi12-adapter-embassy-stm32/embassy-stm32-h7s3l8",
 ]
-esp-uart = ["dep:sdi12-adapter-esp"]
-esp-rmt = ["dep:sdi12-adapter-esp"]
+esp-uart = ["dep:sdi12-adapter-esp", "sdi12-adapter-esp/esp-hal-uart"]
+esp-rmt = ["dep:sdi12-adapter-esp", "sdi12-adapter-esp/esp-hal-rmt"]
+esp32s3 = ["esp-uart", "esp-rmt", "sdi12-adapter-esp/esp32s3"]
 gpio = ["dep:sdi12-adapter-gpio"]
 gpio-embedded-hal = ["gpio", "sdi12-adapter-gpio/embedded-hal"]
 linux-gpio = ["std", "gpio", "dep:sdi12-adapter-linux-gpio"]

@@ -300,7 +300,9 @@ Required hardware:
 
 Tooling:
 
-- Current `esp-hal` stack for the selected chip.
+- `espup`-managed Espressif Rust toolchain for Xtensa targets.
+- Current `esp-hal` stack for the selected chip. The RMT API used by the
+  bring-up boundary is behind `esp-hal/unstable`.
 - UART approach for true 7E1 or packed 8N1, plus RMT/GPIO timing if needed.
 
 Validation procedure:
@@ -319,9 +321,26 @@ Current confidence:
   ESP32-S3-WROOM-1 profile and validation steps. Its evidence profiles require
   backend-matched UART/timer or RMT-channel details before bench evidence can
   pass.
-- `xtensa-esp32s3-none-elf` is not available from the stock stable rustup
-  toolchain on this machine, so ESP target checks wait for the ESP Rust
-  toolchain.
+- The local ESP toolchain has been updated with
+  `espup update --targets esp32s3 --export-file ~/export-esp.sh`. Target checks
+  require sourcing that export file, forcing Cargo to use the `esp` rustc, and
+  building `core` from source:
+
+  ```sh
+  . ~/export-esp.sh
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --no-default-features --features esp32s3
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
+  ```
+
+- With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
+  against `esp_hal::uart::Config`: 1200-baud 7E1 for ASCII command/response
+  traffic and 1200-baud 8N1 for high-volume binary traffic.
+- With `esp32s3`, the adapter also target-checks `esp_hal::rmt` channel config
+  and pulse-code types for a 1 MHz RMT tick plan, a 12.5 ms recorder break, and
+  the required mark-before-command interval. The board wrapper still chooses
+  the GPIO levels that correspond to physical spacing/marking through the
+  selected interface circuit, and still must release the line after the RMT
+  transaction.
 - Family differences require target hardware before claiming a validated UART or
   RMT implementation.
 
@@ -329,4 +348,7 @@ Resume criteria:
 
 - Use ESP32-S3-WROOM-1 as the first reference target unless hardware findings
   force a different board.
-- Add target compile checks and timing captures for recorder mode first.
+- Add a target-specific ESP32-S3 board binary after selecting exact data GPIO,
+  UART, RMT TX/RX channels, USB/UART/Wi-Fi supervision choice, panic/probe
+  setup, and flashing workflow.
+- Capture recorder-mode UART/RMT timing first.

@@ -38,6 +38,36 @@ pub enum Role {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum EspUartFrameMode {
+    Ascii7E1,
+    Binary8N1,
+}
+
+impl EspUartFrameMode {
+    pub const fn baudrate(self) -> u32 {
+        sdi12_bus::BAUD_RATE
+    }
+
+    pub const fn data_bits(self) -> u8 {
+        match self {
+            Self::Ascii7E1 => 7,
+            Self::Binary8N1 => 8,
+        }
+    }
+
+    pub const fn uses_even_parity(self) -> bool {
+        match self {
+            Self::Ascii7E1 => true,
+            Self::Binary8N1 => false,
+        }
+    }
+
+    pub const fn stop_bits(self) -> u8 {
+        1
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct EspProfile {
     pub board: EspBoard,
     pub backend: EspBackend,
@@ -46,6 +76,95 @@ pub struct EspProfile {
 }
 
 pub type EspBringupBus<L, T> = GpioBus<L, T>;
+
+pub const ESP_RMT_TICK_HZ: u32 = 1_000_000;
+pub const ESP_RMT_TICK_US: u32 = 1;
+pub const ESP_RMT_RECORDER_BREAK_TICKS: u16 =
+    sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() as u16;
+pub const ESP_RMT_MARK_BEFORE_COMMAND_TICKS: u16 =
+    sdi12_bus::MARK_BEFORE_COMMAND.as_micros() as u16;
+pub const ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS: u16 =
+    sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() as u16;
+
+const _: () = assert!(sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() <= u16::MAX as u64);
+const _: () = assert!(sdi12_bus::MARK_BEFORE_COMMAND.as_micros() <= u16::MAX as u64);
+const _: () = assert!(sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() <= u16::MAX as u64);
+
+#[cfg(all(
+    any(target_arch = "xtensa", target_arch = "riscv32"),
+    feature = "esp-hal-uart"
+))]
+pub mod esp_hal_uart {
+    use super::EspUartFrameMode;
+    use esp_hal::uart::{Config, DataBits, Parity, StopBits};
+
+    pub fn config_for_frame_mode(mode: EspUartFrameMode) -> Config {
+        let config = Config::default()
+            .with_baudrate(mode.baudrate())
+            .with_stop_bits(StopBits::_1);
+
+        match mode {
+            EspUartFrameMode::Ascii7E1 => config
+                .with_data_bits(DataBits::_7)
+                .with_parity(Parity::Even),
+            EspUartFrameMode::Binary8N1 => config
+                .with_data_bits(DataBits::_8)
+                .with_parity(Parity::None),
+        }
+    }
+
+    pub fn ascii_7e1_config() -> Config {
+        config_for_frame_mode(EspUartFrameMode::Ascii7E1)
+    }
+
+    pub fn binary_8n1_config() -> Config {
+        config_for_frame_mode(EspUartFrameMode::Binary8N1)
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "xtensa", target_arch = "riscv32"),
+    feature = "esp-hal-rmt"
+))]
+pub mod esp_hal_rmt {
+    use esp_hal::{
+        gpio::Level,
+        rmt::{PulseCode, RxChannelConfig, TxChannelConfig},
+    };
+
+    use super::{
+        ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
+        ESP_RMT_RECORDER_BREAK_TICKS,
+    };
+
+    pub fn tx_channel_config() -> TxChannelConfig {
+        TxChannelConfig::default()
+            .with_clk_divider(1)
+            .with_idle_output(false)
+            .with_carrier_modulation(false)
+    }
+
+    pub fn rx_break_detector_config() -> RxChannelConfig {
+        RxChannelConfig::default()
+            .with_clk_divider(1)
+            .with_idle_threshold(ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS)
+    }
+
+    pub fn recorder_break_and_mark_pulses(
+        spacing_level: Level,
+        marking_level: Level,
+    ) -> [PulseCode; 2] {
+        [
+            PulseCode::new(
+                spacing_level,
+                ESP_RMT_RECORDER_BREAK_TICKS,
+                marking_level,
+                ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
+            ),
+            PulseCode::end_marker(),
+        ]
+    }
+}
 
 impl EspProfile {
     pub const fn new(
@@ -175,6 +294,8 @@ impl EspProfile {
 }
 
 pub const VALIDATION_STEPS: &[&str] = &[
+    "target-check esp-hal UART config for SDI-12 ASCII 7E1 and binary 8N1",
+    "target-check esp-hal RMT config and pulse-code types for break/mark timing",
     "validate UART 1200-baud 7E1 support or choose packed 8N1",
     "capture RMT or GPIO break generation and release timing",
     "capture ASCII and high-volume binary frame timing",
@@ -252,5 +373,32 @@ mod evidence_tests {
                 },
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod frame_mode_tests {
+    use super::*;
+
+    #[test]
+    fn frame_modes_match_sdi12_serial_requirements() {
+        assert_eq!(EspUartFrameMode::Ascii7E1.baudrate(), 1200);
+        assert_eq!(EspUartFrameMode::Ascii7E1.data_bits(), 7);
+        assert!(EspUartFrameMode::Ascii7E1.uses_even_parity());
+        assert_eq!(EspUartFrameMode::Ascii7E1.stop_bits(), 1);
+
+        assert_eq!(EspUartFrameMode::Binary8N1.baudrate(), 1200);
+        assert_eq!(EspUartFrameMode::Binary8N1.data_bits(), 8);
+        assert!(!EspUartFrameMode::Binary8N1.uses_even_parity());
+        assert_eq!(EspUartFrameMode::Binary8N1.stop_bits(), 1);
+    }
+
+    #[test]
+    fn rmt_tick_plan_matches_sdi12_timing_boundaries() {
+        assert_eq!(ESP_RMT_TICK_HZ, 1_000_000);
+        assert_eq!(ESP_RMT_TICK_US, 1);
+        assert_eq!(ESP_RMT_RECORDER_BREAK_TICKS, 12_500);
+        assert_eq!(ESP_RMT_MARK_BEFORE_COMMAND_TICKS, 8_330);
+        assert_eq!(ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, 12_000);
     }
 }

@@ -22,6 +22,8 @@ Facade features:
 
 - `esp-rmt` for RMT-assisted waveform work.
 - `esp-uart` for UART-assisted frame work.
+- `esp32s3` when target-checking the exact ESP32-S3 chip support through
+  `esp-hal`.
 - `recorder` for logger firmware.
 - `sensor` for responder firmware.
 - `async` if the selected runtime uses async tasks.
@@ -39,15 +41,47 @@ and the real ESP adapter implementation. The host-runnable `esp_bringup`
 example only checks the profile plus shared smoke/demo wiring.
 
 ```sh
-cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,recorder
-cargo build --target xtensa-esp32s3-none-elf --features esp-rmt,esp-uart,sensor
+. ~/export-esp.sh
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf --features esp32s3,recorder
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf --features esp32s3,sensor
 ```
 
-Toolchain note:
+Toolchain:
 
-`xtensa-esp32s3-none-elf` is not available from the stock stable rustup
-toolchain used for the RP/STM32 target checks on this machine. Install the ESP
-Rust toolchain before converting these templates into real target checks.
+`xtensa-esp32s3-none-elf` requires the Espressif Rust toolchain. On this
+machine it is managed by `espup`:
+
+```sh
+espup update --targets esp32s3 --export-file ~/export-esp.sh
+. ~/export-esp.sh
+```
+
+Force Cargo to use the `esp` rustc. A plain `cargo check --target
+xtensa-esp32s3-none-elf` can accidentally use another `rustc` on `PATH`.
+Xtensa no-std checks also build `core` from source:
+
+```sh
+. ~/export-esp.sh
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --no-default-features --features esp32s3
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
+```
+
+UART and RMT target checks:
+
+- The `esp32s3` feature compiles
+  `sdi12_adapter_esp::esp_hal_uart::{ascii_7e1_config, binary_8n1_config}`
+  against `esp_hal::uart::Config`.
+- `ascii_7e1_config` selects 1200 baud, 7 data bits, even parity, and one stop
+  bit for normal SDI-12 command/response traffic.
+- `binary_8n1_config` selects 1200 baud, 8 data bits, no parity, and one stop
+  bit for high-volume binary mode.
+- The same feature compiles `sdi12_adapter_esp::esp_hal_rmt` against
+  `esp_hal::rmt` with a 1 MHz tick plan, a 12.5 ms recorder break, and an
+  8.33 ms mark-before-command interval.
+- RMT is behind `esp-hal/unstable` in `esp-hal 1.1.1`.
+- These checks prove the HAL-facing symbols compile for ESP32-S3. They do not
+  prove pin mux, GPIO release, physical polarity, interrupt latency, or
+  electrical compliance.
 
 Pinout:
 
@@ -55,6 +89,11 @@ Pinout:
 - Select exact backend resources in the board binary after checking conflicts
   with USB, logging, and application peripherals. RMT profiles name the data
   GPIO plus RMT channel; UART profiles name the data GPIO, UART, and timer.
+- The RMT pulse helper takes explicit spacing and marking levels because the
+  external interface circuit determines whether the MCU-side GPIO polarity is
+  inverted relative to the physical SDI-12 line.
+- RMT can generate a timed break/mark waveform, but true bus release is still a
+  GPIO/interface-circuit operation after the transaction.
 
 Circuit boundary:
 
@@ -65,6 +104,8 @@ Circuit boundary:
 
 Validation steps:
 
+- Target-check `esp-hal` UART frame configs and RMT pulse/config types for
+  ESP32-S3.
 - Validate UART 1200-baud 7E1 support or packed 8N1 operation.
 - Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real ESP
   bus and record the result as `BringupEvidence`.

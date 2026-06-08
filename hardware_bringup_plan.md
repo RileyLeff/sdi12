@@ -358,8 +358,12 @@ Second milestone:
 Primary approach:
 
 - Evaluate UART for byte transport and RMT/GPIO for break/release timing.
+- Compile-check the exact ESP32-S3 `esp-hal` UART frame configuration and RMT
+  pulse/config types before writing a board binary, but do not treat that as
+  measured line release, polarity, or responder validation.
 - Use RMT where it gives a more deterministic waveform or edge capture than
-  interrupt-driven GPIO.
+  interrupt-driven GPIO. RMT can own the timed break/mark waveform; the board
+  wrapper still has to release the line through GPIO and the interface circuit.
 - Keep recorder mode first; responder mode waits for break/idle and latency
   captures.
 

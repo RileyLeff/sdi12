@@ -61,8 +61,8 @@ Defaults are intentionally empty. Common facade features:
   `packed-uart`, `rppal`, `serialport`: opt-in generic, host, and SBC adapter
   re-exports.
 - `embassy-rp-pio`, `embassy-stm32-uart`, `embassy-stm32-h7s3l8`, `esp-uart`,
-  `esp-rmt`: opt-in hardware-family bring-up crates and target checks. These do
-  not pull chip HALs into default builds.
+  `esp-rmt`, `esp32s3`: opt-in hardware-family bring-up crates and target
+  checks. These do not pull chip HALs into default builds.
 
 Chip-specific HAL dependencies and validated peripheral implementations should
 land behind opt-in features rather than default dependencies.

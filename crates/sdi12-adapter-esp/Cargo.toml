@@ -10,11 +10,17 @@ description = "ESP32-family SDI-12 adapter bring-up crate for esp-hal UART/RMT d
 default = []
 std = []
 evidence = ["dep:sdi12-bringup"]
+esp-hal-uart = ["dep:esp-hal"]
+esp-hal-rmt = ["dep:esp-hal", "esp-hal/unstable"]
+esp32s3 = ["esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
 
 [dependencies]
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
+
+[target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
+esp-hal = { workspace = true, optional = true }
 
 [dev-dependencies]
 heapless.workspace = true
