@@ -570,6 +570,7 @@ where
             return Ok(false);
         }
         self.bus.send_break().map_err(Error::Bus)?;
+        self.bus.release_line().map_err(Error::Bus)?;
         session.abort();
         Ok(true)
     }
@@ -1537,6 +1538,9 @@ where
             return Ok(false);
         }
         sdi12_bus::AsyncBus::send_break(&mut self.bus)
+            .await
+            .map_err(Error::Bus)?;
+        sdi12_bus::AsyncReleaseLine::release_line(&mut self.bus)
             .await
             .map_err(Error::Bus)?;
         session.abort();
@@ -3557,6 +3561,7 @@ mod tests {
             .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
             .count();
         assert_eq!(breaks, 2);
+        assert!(matches!(bus.writes().last(), Some(WriteOp::Release)));
         assert_eq!(bus.written_bytes(), b"0M!");
     }
 
@@ -3626,6 +3631,7 @@ mod tests {
             .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
             .count();
         assert_eq!(breaks, 2);
+        assert!(matches!(bus.writes().last(), Some(WriteOp::Release)));
         assert_eq!(bus.written_bytes(), b"0M!");
     }
 
