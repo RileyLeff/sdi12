@@ -63,6 +63,11 @@ RP owned-board recorder/sensor exchange once the bench hardware is connected.
   `thumbv7em-none-eabihf`. They check Embassy STM32 initialization, USART frame
   configuration, typed HIL cases, and command-sequence logging, but they do not
   yet implement the real SDI-12 bus binding.
+- The STM32 NUCLEO-H7S3L8 GPIO recorder and demo-sensor examples also build for
+  `thumbv7em-none-eabihf`. They bind PA9 through a generic Embassy STM32 GPIO
+  bitbang bus, use active-high spacing plus input release, and run the shared
+  recorder smoke workload or `BringupDemoSensor` responder loop. They still
+  need scope/logic-analyzer validation before any compliance claim.
 - The ESP32-S3-WROOM-1 preflight recorder and demo-sensor examples build for
   `xtensa-esp32s3-none-elf`. They check `esp-hal` initialization, UART/RMT SDI-12
   configuration helpers, typed HIL cases, and command-sequence logging, but they
@@ -191,6 +196,22 @@ RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
   --no-default-features --features firmware-h7s3l8-sensor-preflight
 ```
 
+Build the STM32 NUCLEO-H7S3L8 GPIO bitbang recorder and demo-sensor binaries
+with:
+
+```sh
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
+  --target thumbv7em-none-eabihf \
+  --example stm32_nucleo_recorder_gpio \
+  --no-default-features --features firmware-h7s3l8-recorder-gpio
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
+  --target thumbv7em-none-eabihf \
+  --example stm32_nucleo_sensor_gpio \
+  --no-default-features --features firmware-h7s3l8-sensor-gpio
+```
+
 Build the ESP32-S3-WROOM-1 preflight binaries with:
 
 ```sh
@@ -228,6 +249,12 @@ an RP recorder board first. Its detector returns the configured recognition
 threshold as the protocol event duration until richer hardware timestamping is
 added, so scope captures remain the authority for actual margins and should be
 used for detected break/idle `TimingEvidence` fields.
+
+For STM32 owned-board mode, `stm32_nucleo_recorder_gpio` and
+`stm32_nucleo_sensor_gpio` are the first flashable pair. They use PA9 by
+default and rely on Embassy time blocking delays, so the first bench pass should
+measure bit-period jitter and line-release behavior before deciding whether to
+keep GPIO bitbang or move byte transport to USART.
 
 ## First Board To Flash
 

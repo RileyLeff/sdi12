@@ -47,8 +47,8 @@ The board examples use the same core recorder/sensor application shape:
 
 Current board guides:
 
-- `pre_hardware_readiness.md`: what is host-verified today, what is not
-  flashable yet, and the first bench evidence record to produce.
+- `pre_hardware_readiness.md`: what is host-verified today, which firmware is
+  flashable, and the first bench evidence record to produce.
 - `first_bench_runbook.md`: the operator checklist for the first measured RP
   owned-board recorder/sensor exchange and evidence record.
 - `rp-pico-family.md`: Raspberry Pi Pico, Pico W, Pico 2, and Pico 2 W.

@@ -266,10 +266,15 @@ Tooling:
 
 Validation procedure:
 
-1. Confirm whether the chosen UART can produce true 7E1 and 8N1 at 1200 baud.
-2. Implement break generation and line release with GPIO/timer support.
-3. Validate recorder command/response timing against a real sensor.
-4. For responder mode, validate break detection, idle detection, and first-byte
+1. Confirm whether the chosen UART can produce true 7E1 and 8N1 at 1200 baud,
+   or use the GPIO bitbang path for the first measured SDI-12 exchange.
+2. Build and flash the GPIO recorder and demo-sensor firmware on PA9, or update
+   the examples to the selected data pin before flashing.
+3. Measure GPIO bit periods, break generation, marking handoff, and input
+   release through the external interface circuit.
+4. Validate recorder command/response timing against an owned demo sensor, then
+   a known-good real sensor.
+5. For responder mode, validate break detection, idle detection, and first-byte
    latency on the selected MCU family.
 
 Current confidence:
@@ -283,6 +288,10 @@ Current confidence:
   configurations against `embassy_stm32::usart::Config`: 1200-baud 7E1 for
   ASCII command/response traffic and 1200-baud 8N1 for high-volume binary
   traffic.
+- With `embassy-stm32-gpio`, the adapter exposes `EmbassyStm32Line` and
+  `EmbassyTimeTimer`, adapting `embassy_stm32::gpio::Flex` plus Embassy time to
+  the shared semantic GPIO bus. The line can release as input with a selected
+  pull or drive the marking level for circuits that require driven idle.
 - `Stm32Profile::recorder_hil_case` and `Stm32Profile::demo_sensor_hil_case`
   create typed recorder/sensor HIL cases from the selected NUCLEO profile and
   ensure command sequences are checked through the shared evidence contract.
@@ -291,6 +300,11 @@ Current confidence:
   They initialize Embassy STM32, compile-check the target USART frame configs,
   construct the typed HIL cases, and log the shared command sequence. They do
   not yet bind a real SDI-12 bus.
+- `stm32_nucleo_recorder_gpio` and `stm32_nucleo_sensor_gpio` build for
+  `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-gpio` features. They bind
+  PA9 through `gpio_bitbang_bus`, active-high spacing, low-speed GPIO drive, and
+  input release, then run the shared recorder smoke workload or
+  `BringupDemoSensor` responder loop.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
@@ -300,18 +314,26 @@ Current confidence:
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features embassy-stm32-h7s3l8
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_preflight --no-default-features --features firmware-h7s3l8-recorder-preflight
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_preflight --no-default-features --features firmware-h7s3l8-sensor-preflight
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_gpio --no-default-features --features firmware-h7s3l8-recorder-gpio
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_gpio --no-default-features --features firmware-h7s3l8-sensor-gpio
   ```
 
 - STM32 family differences still make a generic implementation unsafe to claim
   without validating specific USART/GPIO/timer resources, pin alternate
-  functions, electrical polarity, and line release on the actual board.
+  functions, software bitbang jitter, electrical polarity, line release, and
+  responder latency on the actual board.
 
 Resume criteria:
 
 - Use the NUCLEO-H7S3L8 as the first reference target unless hardware findings
   force a different board.
-- Add a target-specific Embassy STM32 example after selecting exact USART, timer,
-  pins, USB supervision choice, HAL version, and probe workflow.
+- Build and flash `stm32_nucleo_recorder_gpio` and
+  `stm32_nucleo_sensor_gpio` on two owned boards after confirming PA9, the
+  interface circuit, and probe workflow, then capture break, bit-period, idle,
+  release, and responder-latency measurements.
+- Decide after measurement whether GPIO bitbang is acceptable for the board or
+  whether the next STM32 step should be USART byte transport plus GPIO/timer
+  break/release and EXTI/timer break/idle detection.
 
 ## ESP UART/RMT Adapter
 

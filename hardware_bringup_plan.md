@@ -334,8 +334,9 @@ Second milestone:
 
 Primary approach:
 
-- Implement recorder mode first using Embassy STM32 USART plus GPIO/timer line
-  control.
+- Start recorder/sensor owned-board bring-up with the target-built Embassy STM32
+  GPIO bitbang examples on PA9, then decide from measured jitter whether to keep
+  GPIO bitbang or move byte transport to USART plus GPIO/timer line control.
 - Prefer true USART 7E1/8N1 if the selected USART supports it cleanly.
 - Compile-check the exact NUCLEO-H7S3L8 Embassy STM32 USART frame configuration
   before writing a board binary, but do not treat that as break/release or

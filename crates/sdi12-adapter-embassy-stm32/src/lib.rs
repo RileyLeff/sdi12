@@ -77,6 +77,163 @@ pub struct Stm32Profile {
 
 pub type Stm32BringupBus<L, T> = GpioBus<L, T>;
 
+#[cfg(all(target_arch = "arm", feature = "embassy-stm32-gpio"))]
+pub mod embassy_gpio {
+    use core::convert::Infallible;
+
+    use embassy_stm32::{
+        Peri,
+        gpio::{Flex, Level, Pin, Pull, Speed},
+    };
+    use embassy_time::{Instant, block_for};
+    use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
+    use sdi12_bus::{Duration, LineState};
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    pub enum ReleaseMode {
+        Input { pull: Pull },
+        DriveMarking,
+    }
+
+    impl ReleaseMode {
+        pub const fn input_floating() -> Self {
+            Self::Input { pull: Pull::None }
+        }
+    }
+
+    pub struct EmbassyStm32Line<'d> {
+        pin: Flex<'d>,
+        mapping: LevelMapping,
+        active_level: Level,
+        speed: Speed,
+        release_mode: ReleaseMode,
+    }
+
+    impl<'d> EmbassyStm32Line<'d> {
+        pub fn new(
+            pin: Peri<'d, impl Pin>,
+            mapping: LevelMapping,
+            active_level: Level,
+            speed: Speed,
+            release_mode: ReleaseMode,
+        ) -> Self {
+            let mut line = Self {
+                pin: Flex::new(pin),
+                mapping,
+                active_level,
+                speed,
+                release_mode,
+            };
+            let _ = line.release();
+            line
+        }
+
+        pub fn input_release_active_high(
+            pin: Peri<'d, impl Pin>,
+            mapping: LevelMapping,
+            speed: Speed,
+        ) -> Self {
+            Self::new(
+                pin,
+                mapping,
+                Level::High,
+                speed,
+                ReleaseMode::input_floating(),
+            )
+        }
+
+        pub fn into_inner(self) -> Flex<'d> {
+            self.pin
+        }
+
+        pub const fn mapping(&self) -> LevelMapping {
+            self.mapping
+        }
+
+        pub const fn active_level(&self) -> Level {
+            self.active_level
+        }
+
+        pub const fn release_mode(&self) -> ReleaseMode {
+            self.release_mode
+        }
+
+        fn output_level(&self, level: GpioLevel) -> Level {
+            match (level, self.active_level) {
+                (GpioLevel::Active, Level::High) | (GpioLevel::Inactive, Level::Low) => Level::High,
+                (GpioLevel::Active, Level::Low) | (GpioLevel::Inactive, Level::High) => Level::Low,
+            }
+        }
+
+        fn sampled_level(&self) -> GpioLevel {
+            let high = self.pin.is_high();
+            match (high, self.active_level) {
+                (true, Level::High) | (false, Level::Low) => GpioLevel::Active,
+                (true, Level::Low) | (false, Level::High) => GpioLevel::Inactive,
+            }
+        }
+    }
+
+    impl SemanticLine for EmbassyStm32Line<'_> {
+        type Error = Infallible;
+
+        fn drive(&mut self, state: LineState) -> Result<(), Self::Error> {
+            let level = self.output_level(self.mapping.level_for_state(state));
+            self.pin.set_level(level);
+            self.pin.set_as_output(self.speed);
+            Ok(())
+        }
+
+        fn release(&mut self) -> Result<(), Self::Error> {
+            match self.release_mode {
+                ReleaseMode::Input { pull } => self.pin.set_as_input(pull),
+                ReleaseMode::DriveMarking => {
+                    let level = self.output_level(self.mapping.level_for_state(LineState::Marking));
+                    self.pin.set_level(level);
+                    self.pin.set_as_output(self.speed);
+                }
+            }
+            Ok(())
+        }
+
+        fn sample(&mut self) -> Result<LineState, Self::Error> {
+            Ok(self.mapping.state_for_level(self.sampled_level()))
+        }
+    }
+
+    #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+    pub struct EmbassyTimeTimer;
+
+    impl Timer for EmbassyTimeTimer {
+        fn delay(&mut self, duration: Duration) {
+            block_for(embassy_duration(duration));
+        }
+
+        fn now(&mut self) -> Duration {
+            Duration::from_micros(Instant::now().as_micros())
+        }
+    }
+
+    pub type EmbassyStm32GpioBus<'d> = GpioBus<EmbassyStm32Line<'d>, EmbassyTimeTimer>;
+
+    pub fn gpio_bitbang_bus<'d>(
+        pin: Peri<'d, impl Pin>,
+        mapping: LevelMapping,
+        active_level: Level,
+        speed: Speed,
+        release_mode: ReleaseMode,
+    ) -> EmbassyStm32GpioBus<'d> {
+        GpioBus::with_timer(
+            EmbassyStm32Line::new(pin, mapping, active_level, speed, release_mode),
+            EmbassyTimeTimer,
+        )
+    }
+
+    fn embassy_duration(duration: Duration) -> embassy_time::Duration {
+        embassy_time::Duration::from_micros(duration.as_micros())
+    }
+}
+
 #[cfg(all(target_arch = "arm", feature = "embassy-stm32-usart"))]
 pub mod embassy_usart {
     use super::Stm32UsartFrameMode;
@@ -148,6 +305,24 @@ impl Stm32Profile {
         Self::new(
             Stm32Board::NucleoH7s3l8,
             Stm32Backend::UsartGpioTimer { uart, timer },
+            data_pin,
+            Role::Sensor,
+        )
+    }
+
+    pub const fn nucleo_h7s3l8_gpio_recorder(data_pin: &'static str, timer: &'static str) -> Self {
+        Self::new(
+            Stm32Board::NucleoH7s3l8,
+            Stm32Backend::TimerGpioBitbang { timer },
+            data_pin,
+            Role::Recorder,
+        )
+    }
+
+    pub const fn nucleo_h7s3l8_gpio_sensor(data_pin: &'static str, timer: &'static str) -> Self {
+        Self::new(
+            Stm32Board::NucleoH7s3l8,
+            Stm32Backend::TimerGpioBitbang { timer },
             data_pin,
             Role::Sensor,
         )
@@ -331,6 +506,36 @@ mod evidence_tests {
             bitbang.backend_detail,
             Some(sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang { timer: "TIM4" },)
         );
+    }
+
+    #[test]
+    fn stm32_gpio_profile_constructors_use_timer_bitbang_backend() {
+        let recorder = Stm32Profile::nucleo_h7s3l8_gpio_recorder("PA9", "Embassy time TIM2")
+            .evidence_profile(
+                "nucleo gpio recorder",
+                "bench interface rev A",
+                Counterpart::KnownGoodSensor("bench sensor"),
+            );
+        let sensor = Stm32Profile::nucleo_h7s3l8_gpio_sensor("PA9", "Embassy time TIM2")
+            .evidence_profile(
+                "nucleo gpio sensor",
+                "bench interface rev A",
+                Counterpart::KnownGoodRecorder("bench recorder"),
+            );
+
+        assert_eq!(recorder.role, HardwareRole::Recorder);
+        assert_eq!(sensor.role, HardwareRole::Sensor);
+        assert_eq!(recorder.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(sensor.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(
+            recorder.backend_detail,
+            Some(
+                sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang {
+                    timer: "Embassy time TIM2",
+                }
+            )
+        );
+        assert_eq!(sensor.data_pin, Some("PA9"));
     }
 
     #[test]

@@ -11,8 +11,13 @@ default = []
 std = []
 async = ["sdi12-bus/async", "dep:embassy-time"]
 evidence = ["dep:sdi12-bringup"]
+embassy-stm32-gpio = ["dep:embassy-stm32", "dep:embassy-time"]
 embassy-stm32-usart = ["dep:embassy-stm32"]
-embassy-stm32-h7s3l8 = ["embassy-stm32-usart", "embassy-stm32/stm32h7s3l8"]
+embassy-stm32-h7s3l8 = [
+    "embassy-stm32-gpio",
+    "embassy-stm32-usart",
+    "embassy-stm32/stm32h7s3l8",
+]
 firmware-h7s3l8 = [
     "async",
     "embassy-stm32-h7s3l8",
@@ -39,6 +44,16 @@ firmware-sensor-preflight = [
     "dep:heapless",
     "dep:sdi12-core",
 ]
+firmware-recorder-gpio = [
+    "evidence",
+    "dep:heapless",
+    "dep:sdi12-core",
+]
+firmware-sensor-gpio = [
+    "evidence",
+    "dep:heapless",
+    "dep:sdi12-core",
+]
 firmware-h7s3l8-recorder-preflight = [
     "firmware-h7s3l8",
     "firmware-recorder-preflight",
@@ -47,16 +62,34 @@ firmware-h7s3l8-sensor-preflight = [
     "firmware-h7s3l8",
     "firmware-sensor-preflight",
 ]
+firmware-h7s3l8-recorder-gpio = [
+    "firmware-h7s3l8",
+    "firmware-recorder-gpio",
+]
+firmware-h7s3l8-sensor-gpio = [
+    "firmware-h7s3l8",
+    "firmware-sensor-gpio",
+]
 
 [[example]]
 name = "stm32_nucleo_recorder_preflight"
 path = "examples/stm32_nucleo_recorder_preflight.rs"
-required-features = ["firmware-recorder-preflight"]
+required-features = ["firmware-h7s3l8-recorder-preflight"]
 
 [[example]]
 name = "stm32_nucleo_sensor_preflight"
 path = "examples/stm32_nucleo_sensor_preflight.rs"
-required-features = ["firmware-sensor-preflight"]
+required-features = ["firmware-h7s3l8-sensor-preflight"]
+
+[[example]]
+name = "stm32_nucleo_recorder_gpio"
+path = "examples/stm32_nucleo_recorder_gpio.rs"
+required-features = ["firmware-h7s3l8-recorder-gpio"]
+
+[[example]]
+name = "stm32_nucleo_sensor_gpio"
+path = "examples/stm32_nucleo_sensor_gpio.rs"
+required-features = ["firmware-h7s3l8-sensor-gpio"]
 
 [dependencies]
 defmt = { workspace = true, optional = true }

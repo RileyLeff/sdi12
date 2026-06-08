@@ -1,0 +1,209 @@
+#![cfg_attr(
+    all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio"),
+    no_std
+)]
+#![cfg_attr(
+    all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio"),
+    no_main
+)]
+
+#[cfg(all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio"))]
+mod firmware {
+    use defmt_rtt as _;
+    use panic_probe as _;
+
+    use defmt::{error, info, warn};
+    use embassy_executor::Spawner;
+    use embassy_stm32::gpio::{Level, Pull, Speed};
+    use embassy_time::Timer;
+    use heapless::{String, Vec};
+    use sdi12_adapter_embassy_stm32::{
+        LevelMapping, Stm32Profile,
+        embassy_gpio::{ReleaseMode, gpio_bitbang_bus},
+    };
+    use sdi12_bringup::{
+        RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions, RecorderSmokeStep,
+        SmokeSkipReason, evidence::Counterpart, recorder::Recorder, run_recorder_smoke,
+    };
+    use sdi12_core::{
+        Address, DataResponse, Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
+    };
+
+    const DATA_PIN: &str = "PA9";
+    const TIMER_LABEL: &str = "Embassy time TIM2";
+    const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const SMOKE_BUFFER_BYTES: usize = 256;
+
+    #[embassy_executor::main]
+    async fn main(_spawner: Spawner) {
+        let p = embassy_stm32::init(Default::default());
+        let profile = Stm32Profile::nucleo_h7s3l8_gpio_recorder(DATA_PIN, TIMER_LABEL);
+        let options = RecorderSmokeOptions::full(Address::zero());
+        let recorder_case = profile.recorder_hil_case(
+            "nucleo h7s3l8 gpio recorder",
+            INTERFACE_CIRCUIT,
+            Counterpart::Unknown,
+            options,
+        );
+        let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
+        let mut buffer = Vec::<u8, SMOKE_BUFFER_BYTES>::new();
+        let bus = gpio_bitbang_bus(
+            p.PA9,
+            LevelMapping::ACTIVE_HIGH_SPACING,
+            Level::High,
+            Speed::Low,
+            ReleaseMode::Input { pull: Pull::None },
+        );
+        let mut recorder = Recorder::new(bus);
+        let mut observer = DefmtSmokeObserver;
+
+        if recorder_case
+            .write_command_sequence(&mut command_sequence)
+            .is_ok()
+        {
+            info!(
+                "STM32 GPIO recorder command sequence: {=str}",
+                command_sequence.as_str()
+            );
+        } else {
+            warn!("STM32 GPIO recorder command sequence did not fit log buffer");
+        }
+
+        info!(
+            "starting STM32 NUCLEO-H7S3L8 GPIO recorder on {=str}; active-high spacing, input release",
+            DATA_PIN
+        );
+
+        match run_recorder_smoke(&mut recorder, options, &mut buffer, &mut observer) {
+            Ok(summary) => {
+                info!(
+                    "STM32 GPIO recorder smoke passed: attempted={} succeeded={} skipped={}",
+                    summary.attempted, summary.succeeded, summary.skipped
+                );
+            }
+            Err(_error) => {
+                error!(
+                    "STM32 GPIO recorder smoke failed; correlate the last step log with scope capture"
+                );
+            }
+        }
+
+        loop {
+            Timer::after_secs(5).await;
+        }
+    }
+
+    struct DefmtSmokeObserver;
+
+    impl sdi12_bringup::RecorderSmokeObserver for DefmtSmokeObserver {
+        fn step_started(&mut self, step: RecorderSmokeStep) {
+            info!("smoke step started: {=str}", step.label());
+        }
+
+        fn step_skipped(&mut self, step: RecorderSmokeStep, reason: SmokeSkipReason) {
+            let _ = reason;
+            info!("smoke step skipped: {=str}", step.label());
+        }
+
+        fn address_query(&mut self, actual: Address) {
+            info!("address query response: {=u8}", actual.as_byte());
+        }
+
+        fn acknowledged(&mut self, address: Address) {
+            info!("acknowledged address: {=u8}", address.as_byte());
+        }
+
+        fn identification(&mut self, identification: &Identification<'_>) {
+            info!(
+                "identification: address={=u8} version={}.{}",
+                identification.address.as_byte(),
+                identification.compatibility.major,
+                identification.compatibility.minor
+            );
+        }
+
+        fn measurement_status(&mut self, kind: MeasurementKind, status: &MeasurementStatus) {
+            log_kind("measurement status", kind);
+            info!(
+                "status: address={=u8} seconds={} count={}",
+                status.address.as_byte(),
+                status.seconds,
+                status.count
+            );
+        }
+
+        fn ascii_collection<const N: usize>(
+            &mut self,
+            kind: MeasurementKind,
+            data: &sdi12_bringup::recorder::CollectedData<N>,
+        ) {
+            log_kind("ASCII collection", kind);
+            info!(
+                "ASCII values={} fragments={}",
+                data.values.len(),
+                data.fragments
+            );
+        }
+
+        fn continuous_data<const N: usize>(&mut self, crc: bool, response: &DataResponse<N>) {
+            info!(
+                "continuous data: crc={} address={=u8} values={}",
+                crc,
+                response.address.as_byte(),
+                response.values.len()
+            );
+        }
+
+        fn metadata<const N: usize>(
+            &mut self,
+            kind: MeasurementKind,
+            parameter: u16,
+            response: &MetadataResponse<'_, N>,
+        ) {
+            log_kind("metadata", kind);
+            info!(
+                "metadata: parameter={} address={=u8} fields={}",
+                parameter,
+                response.address.as_byte(),
+                response.fields.len()
+            );
+        }
+
+        fn binary_collection<const N: usize>(
+            &mut self,
+            data: &sdi12_bringup::recorder::CollectedBinaryData<N>,
+        ) {
+            info!(
+                "binary values={} packets={} data_type_present={}",
+                data.values.len(),
+                data.packets,
+                data.data_type.is_some()
+            );
+        }
+    }
+
+    fn log_kind(prefix: &'static str, kind: MeasurementKind) {
+        match kind {
+            MeasurementKind::Measurement { index, crc } => {
+                info!("{=str}: measurement index={} crc={}", prefix, index, crc);
+            }
+            MeasurementKind::Verification => info!("{=str}: verification", prefix),
+            MeasurementKind::Concurrent { index, crc } => {
+                info!("{=str}: concurrent index={} crc={}", prefix, index, crc);
+            }
+            MeasurementKind::Continuous { index, crc } => {
+                info!("{=str}: continuous index={} crc={}", prefix, index, crc);
+            }
+            MeasurementKind::HighVolumeAscii => info!("{=str}: high-volume ASCII", prefix),
+            MeasurementKind::HighVolumeBinary => info!("{=str}: high-volume binary", prefix),
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio")))]
+fn main() {
+    println!(
+        "Build this example for STM32 NUCLEO-H7S3L8 with \
+         --target thumbv7em-none-eabihf --features firmware-h7s3l8-recorder-gpio"
+    );
+}
