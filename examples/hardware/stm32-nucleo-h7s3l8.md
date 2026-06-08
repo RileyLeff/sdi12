@@ -23,6 +23,10 @@ Facade features:
 - `embassy-stm32-uart`
 - `embassy-stm32-h7s3l8` when target-checking the exact NUCLEO-H7S3L8 chip
   support through Embassy STM32.
+- `firmware-h7s3l8-recorder-preflight` for the target-built recorder preflight
+  binary.
+- `firmware-h7s3l8-sensor-preflight` for the target-built demo-sensor preflight
+  binary.
 - `recorder` for logger firmware.
 - `sensor` for responder firmware.
 - `async` when using Embassy tasks.
@@ -31,18 +35,22 @@ Target triple:
 
 - `thumbv7em-none-eabihf`
 
-Future board-binary build shape:
+Preflight firmware build shape:
 
-These commands are templates for the eventual board firmware crates or binaries.
-They are not directly runnable from the workspace root until a concrete
-Embassy-STM32 board binary selects pins, USART/timer resources, panic/probe
-setup, memory layout, and the real STM32 adapter implementation. The
-host-runnable `stm32_bringup` example only checks the profile plus shared
-smoke/demo wiring.
+These examples are target-buildable from the workspace root. They initialize
+Embassy STM32 for the NUCLEO-H7S3L8, compile-check the selected 1200-baud
+USART frame configurations, construct the typed recorder or demo-sensor HIL
+case, and log the exact command sequence expected by the shared bring-up
+workload.
+
+They are preflight binaries, not complete SDI-12 bus firmware. The real
+USART/GPIO/timer bus binding, pin alternate-function handoff, line release,
+break/idle detection, and USB CDC supervision still need bench hardware and
+target-specific implementation work.
 
 ```sh
-cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,recorder,async
-cargo build --target thumbv7em-none-eabihf --features embassy-stm32-uart,sensor,async
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_preflight --no-default-features --features firmware-h7s3l8-recorder-preflight
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_preflight --no-default-features --features firmware-h7s3l8-sensor-preflight
 ```
 
 Facade and adapter target checks that compile today:
@@ -66,9 +74,9 @@ USART frame modes:
 - `binary_8n1_config` selects 1200 baud, 8 data bits, no parity, and one stop
   bit for high-volume binary mode.
 - This only proves the HAL-facing frame configuration compiles for the chip.
-  Break generation, true line release, pin alternate function, electrical
-  polarity, and responder break/idle timing still require the board binary and
-  measured bench run.
+  Break generation, true line release, pin alternate-function handoff,
+  electrical polarity, and responder break/idle timing still require the real
+  bus binding and measured bench run.
 
 Supervision:
 

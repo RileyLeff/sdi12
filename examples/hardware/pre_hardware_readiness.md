@@ -56,6 +56,10 @@ to flash onto a connected board.
   changing the SDI-12 PIO bus.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
+- The STM32 NUCLEO-H7S3L8 preflight recorder and demo-sensor examples build for
+  `thumbv7em-none-eabihf`. They check Embassy STM32 initialization, USART frame
+  configuration, typed HIL cases, and command-sequence logging, but they do not
+  yet implement the real SDI-12 bus binding.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
   profile mapping plus recorder/demo-sensor command sequence generation.
 

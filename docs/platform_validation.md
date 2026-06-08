@@ -280,6 +280,11 @@ Current confidence:
 - `Stm32Profile::recorder_hil_case` and `Stm32Profile::demo_sensor_hil_case`
   create typed recorder/sensor HIL cases from the selected NUCLEO profile and
   ensure command sequences are checked through the shared evidence contract.
+- `stm32_nucleo_recorder_preflight` and `stm32_nucleo_sensor_preflight` build
+  for `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-preflight` features.
+  They initialize Embassy STM32, compile-check the target USART frame configs,
+  construct the typed HIL cases, and log the shared command sequence. They do
+  not yet bind a real SDI-12 bus.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
@@ -287,6 +292,8 @@ Current confidence:
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-h7s3l8
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features embassy-stm32-h7s3l8
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_preflight --no-default-features --features firmware-h7s3l8-recorder-preflight
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_preflight --no-default-features --features firmware-h7s3l8-sensor-preflight
   ```
 
 - STM32 family differences still make a generic implementation unsafe to claim
