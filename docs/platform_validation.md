@@ -26,6 +26,9 @@ hardware phases:
   local RP, STM32, or ESP target profiles into the shared `HardwareProfile`
   type. Use that in board binaries to avoid duplicating board, role, backend,
   target-triple, data-pin, and counterpart metadata by hand.
+- CI checks those evidence feature bundles directly for the RP, STM32, and ESP
+  adapter crates, and also checks the RP and STM32 bundles on stock rustup
+  embedded targets.
 
 Board-specific binaries should use these before adding custom application logic.
 This keeps RP, STM32, ESP, Linux GPIO, and host-serial evidence comparable.
@@ -170,8 +173,8 @@ Resume criteria:
 
 - Bind the assembled PIO programs to Embassy RP state machines once a Pico
   reference board is attached.
-- Add target-specific CI or a documented local build command once the HAL
-  version and probe workflow are selected.
+- Add a documented board-flashing command once the HAL version, exact PIO state
+  machines, pins, and probe workflow are selected.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter

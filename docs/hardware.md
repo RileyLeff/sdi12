@@ -27,8 +27,9 @@ idle detection.
 
 SDI-12 uses negative logic:
 
-- Marking is logical 1 and low voltage.
-- Spacing is logical 0 and high voltage.
+- Marking is logical 1 and low voltage, specified as -0.5 V to 1.0 V.
+- Spacing is logical 0 and high voltage, specified as 3.5 V to 5.5 V.
+- The transition region from 1.0 V to 3.5 V is undefined.
 
 Do not connect ordinary MCU GPIO directly to a field SDI-12 bus. The interface
 normally needs level shifting, current limiting, inversion or open-drain style
@@ -106,6 +107,8 @@ Adapter hardware should be validated against these physical requirements:
 - Transmitter-on DC source resistance is greater than 1000 ohms and less than
   2000 ohms.
 - Transmitter-off resistance to ground is 160K to 360K ohms.
+- Marking and spacing data-line voltages satisfy the negative-logic ranges
+  above.
 - Data-line slew rate does not exceed 1.5 V/us.
 - A loaded 12 V line remains between 9.6 V and 16 V.
 - Grounding keeps voltage drop within the installation requirements.
@@ -196,8 +199,8 @@ result in `docs/platform_validation.md`. The evidence record should include:
 - Command sequence used for recorder mode.
 - Break/idle/response timing measurements.
 - Frame-mode measurements for 7E1 ASCII and 8N1 binary traffic.
-- Data-line voltage levels, source resistance, release resistance, and slew
-  rate.
+- Data-line marking and spacing voltage levels, source resistance, release
+  resistance, and slew rate.
 - Known limitations, especially for responder mode.
 
 For recorder smoke runs, prefer checking the record through

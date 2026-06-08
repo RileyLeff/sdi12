@@ -22,6 +22,10 @@ pub const TRANSMITTER_ON_SOURCE_RESISTANCE_MAX_OHMS: u32 = 2_000;
 pub const TRANSMITTER_OFF_RESISTANCE_MIN_OHMS: u32 = 160_000;
 pub const TRANSMITTER_OFF_RESISTANCE_MAX_OHMS: u32 = 360_000;
 pub const MAX_DATA_LINE_SLEW_RATE_MV_PER_US: u32 = 1_500;
+pub const DATA_LINE_MARKING_MIN_MV: i32 = -500;
+pub const DATA_LINE_MARKING_MAX_MV: i32 = 1_000;
+pub const DATA_LINE_SPACING_MIN_MV: i32 = 3_500;
+pub const DATA_LINE_SPACING_MAX_MV: i32 = 5_500;
 pub const BUS_POWER_MIN_MV: u32 = 9_600;
 pub const BUS_POWER_MAX_MV: u32 = 16_000;
 pub const BIT_PERIOD_TOLERANCE: Duration = Duration::from_micros(400);
@@ -495,6 +499,8 @@ fn check_bit_period<const N: usize>(
 pub struct ElectricalEvidence {
     pub transmitter_on_source_resistance_ohms: Option<u32>,
     pub transmitter_off_resistance_ohms: Option<u32>,
+    pub data_line_marking_mv: Option<i32>,
+    pub data_line_spacing_mv: Option<i32>,
     pub data_line_slew_rate_mv_per_us: Option<u32>,
     pub loaded_bus_power_mv: Option<u32>,
 }
@@ -542,6 +548,50 @@ impl ElectricalEvidence {
                     ElectricalLimitIssue::TransmitterOffResistanceTooHigh {
                         measured_ohms: ohms,
                         maximum_ohms: TRANSMITTER_OFF_RESISTANCE_MAX_OHMS,
+                    },
+                );
+            }
+        }
+        if let Some(mv) = self.data_line_marking_mv {
+            if mv < DATA_LINE_MARKING_MIN_MV {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::DataLineMarkingVoltageTooLow {
+                        measured_mv: mv,
+                        minimum_mv: DATA_LINE_MARKING_MIN_MV,
+                    },
+                );
+            }
+            if mv > DATA_LINE_MARKING_MAX_MV {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::DataLineMarkingVoltageTooHigh {
+                        measured_mv: mv,
+                        maximum_mv: DATA_LINE_MARKING_MAX_MV,
+                    },
+                );
+            }
+        }
+        if let Some(mv) = self.data_line_spacing_mv {
+            if mv < DATA_LINE_SPACING_MIN_MV {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::DataLineSpacingVoltageTooLow {
+                        measured_mv: mv,
+                        minimum_mv: DATA_LINE_SPACING_MIN_MV,
+                    },
+                );
+            }
+            if mv > DATA_LINE_SPACING_MAX_MV {
+                push_issue(
+                    out,
+                    &mut count,
+                    ElectricalLimitIssue::DataLineSpacingVoltageTooHigh {
+                        measured_mv: mv,
+                        maximum_mv: DATA_LINE_SPACING_MAX_MV,
                     },
                 );
             }
@@ -601,6 +651,22 @@ pub enum ElectricalLimitIssue {
     TransmitterOffResistanceTooHigh {
         measured_ohms: u32,
         maximum_ohms: u32,
+    },
+    DataLineMarkingVoltageTooLow {
+        measured_mv: i32,
+        minimum_mv: i32,
+    },
+    DataLineMarkingVoltageTooHigh {
+        measured_mv: i32,
+        maximum_mv: i32,
+    },
+    DataLineSpacingVoltageTooLow {
+        measured_mv: i32,
+        minimum_mv: i32,
+    },
+    DataLineSpacingVoltageTooHigh {
+        measured_mv: i32,
+        maximum_mv: i32,
     },
     DataLineSlewRateTooHigh {
         measured_mv_per_us: u32,
@@ -675,6 +741,8 @@ impl<'a> BringupEvidence<'a> {
             electrical: ElectricalEvidence {
                 transmitter_on_source_resistance_ohms: None,
                 transmitter_off_resistance_ohms: None,
+                data_line_marking_mv: None,
+                data_line_spacing_mv: None,
                 data_line_slew_rate_mv_per_us: None,
                 loaded_bus_power_mv: None,
             },
@@ -785,6 +853,12 @@ impl<'a> BringupEvidence<'a> {
         if self.electrical.transmitter_off_resistance_ohms.is_none() {
             push_issue(out, &mut count, EvidenceField::TransmitterOffResistance);
         }
+        if self.electrical.data_line_marking_mv.is_none() {
+            push_issue(out, &mut count, EvidenceField::DataLineMarkingVoltage);
+        }
+        if self.electrical.data_line_spacing_mv.is_none() {
+            push_issue(out, &mut count, EvidenceField::DataLineSpacingVoltage);
+        }
         if self.electrical.data_line_slew_rate_mv_per_us.is_none() {
             push_issue(out, &mut count, EvidenceField::DataLineSlewRate);
         }
@@ -892,6 +966,8 @@ pub enum EvidenceField {
     RecorderSmokeSummary,
     TransmitterOnSourceResistance,
     TransmitterOffResistance,
+    DataLineMarkingVoltage,
+    DataLineSpacingVoltage,
     DataLineSlewRate,
     LoadedBusPower,
 }
@@ -943,6 +1019,8 @@ mod tests {
         evidence.timing.recorder_release = Some(RECORDER_RELEASE_MAX);
         evidence.electrical.transmitter_on_source_resistance_ohms = Some(1_500);
         evidence.electrical.transmitter_off_resistance_ohms = Some(220_000);
+        evidence.electrical.data_line_marking_mv = Some(0);
+        evidence.electrical.data_line_spacing_mv = Some(5_000);
         evidence.electrical.data_line_slew_rate_mv_per_us = Some(1_000);
         evidence.electrical.loaded_bus_power_mv = Some(12_000);
         evidence
@@ -1074,6 +1152,8 @@ mod tests {
         let evidence = ElectricalEvidence {
             transmitter_on_source_resistance_ohms: Some(900),
             transmitter_off_resistance_ohms: Some(400_000),
+            data_line_marking_mv: Some(1_200),
+            data_line_spacing_mv: Some(3_000),
             data_line_slew_rate_mv_per_us: Some(1_600),
             loaded_bus_power_mv: Some(9_000),
         };
@@ -1081,7 +1161,7 @@ mod tests {
 
         let count = evidence.check_limits(&mut issues);
 
-        assert_eq!(count, 4);
+        assert_eq!(count, 6);
         assert_eq!(
             issues[0],
             ElectricalLimitIssue::TransmitterOnSourceResistanceTooLow {
@@ -1089,6 +1169,14 @@ mod tests {
                 minimum_ohms: 1_000,
             }
         );
+        assert!(issues.iter().any(|issue| matches!(
+            issue,
+            ElectricalLimitIssue::DataLineMarkingVoltageTooHigh { .. }
+        )));
+        assert!(issues.iter().any(|issue| matches!(
+            issue,
+            ElectricalLimitIssue::DataLineSpacingVoltageTooLow { .. }
+        )));
     }
 
     #[test]
