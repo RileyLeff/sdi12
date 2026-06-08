@@ -1292,6 +1292,7 @@ name = "sdi12-adapter-embassy-rp"
 version = "0.1.0"
 dependencies = [
  "embassy-rp",
+ "embassy-time",
  "fixed",
  "heapless",
  "pio",

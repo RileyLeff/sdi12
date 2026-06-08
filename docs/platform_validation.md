@@ -183,6 +183,11 @@ Current confidence:
   `embassy_rp::pio::Config` helpers for serial TX, serial RX with stop-bit
   capture, line control, and run detection. Select exactly one of those features
   for an ARM target build.
+- The same target features expose `AsyncRpPioRecorderBus`, a recorder-mode
+  async `sdi12-bus` implementation over Embassy RP PIO TX, RX, and
+  line-control state machines. It uses the line-control PIO program for
+  spacing-delay/release timing and Embassy time for marking delays and
+  byte-read timeouts.
 - The facade compiles for Pico-class recorder/sensor bring-up feature sets on
   `thumbv6m-none-eabi` and `thumbv8m.main-none-eabihf` when Cargo is pinned to
   the rustup compiler:
@@ -194,10 +199,11 @@ Current confidence:
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
   recorder smoke/evidence shape for the first real bench run.
-- No complete `sdi12-bus` implementation over Embassy RP PIO or target hardware
-  timing capture is in the workspace yet; detector arming state, IRQ flag
-  allocation, abort-interrupt masking, stop-bit/framing margins, and detector
-  thresholds must be measured on hardware before claiming responder validation.
+- No target hardware timing capture or responder-mode `sdi12-bus`
+  implementation over Embassy RP PIO is in the workspace yet; detector arming
+  state, IRQ flag allocation, abort-interrupt masking, stop-bit/framing margins,
+  and detector thresholds must be measured on hardware before claiming
+  responder validation.
 
 Resume criteria:
 

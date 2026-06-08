@@ -34,6 +34,7 @@ async = [
     "sdi12-recorder?/async",
     "sdi12-sensor?/async",
     "sdi12-adapter-embedded-io?/async",
+    "sdi12-adapter-embassy-rp?/async",
     "sdi12-adapter-packed-uart?/async",
     "sdi12-bringup?/async",
 ]

@@ -99,6 +99,10 @@ Validation steps:
   line_control_config, run_detector_config}` to produce target-checked
   `embassy_rp::pio::Config` values from loaded programs, a PIO data pin, and
   the timing plan.
+- For the first recorder firmware, load recorder programs with
+  `pio_programs::embassy::load_recorder_programs` and wrap the selected TX, RX,
+  line-control state machines, PIO pin, IRQ flags, and release IRQ in
+  `pio_programs::embassy::AsyncRpPioRecorderBus`.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break/release path.
 - Use `rx_serial_program` for data/parity-only capture or

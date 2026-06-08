@@ -26,6 +26,9 @@ to flash onto a connected board.
   selected system clock.
 - Optional RP2040/RP235x Embassy bridge features compile target-checked
   `embassy_rp::pio::Config` helpers for those PIO programs.
+- `AsyncRpPioRecorderBus` is target-checked against Embassy RP PIO state
+  machines for recorder-mode bring-up. It still needs a board binary to select
+  concrete state machines, pins, IRQ bindings, logging, and flashing setup.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
@@ -33,8 +36,9 @@ to flash onto a connected board.
 
 ## Not Flashable Yet
 
-The current family examples are host-runnable checks. They are not embedded
-firmware binaries and do not select real peripheral instances, pin types,
+The current family examples are host-runnable checks. The RP adapter now has a
+target-checked async recorder bus wrapper, but the workspace still does not have
+an embedded firmware binary that selects real peripheral instances, pin types,
 interrupt bindings, panic/probe setup, memory layout, executors, clocks, or USB
 logging.
 
