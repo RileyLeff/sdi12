@@ -32,17 +32,27 @@ fn main() {
         );
         let recorder_case = RecorderHilCase::new(recorder_hardware, recorder_smoke);
         let sensor_case = SensorHilCase::new(sensor_hardware);
-        let evidence = BringupEvidence::new(recorder_hardware);
+        let recorder_evidence = BringupEvidence::new(recorder_hardware);
         let mut missing = heapless::Vec::<EvidenceField, 32>::new();
 
-        let missing_count = recorder_case.missing_required_evidence_fields(&evidence, &mut missing);
+        let missing_count =
+            recorder_case.missing_required_evidence_fields(&recorder_evidence, &mut missing);
 
         assert!(missing_count > 0);
         assert!(missing.contains(&EvidenceField::Counterpart));
         assert!(missing.contains(&EvidenceField::GitCommit));
         assert!(missing.contains(&EvidenceField::DataLineMarkingVoltage));
         assert!(missing.contains(&EvidenceField::DataLineSpacingVoltage));
-        assert_eq!(sensor_case.profile, sensor_hardware);
+
+        let sensor_evidence = BringupEvidence::new(sensor_hardware);
+        missing.clear();
+        let sensor_missing_count =
+            sensor_case.missing_required_evidence_fields(&sensor_evidence, &mut missing);
+
+        assert!(sensor_missing_count > 0);
+        assert!(missing.contains(&EvidenceField::DetectedBreakTiming));
+        assert!(missing.contains(&EvidenceField::DetectedIdleTiming));
+        assert!(missing.contains(&EvidenceField::ResponseStartLatency));
     }
 
     let _ = (demo_sensor, recorder_profile, sensor_profile);
