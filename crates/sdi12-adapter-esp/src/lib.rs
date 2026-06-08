@@ -18,9 +18,17 @@ pub enum EspBoard {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EspBackend {
-    UartGpioTimer,
-    PackedUartGpioTimer,
-    RmtGpio,
+    UartGpioTimer {
+        uart: &'static str,
+        timer: &'static str,
+    },
+    PackedUartGpioTimer {
+        uart: &'static str,
+        timer: &'static str,
+    },
+    RmtGpio {
+        rmt_channel: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -33,9 +41,7 @@ pub enum Role {
 pub struct EspProfile {
     pub board: EspBoard,
     pub backend: EspBackend,
-    pub uart: &'static str,
     pub data_pin: &'static str,
-    pub rmt_channel: Option<&'static str>,
     pub role: Role,
 }
 
@@ -45,47 +51,60 @@ impl EspProfile {
     pub const fn new(
         board: EspBoard,
         backend: EspBackend,
-        uart: &'static str,
         data_pin: &'static str,
-        rmt_channel: Option<&'static str>,
         role: Role,
     ) -> Self {
         Self {
             board,
             backend,
-            uart,
             data_pin,
-            rmt_channel,
             role,
         }
     }
 
     pub const fn esp32_s3_wroom1_recorder(
-        uart: &'static str,
         data_pin: &'static str,
-        rmt_channel: Option<&'static str>,
+        rmt_channel: &'static str,
     ) -> Self {
         Self::new(
             EspBoard::Esp32S3Wroom1,
-            EspBackend::RmtGpio,
-            uart,
+            EspBackend::RmtGpio { rmt_channel },
             data_pin,
-            rmt_channel,
             Role::Recorder,
         )
     }
 
-    pub const fn esp32_s3_wroom1_sensor(
+    pub const fn esp32_s3_wroom1_sensor(data_pin: &'static str, rmt_channel: &'static str) -> Self {
+        Self::new(
+            EspBoard::Esp32S3Wroom1,
+            EspBackend::RmtGpio { rmt_channel },
+            data_pin,
+            Role::Sensor,
+        )
+    }
+
+    pub const fn esp32_s3_wroom1_uart_recorder(
         uart: &'static str,
         data_pin: &'static str,
-        rmt_channel: Option<&'static str>,
+        timer: &'static str,
     ) -> Self {
         Self::new(
             EspBoard::Esp32S3Wroom1,
-            EspBackend::RmtGpio,
-            uart,
+            EspBackend::UartGpioTimer { uart, timer },
             data_pin,
-            rmt_channel,
+            Role::Recorder,
+        )
+    }
+
+    pub const fn esp32_s3_wroom1_uart_sensor(
+        uart: &'static str,
+        data_pin: &'static str,
+        timer: &'static str,
+    ) -> Self {
+        Self::new(
+            EspBoard::Esp32S3Wroom1,
+            EspBackend::UartGpioTimer { uart, timer },
+            data_pin,
             Role::Sensor,
         )
     }
@@ -114,9 +133,23 @@ impl EspProfile {
 
     pub const fn evidence_backend(self) -> &'static str {
         match self.backend {
-            EspBackend::UartGpioTimer => "UART/GPIO/timer",
-            EspBackend::PackedUartGpioTimer => "packed UART/GPIO/timer",
-            EspBackend::RmtGpio => "RMT/GPIO",
+            EspBackend::UartGpioTimer { .. } => "UART/GPIO/timer",
+            EspBackend::PackedUartGpioTimer { .. } => "packed UART/GPIO/timer",
+            EspBackend::RmtGpio { .. } => "RMT/GPIO",
+        }
+    }
+
+    pub const fn evidence_backend_detail(self) -> sdi12_bringup::evidence::BackendDetail<'static> {
+        match self.backend {
+            EspBackend::UartGpioTimer { uart, timer } => {
+                sdi12_bringup::evidence::BackendDetail::EspUartGpioTimer { uart, timer }
+            }
+            EspBackend::PackedUartGpioTimer { uart, timer } => {
+                sdi12_bringup::evidence::BackendDetail::EspPackedUartGpioTimer { uart, timer }
+            }
+            EspBackend::RmtGpio { rmt_channel } => {
+                sdi12_bringup::evidence::BackendDetail::EspRmtGpio { rmt_channel }
+            }
         }
     }
 
@@ -133,10 +166,7 @@ impl EspProfile {
             "sdi12-adapter-esp",
         )
         .with_backend(self.evidence_backend())
-        .with_backend_detail(sdi12_bringup::evidence::BackendDetail::EspUartRmt {
-            uart: self.uart,
-            rmt_channel: self.rmt_channel,
-        })
+        .with_backend_detail(self.evidence_backend_detail())
         .with_target_triple(self.evidence_target_triple())
         .with_data_pin(self.data_pin)
         .with_interface_circuit(interface_circuit)
@@ -160,12 +190,11 @@ mod evidence_tests {
 
     #[test]
     fn esp_profile_maps_to_shared_hardware_evidence_profile() {
-        let profile = EspProfile::esp32_s3_wroom1_recorder("UART1", "GPIO4", Some("RMT0"))
-            .evidence_profile(
-                "esp recorder",
-                "bench interface rev A",
-                Counterpart::KnownGoodSensor("bench sensor"),
-            );
+        let profile = EspProfile::esp32_s3_wroom1_recorder("GPIO4", "RMT0").evidence_profile(
+            "esp recorder",
+            "bench interface rev A",
+            Counterpart::KnownGoodSensor("bench sensor"),
+        );
 
         assert_eq!(profile.board, BoardFamily::Esp32S3Wroom1);
         assert_eq!(profile.role, HardwareRole::Recorder);
@@ -173,13 +202,55 @@ mod evidence_tests {
         assert_eq!(profile.backend, Some("RMT/GPIO"));
         assert_eq!(
             profile.backend_detail,
-            Some(sdi12_bringup::evidence::BackendDetail::EspUartRmt {
-                uart: "UART1",
-                rmt_channel: Some("RMT0"),
+            Some(sdi12_bringup::evidence::BackendDetail::EspRmtGpio {
+                rmt_channel: "RMT0"
             })
         );
         assert_eq!(profile.target_triple, Some("xtensa-esp32s3-none-elf"));
         assert_eq!(profile.data_pin, Some("GPIO4"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+    }
+
+    #[test]
+    fn esp_backend_detail_matches_uart_backend_variants() {
+        let uart = EspProfile::esp32_s3_wroom1_uart_sensor("UART1", "GPIO5", "TIMG0")
+            .evidence_profile(
+                "esp uart sensor",
+                "bench interface rev A",
+                Counterpart::KnownGoodRecorder("bench recorder"),
+            );
+        let packed = EspProfile::new(
+            EspBoard::Esp32S3Wroom1,
+            EspBackend::PackedUartGpioTimer {
+                uart: "UART2",
+                timer: "TIMG1",
+            },
+            "GPIO6",
+            Role::Recorder,
+        )
+        .evidence_profile(
+            "esp packed recorder",
+            "bench interface rev A",
+            Counterpart::KnownGoodSensor("bench sensor"),
+        );
+
+        assert_eq!(uart.backend, Some("UART/GPIO/timer"));
+        assert_eq!(
+            uart.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::EspUartGpioTimer {
+                uart: "UART1",
+                timer: "TIMG0",
+            })
+        );
+        assert_eq!(packed.backend, Some("packed UART/GPIO/timer"));
+        assert_eq!(
+            packed.backend_detail,
+            Some(
+                sdi12_bringup::evidence::BackendDetail::EspPackedUartGpioTimer {
+                    uart: "UART2",
+                    timer: "TIMG1",
+                },
+            )
+        );
     }
 }

@@ -63,17 +63,13 @@ pub enum Counterpart<'a> {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum BackendDetail<'a> {
-    RpPio {
-        pio: &'a str,
-    },
-    Stm32UsartTimer {
-        uart: &'a str,
-        timer: &'a str,
-    },
-    EspUartRmt {
-        uart: &'a str,
-        rmt_channel: Option<&'a str>,
-    },
+    RpPio { pio: &'a str },
+    Stm32UsartGpioTimer { uart: &'a str, timer: &'a str },
+    Stm32PackedUartGpioTimer { uart: &'a str, timer: &'a str },
+    Stm32TimerGpioBitbang { timer: &'a str },
+    EspUartGpioTimer { uart: &'a str, timer: &'a str },
+    EspPackedUartGpioTimer { uart: &'a str, timer: &'a str },
+    EspRmtGpio { rmt_channel: &'a str },
     Other(&'a str),
 }
 
@@ -855,7 +851,9 @@ impl<'a> BringupEvidence<'a> {
         if self.profile.backend.is_none() {
             push_issue(out, &mut count, EvidenceField::Backend);
         }
-        if requires_backend_detail(self.profile.board) && self.profile.backend_detail.is_none() {
+        if requires_backend_detail(self.profile.board)
+            && !backend_detail_is_valid_for_profile(&self.profile)
+        {
             push_issue(out, &mut count, EvidenceField::BackendDetail);
         }
         if self.profile.data_pin.is_none() {
@@ -1182,34 +1180,49 @@ fn backend_detail_matches(
     left: Option<BackendDetail<'_>>,
     right: Option<BackendDetail<'_>>,
 ) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(BackendDetail::RpPio { pio: left }), Some(BackendDetail::RpPio { pio: right })) => {
-            left == right
+    left == right
+}
+
+fn backend_detail_is_valid_for_profile(profile: &HardwareProfile<'_>) -> bool {
+    let Some(backend) = profile.backend else {
+        return false;
+    };
+
+    match (profile.board, profile.backend_detail) {
+        (
+            BoardFamily::RpPico
+            | BoardFamily::RpPicoW
+            | BoardFamily::RpPico2
+            | BoardFamily::RpPico2W,
+            Some(BackendDetail::RpPio { pio }),
+        ) => non_empty(pio) && backend == pio,
+        (
+            BoardFamily::Stm32NucleoH7s3l8,
+            Some(BackendDetail::Stm32UsartGpioTimer { uart, timer }),
+        ) => backend == "USART/GPIO/timer" && non_empty(uart) && non_empty(timer),
+        (
+            BoardFamily::Stm32NucleoH7s3l8,
+            Some(BackendDetail::Stm32PackedUartGpioTimer { uart, timer }),
+        ) => backend == "packed UART/GPIO/timer" && non_empty(uart) && non_empty(timer),
+        (BoardFamily::Stm32NucleoH7s3l8, Some(BackendDetail::Stm32TimerGpioBitbang { timer })) => {
+            backend == "timer/GPIO bitbang" && non_empty(timer)
+        }
+        (BoardFamily::Esp32S3Wroom1, Some(BackendDetail::EspUartGpioTimer { uart, timer })) => {
+            backend == "UART/GPIO/timer" && non_empty(uart) && non_empty(timer)
         }
         (
-            Some(BackendDetail::Stm32UsartTimer {
-                uart: left_uart,
-                timer: left_timer,
-            }),
-            Some(BackendDetail::Stm32UsartTimer {
-                uart: right_uart,
-                timer: right_timer,
-            }),
-        ) => left_uart == right_uart && left_timer == right_timer,
-        (
-            Some(BackendDetail::EspUartRmt {
-                uart: left_uart,
-                rmt_channel: left_rmt,
-            }),
-            Some(BackendDetail::EspUartRmt {
-                uart: right_uart,
-                rmt_channel: right_rmt,
-            }),
-        ) => left_uart == right_uart && left_rmt == right_rmt,
-        (Some(BackendDetail::Other(left)), Some(BackendDetail::Other(right))) => left == right,
+            BoardFamily::Esp32S3Wroom1,
+            Some(BackendDetail::EspPackedUartGpioTimer { uart, timer }),
+        ) => backend == "packed UART/GPIO/timer" && non_empty(uart) && non_empty(timer),
+        (BoardFamily::Esp32S3Wroom1, Some(BackendDetail::EspRmtGpio { rmt_channel })) => {
+            backend == "RMT/GPIO" && non_empty(rmt_channel)
+        }
         _ => false,
     }
+}
+
+const fn non_empty(value: &str) -> bool {
+    !value.is_empty()
 }
 
 fn recorder_smoke_summary_matches_options(
@@ -1360,6 +1373,55 @@ mod tests {
             .with_backend("PIO0")
             .with_target_triple("thumbv6m-none-eabi")
             .with_data_pin("GP16")
+            .with_interface_circuit("bench rev A")
+            .with_counterpart(Counterpart::KnownGoodSensor("bench sensor")),
+        );
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        evidence.missing_required_fields(&mut missing);
+
+        assert!(missing.contains(&EvidenceField::BackendDetail));
+    }
+
+    #[test]
+    fn mcu_evidence_rejects_mismatched_backend_detail() {
+        let evidence = BringupEvidence::new(
+            HardwareProfile::new(
+                "stm32 sensor",
+                BoardFamily::Stm32NucleoH7s3l8,
+                HardwareRole::Sensor,
+                "sdi12-adapter-embassy-stm32",
+            )
+            .with_backend("timer/GPIO bitbang")
+            .with_backend_detail(BackendDetail::Stm32UsartGpioTimer {
+                uart: "USART1",
+                timer: "TIM2",
+            })
+            .with_target_triple("thumbv7em-none-eabihf")
+            .with_data_pin("PA9")
+            .with_interface_circuit("bench rev A")
+            .with_counterpart(Counterpart::KnownGoodRecorder("bench recorder")),
+        );
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        evidence.missing_required_fields(&mut missing);
+
+        assert!(missing.contains(&EvidenceField::BackendDetail));
+    }
+
+    #[test]
+    fn mcu_evidence_rejects_incomplete_backend_detail_resources() {
+        let evidence = BringupEvidence::new(
+            HardwareProfile::new(
+                "esp recorder",
+                BoardFamily::Esp32S3Wroom1,
+                HardwareRole::Recorder,
+                "sdi12-adapter-esp",
+            )
+            .with_backend("RMT/GPIO")
+            .with_backend_detail(BackendDetail::EspRmtGpio { rmt_channel: "" })
+            .with_target_triple("xtensa-esp32s3-none-elf")
+            .with_data_pin("GPIO4")
             .with_interface_circuit("bench rev A")
             .with_counterpart(Counterpart::KnownGoodSensor("bench sensor")),
         );

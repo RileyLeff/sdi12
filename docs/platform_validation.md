@@ -217,7 +217,9 @@ Current confidence:
 
 - The bus traits are suitable for an Embassy STM32 adapter.
 - `sdi12-adapter-embassy-stm32` now exists as a compile-checked bring-up crate
-  with an STM32 NUCLEO-H7S3L8 profile and validation steps.
+  with an STM32 NUCLEO-H7S3L8 profile and validation steps. Its evidence
+  profiles require backend-matched USART/timer or timer-only details before
+  bench evidence can pass.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
@@ -262,7 +264,9 @@ Current confidence:
 - The packed UART adapter and bus traits should compose with ESP UART/RMT
   peripherals.
 - `sdi12-adapter-esp` now exists as a compile-checked bring-up crate with an
-  ESP32-S3-WROOM-1 profile and validation steps.
+  ESP32-S3-WROOM-1 profile and validation steps. Its evidence profiles require
+  backend-matched UART/timer or RMT-channel details before bench evidence can
+  pass.
 - `xtensa-esp32s3-none-elf` is not available from the stock stable rustup
   toolchain on this machine, so ESP target checks wait for the ESP Rust
   toolchain.

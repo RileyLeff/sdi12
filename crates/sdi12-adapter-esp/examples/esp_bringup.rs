@@ -8,8 +8,8 @@ use sdi12_core::Address;
 
 fn main() {
     let address = Address::zero();
-    let recorder_profile = EspProfile::esp32_s3_wroom1_recorder("UART1", "GPIO4", Some("RMT0"));
-    let sensor_profile = EspProfile::esp32_s3_wroom1_sensor("UART1", "GPIO4", Some("RMT0"));
+    let recorder_profile = EspProfile::esp32_s3_wroom1_recorder("GPIO4", "RMT0");
+    let sensor_profile = EspProfile::esp32_s3_wroom1_sensor("GPIO4", "RMT0");
     let recorder_smoke = RecorderSmokeOptions::standard(address);
     let demo_sensor = BringupDemoSensor::new(address);
 

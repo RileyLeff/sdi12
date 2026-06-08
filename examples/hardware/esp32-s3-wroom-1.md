@@ -52,8 +52,9 @@ Rust toolchain before converting these templates into real target checks.
 Pinout:
 
 - Choose one data GPIO connected through an external SDI-12 line interface.
-- Select UART and RMT resources in the board binary after checking conflicts
-  with USB, logging, and application peripherals.
+- Select exact backend resources in the board binary after checking conflicts
+  with USB, logging, and application peripherals. RMT profiles name the data
+  GPIO plus RMT channel; UART profiles name the data GPIO, UART, and timer.
 
 Circuit boundary:
 

@@ -1,6 +1,7 @@
 use heapless::Vec;
 use sdi12_bringup::evidence::{
-    BoardFamily, Counterpart, HardwareProfile, HardwareRole, RecorderHilCase, SensorHilCase,
+    BackendDetail, BoardFamily, Counterpart, HardwareProfile, HardwareRole, RecorderHilCase,
+    SensorHilCase,
 };
 #[cfg(feature = "async")]
 use sdi12_bringup::run_async_recorder_smoke;
@@ -50,6 +51,7 @@ fn recorder_known_good_sensor_hil_entrypoint() {
         "sdi12-adapter-embassy-rp",
     )
     .with_backend("PIO0 SM0")
+    .with_backend_detail(BackendDetail::RpPio { pio: "PIO0 SM0" })
     .with_target_triple("thumbv6m-none-eabi")
     .with_data_pin("GP16")
     .with_interface_circuit("bench interface rev A")

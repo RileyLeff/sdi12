@@ -18,9 +18,17 @@ pub enum Stm32Board {
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Stm32Backend {
-    UsartGpioTimer,
-    PackedUartGpioTimer,
-    TimerGpioBitbang,
+    UsartGpioTimer {
+        uart: &'static str,
+        timer: &'static str,
+    },
+    PackedUartGpioTimer {
+        uart: &'static str,
+        timer: &'static str,
+    },
+    TimerGpioBitbang {
+        timer: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -33,9 +41,7 @@ pub enum Role {
 pub struct Stm32Profile {
     pub board: Stm32Board,
     pub backend: Stm32Backend,
-    pub uart: &'static str,
     pub data_pin: &'static str,
-    pub timer: &'static str,
     pub role: Role,
 }
 
@@ -45,17 +51,13 @@ impl Stm32Profile {
     pub const fn new(
         board: Stm32Board,
         backend: Stm32Backend,
-        uart: &'static str,
         data_pin: &'static str,
-        timer: &'static str,
         role: Role,
     ) -> Self {
         Self {
             board,
             backend,
-            uart,
             data_pin,
-            timer,
             role,
         }
     }
@@ -67,10 +69,8 @@ impl Stm32Profile {
     ) -> Self {
         Self::new(
             Stm32Board::NucleoH7s3l8,
-            Stm32Backend::UsartGpioTimer,
-            uart,
+            Stm32Backend::UsartGpioTimer { uart, timer },
             data_pin,
-            timer,
             Role::Recorder,
         )
     }
@@ -82,10 +82,8 @@ impl Stm32Profile {
     ) -> Self {
         Self::new(
             Stm32Board::NucleoH7s3l8,
-            Stm32Backend::UsartGpioTimer,
-            uart,
+            Stm32Backend::UsartGpioTimer { uart, timer },
             data_pin,
-            timer,
             Role::Sensor,
         )
     }
@@ -114,9 +112,23 @@ impl Stm32Profile {
 
     pub const fn evidence_backend(self) -> &'static str {
         match self.backend {
-            Stm32Backend::UsartGpioTimer => "USART/GPIO/timer",
-            Stm32Backend::PackedUartGpioTimer => "packed UART/GPIO/timer",
-            Stm32Backend::TimerGpioBitbang => "timer/GPIO bitbang",
+            Stm32Backend::UsartGpioTimer { .. } => "USART/GPIO/timer",
+            Stm32Backend::PackedUartGpioTimer { .. } => "packed UART/GPIO/timer",
+            Stm32Backend::TimerGpioBitbang { .. } => "timer/GPIO bitbang",
+        }
+    }
+
+    pub const fn evidence_backend_detail(self) -> sdi12_bringup::evidence::BackendDetail<'static> {
+        match self.backend {
+            Stm32Backend::UsartGpioTimer { uart, timer } => {
+                sdi12_bringup::evidence::BackendDetail::Stm32UsartGpioTimer { uart, timer }
+            }
+            Stm32Backend::PackedUartGpioTimer { uart, timer } => {
+                sdi12_bringup::evidence::BackendDetail::Stm32PackedUartGpioTimer { uart, timer }
+            }
+            Stm32Backend::TimerGpioBitbang { timer } => {
+                sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang { timer }
+            }
         }
     }
 
@@ -133,10 +145,7 @@ impl Stm32Profile {
             "sdi12-adapter-embassy-stm32",
         )
         .with_backend(self.evidence_backend())
-        .with_backend_detail(sdi12_bringup::evidence::BackendDetail::Stm32UsartTimer {
-            uart: self.uart,
-            timer: self.timer,
-        })
+        .with_backend_detail(self.evidence_backend_detail())
         .with_target_triple(self.evidence_target_triple())
         .with_data_pin(self.data_pin)
         .with_interface_circuit(interface_circuit)
@@ -172,13 +181,60 @@ mod evidence_tests {
         assert_eq!(profile.backend, Some("USART/GPIO/timer"));
         assert_eq!(
             profile.backend_detail,
-            Some(sdi12_bringup::evidence::BackendDetail::Stm32UsartTimer {
-                uart: "USART1",
-                timer: "TIM2",
-            },)
+            Some(
+                sdi12_bringup::evidence::BackendDetail::Stm32UsartGpioTimer {
+                    uart: "USART1",
+                    timer: "TIM2",
+                },
+            )
         );
         assert_eq!(profile.target_triple, Some("thumbv7em-none-eabihf"));
         assert_eq!(profile.data_pin, Some("PA9"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+    }
+
+    #[test]
+    fn stm32_backend_detail_matches_non_default_backend_variants() {
+        let packed = Stm32Profile::new(
+            Stm32Board::NucleoH7s3l8,
+            Stm32Backend::PackedUartGpioTimer {
+                uart: "USART2",
+                timer: "TIM3",
+            },
+            "PA10",
+            Role::Recorder,
+        )
+        .evidence_profile(
+            "nucleo packed recorder",
+            "bench interface rev A",
+            Counterpart::KnownGoodSensor("bench sensor"),
+        );
+        let bitbang = Stm32Profile::new(
+            Stm32Board::NucleoH7s3l8,
+            Stm32Backend::TimerGpioBitbang { timer: "TIM4" },
+            "PA11",
+            Role::Sensor,
+        )
+        .evidence_profile(
+            "nucleo bitbang sensor",
+            "bench interface rev A",
+            Counterpart::KnownGoodRecorder("bench recorder"),
+        );
+
+        assert_eq!(packed.backend, Some("packed UART/GPIO/timer"));
+        assert_eq!(
+            packed.backend_detail,
+            Some(
+                sdi12_bringup::evidence::BackendDetail::Stm32PackedUartGpioTimer {
+                    uart: "USART2",
+                    timer: "TIM3",
+                },
+            )
+        );
+        assert_eq!(bitbang.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(
+            bitbang.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang { timer: "TIM4" },)
+        );
     }
 }
