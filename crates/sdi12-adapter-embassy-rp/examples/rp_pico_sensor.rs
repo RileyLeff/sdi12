@@ -128,8 +128,8 @@ mod firmware {
                 .await
             {
                 Ok(outcome) => {
-                    let responded = log_outcome("break command", outcome);
-                    if responded {
+                    let no_break_followup = log_outcome("break command", outcome);
+                    if no_break_followup {
                         log_no_break_followup(&mut responder, &mut bus).await;
                     }
                 }
@@ -261,10 +261,20 @@ mod firmware {
                 false
             }
             ServeOutcome::Responded { action } => {
+                let no_break_followup = opens_no_break_data_window(action);
                 log_response_action(prefix, action);
-                true
+                no_break_followup
             }
         }
+    }
+
+    fn opens_no_break_data_window(action: ResponseAction) -> bool {
+        matches!(
+            action,
+            ResponseAction::MeasurementStarted {
+                service_request_required: false
+            }
+        )
     }
 
     fn log_response_action(prefix: &'static str, action: ResponseAction) {
