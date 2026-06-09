@@ -14,7 +14,7 @@ use sdi12_bus::{
     BAUD_RATE, BYTE_TIME_7E1_US, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode,
     LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WriteByte,
 };
-use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
+use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
 use std::time::{Duration as StdDuration, Instant};
 
@@ -28,6 +28,7 @@ pub trait HostSerialPort: Read + Write + Send {
     fn set_host_timeout(&mut self, timeout: StdDuration) -> serialport::Result<()>;
     fn set_host_break(&self) -> serialport::Result<()>;
     fn clear_host_break(&self) -> serialport::Result<()>;
+    fn clear_host_input_buffer(&self) -> serialport::Result<()>;
 }
 
 impl<T> HostSerialPort for T
@@ -64,6 +65,10 @@ where
 
     fn clear_host_break(&self) -> serialport::Result<()> {
         self.clear_break()
+    }
+
+    fn clear_host_input_buffer(&self) -> serialport::Result<()> {
+        self.clear(ClearBuffer::Input)
     }
 }
 
@@ -130,6 +135,10 @@ impl HostSerialPort for BoxedSerialPort {
     fn clear_host_break(&self) -> serialport::Result<()> {
         self.inner.clear_break()
     }
+
+    fn clear_host_input_buffer(&self) -> serialport::Result<()> {
+        self.inner.clear(ClearBuffer::Input)
+    }
 }
 
 #[derive(Debug)]
@@ -166,6 +175,7 @@ pub struct SerialPortBus<T> {
     inner: T,
     mode: FrameMode,
     epoch: Instant,
+    drain_input_after_local_activity: bool,
 }
 
 impl<T> SerialPortBus<T> {
@@ -174,7 +184,29 @@ impl<T> SerialPortBus<T> {
             inner,
             mode: FrameMode::Ascii7E1,
             epoch: Instant::now(),
+            drain_input_after_local_activity: true,
         }
+    }
+
+    /// Enable or disable input-buffer clearing after locally transmitted frames.
+    ///
+    /// Many USB/serial SDI-12 interfaces echo locally generated break or command
+    /// bytes back to the host. Clearing the host input buffer after `flush`, and
+    /// before the recorder releases the bus for a sensor response, prevents those
+    /// stale bytes from being parsed as sensor data. Disable this only for
+    /// interface hardware that is known not to echo and whose driver makes input
+    /// clearing unsafe.
+    pub fn set_drain_input_after_local_activity(&mut self, enabled: bool) {
+        self.drain_input_after_local_activity = enabled;
+    }
+
+    pub const fn drain_input_after_local_activity(&self) -> bool {
+        self.drain_input_after_local_activity
+    }
+
+    pub fn with_drain_input_after_local_activity(mut self, enabled: bool) -> Self {
+        self.set_drain_input_after_local_activity(enabled);
+        self
     }
 
     pub fn into_inner(self) -> T {
@@ -191,6 +223,16 @@ impl<T> SerialPortBus<T> {
 
     pub const fn frame_mode(&self) -> FrameMode {
         self.mode
+    }
+
+    fn maybe_drain_input_after_local_activity(&mut self) -> Result<(), Error>
+    where
+        T: HostSerialPort,
+    {
+        if self.drain_input_after_local_activity {
+            self.inner.clear_host_input_buffer()?;
+        }
+        Ok(())
     }
 }
 
@@ -277,7 +319,8 @@ where
     T: HostSerialPort,
 {
     fn flush(&mut self) -> Result<(), Self::Error> {
-        self.inner.flush().map_err(Error::Io)
+        self.inner.flush().map_err(Error::Io)?;
+        self.maybe_drain_input_after_local_activity()
     }
 }
 
@@ -329,8 +372,8 @@ fn host_read_timeout(timeout: Duration) -> StdDuration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serialport::{ClearBuffer, ErrorKind};
-    use std::cell::Cell;
+    use serialport::ErrorKind;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
 
     #[derive(Debug)]
@@ -341,10 +384,11 @@ mod tests {
         parity: Parity,
         stop_bits: StopBits,
         timeout: StdDuration,
-        reads: VecDeque<u8>,
+        reads: RefCell<VecDeque<u8>>,
         writes: Vec<u8>,
         flushed: bool,
         break_set: Cell<bool>,
+        clear_calls: Cell<u32>,
     }
 
     impl Default for MockPort {
@@ -356,10 +400,11 @@ mod tests {
                 parity: Parity::None,
                 stop_bits: StopBits::One,
                 timeout: StdDuration::ZERO,
-                reads: VecDeque::new(),
+                reads: RefCell::new(VecDeque::new()),
                 writes: Vec::new(),
                 flushed: false,
                 break_set: Cell::new(false),
+                clear_calls: Cell::new(0),
             }
         }
     }
@@ -369,7 +414,7 @@ mod tests {
             if buf.is_empty() {
                 return Ok(0);
             }
-            let Some(byte) = self.reads.pop_front() else {
+            let Some(byte) = self.reads.borrow_mut().pop_front() else {
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout"));
             };
             buf[0] = byte;
@@ -473,14 +518,18 @@ mod tests {
         }
 
         fn bytes_to_read(&self) -> serialport::Result<u32> {
-            Ok(self.reads.len() as u32)
+            Ok(self.reads.borrow().len() as u32)
         }
 
         fn bytes_to_write(&self) -> serialport::Result<u32> {
             Ok(self.writes.len() as u32)
         }
 
-        fn clear(&self, _buffer_to_clear: ClearBuffer) -> serialport::Result<()> {
+        fn clear(&self, buffer_to_clear: ClearBuffer) -> serialport::Result<()> {
+            self.clear_calls.set(self.clear_calls.get() + 1);
+            if matches!(buffer_to_clear, ClearBuffer::Input | ClearBuffer::All) {
+                self.reads.borrow_mut().clear();
+            }
             Ok(())
         }
 
@@ -521,7 +570,7 @@ mod tests {
     #[test]
     fn reads_with_timeout_and_writes_bytes() {
         let mut port = MockPort::default();
-        port.reads.push_back(b'0');
+        port.reads.get_mut().push_back(b'0');
         let mut bus = SerialPortBus::new(port);
 
         assert_eq!(
@@ -539,6 +588,30 @@ mod tests {
         let port = bus.into_inner();
         assert_eq!(port.writes, b"!");
         assert!(port.flushed);
+    }
+
+    #[test]
+    fn flush_drains_stale_echo_by_default() {
+        let mut port = MockPort::default();
+        port.reads.get_mut().extend(b"0!");
+        let mut bus = SerialPortBus::new(port);
+
+        bus.flush().unwrap();
+
+        assert_eq!(bus.inner_ref().clear_calls.get(), 1);
+        assert_eq!(bus.read_byte(Duration::from_millis(1)).unwrap(), None);
+    }
+
+    #[test]
+    fn input_drain_can_be_disabled() {
+        let mut port = MockPort::default();
+        port.reads.get_mut().push_back(b'E');
+        let mut bus = SerialPortBus::new(port).with_drain_input_after_local_activity(false);
+
+        bus.flush().unwrap();
+
+        assert_eq!(bus.inner_ref().clear_calls.get(), 0);
+        assert_eq!(bus.read_byte(Duration::from_millis(1)).unwrap(), Some(b'E'));
     }
 
     #[test]

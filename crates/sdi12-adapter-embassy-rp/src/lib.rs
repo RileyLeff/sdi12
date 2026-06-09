@@ -606,6 +606,14 @@ pub mod pio_programs {
                     .map(|word| word as u16)
             }
 
+            fn reset_rx_capture(&mut self) {
+                self.rx.set_enable(false);
+                self.rx.clear_fifos();
+                self.rx.restart();
+                self.rx.clkdiv_restart();
+                self.rx.set_enable(true);
+            }
+
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
                 self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
                 self.line.clear_fifos();
@@ -738,6 +746,14 @@ pub mod pio_programs {
                     .await
                     .ok()
                     .map(|word| word as u16)
+            }
+
+            fn reset_rx_capture(&mut self) {
+                self.rx.set_enable(false);
+                self.rx.clear_fifos();
+                self.rx.restart();
+                self.rx.clkdiv_restart();
+                self.rx.set_enable(true);
             }
 
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
@@ -899,6 +915,7 @@ pub mod pio_programs {
                     embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 }
                 self.byte_time_delay().await;
+                self.reset_rx_capture();
                 Ok(())
             }
         }
@@ -1060,6 +1077,7 @@ pub mod pio_programs {
                     embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 }
                 self.byte_time_delay().await;
+                self.reset_rx_capture();
                 Ok(())
             }
         }
