@@ -111,6 +111,21 @@ pub enum ServeOutcome {
     Responded { action: ResponseAction },
 }
 
+impl ServeOutcome {
+    /// Returns true when this response opens the SDI-12 no-break data window.
+    ///
+    /// This is the immediate-measurement case where the next `D0` may arrive
+    /// without a fresh break. Service-request measurements open their no-break
+    /// window when the service request is sent, not when the measurement status
+    /// response is written.
+    pub const fn opens_no_break_data_window(self) -> bool {
+        match self {
+            Self::Responded { action } => action.opens_no_break_data_window(),
+            _ => false,
+        }
+    }
+}
+
 pub trait SensorHandler {
     type Error;
 
@@ -324,6 +339,22 @@ pub enum ResponseAction {
     Responded,
     AddressChanged { quiet_period: Option<Duration> },
     MeasurementStarted { service_request_required: bool },
+}
+
+impl ResponseAction {
+    /// Returns true when this action opens the SDI-12 no-break data window.
+    ///
+    /// A recorder can send the following `D0` command without a break only
+    /// after an immediate measurement status response that does not require a
+    /// service request.
+    pub const fn opens_no_break_data_window(self) -> bool {
+        matches!(
+            self,
+            Self::MeasurementStarted {
+                service_request_required: false
+            }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -2327,6 +2358,48 @@ mod tests {
                 address_change_quiet_period: Some(ADDRESS_CHANGE_QUIET_PERIOD),
             }
         }
+    }
+
+    #[test]
+    fn response_action_reports_no_break_data_window_only_for_immediate_data() {
+        assert!(
+            ResponseAction::MeasurementStarted {
+                service_request_required: false
+            }
+            .opens_no_break_data_window()
+        );
+        assert!(
+            !ResponseAction::MeasurementStarted {
+                service_request_required: true
+            }
+            .opens_no_break_data_window()
+        );
+        assert!(!ResponseAction::Responded.opens_no_break_data_window());
+        assert!(
+            !ResponseAction::AddressChanged { quiet_period: None }.opens_no_break_data_window()
+        );
+        assert!(!ResponseAction::Ignored.opens_no_break_data_window());
+    }
+
+    #[test]
+    fn serve_outcome_reports_no_break_data_window_from_response_action() {
+        assert!(
+            ServeOutcome::Responded {
+                action: ResponseAction::MeasurementStarted {
+                    service_request_required: false
+                }
+            }
+            .opens_no_break_data_window()
+        );
+        assert!(
+            !ServeOutcome::Responded {
+                action: ResponseAction::MeasurementStarted {
+                    service_request_required: true
+                }
+            }
+            .opens_no_break_data_window()
+        );
+        assert!(!ServeOutcome::NoCommand.opens_no_break_data_window());
     }
 
     impl SensorHandler for MockSensor {

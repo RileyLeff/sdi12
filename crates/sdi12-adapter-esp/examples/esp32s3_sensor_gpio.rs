@@ -170,18 +170,9 @@ mod firmware {
             }
             ServeOutcome::Responded { action } => {
                 log_response_action(prefix, action);
-                opens_no_break_data_window(action)
+                action.opens_no_break_data_window()
             }
         }
-    }
-
-    fn opens_no_break_data_window(action: ResponseAction) -> bool {
-        matches!(
-            action,
-            ResponseAction::MeasurementStarted {
-                service_request_required: false
-            }
-        )
     }
 
     fn log_response_action(prefix: &'static str, action: ResponseAction) {
