@@ -44,19 +44,18 @@ RP owned-board recorder/sensor exchange once the bench hardware is connected.
   bring-up. The responder bus uses one shared detector state machine and
   reconfigures it between spacing-run break detection and marking-idle
   detection.
-- `sdi12-adapter-embassy-rp` includes opt-in Pico-family firmware examples:
-  `rp_pico_waveform` behind `firmware-rp2040-waveform` for pre-sensor
-  oscilloscope validation, `rp_pico_recorder` behind
-  `firmware-rp2040-recorder` for the shared async recorder smoke workload, and
-  `rp_pico_sensor` behind `firmware-rp2040-sensor` for the demo sensor
-  responder workload. The same example names provide the same roles behind
-  `firmware-rp235x-*` features for Pico 2 / 2 W. They initialize Embassy RP,
-  bind PIO0 IRQ0, map GP16 into PIO state machines, and log over RTT.
-- The Pico-family recorder and sensor examples also have an opt-in
-  `firmware-usb-supervision` feature. With it enabled, the firmware starts an
-  Embassy USB CDC serial device, waits for a host serial connection, and mirrors
-  recorder smoke-step events or sensor serve outcomes to the laptop without
-  changing the SDI-12 PIO bus.
+- `firmware/rp-pico` includes opt-in Pico-family firmware binaries: `waveform`
+  for pre-sensor oscilloscope validation, `recorder` for the shared async
+  recorder smoke workload, and `sensor` for the demo sensor responder workload.
+  Default builds target Pico/Pico W, and `--no-default-features --features
+  rp235x --target thumbv8m.main-none-eabihf` builds the same roles for Pico 2 /
+  2 W. They initialize Embassy RP, bind PIO0 IRQ0, map GP16 into PIO state
+  machines, and log over RTT.
+- The Pico-family recorder and sensor binaries also have an opt-in
+  `usb-supervision` feature. With it enabled, the firmware starts an Embassy USB
+  CDC serial device, waits for a host serial connection, and mirrors recorder
+  smoke-step events or sensor serve outcomes to the laptop without changing the
+  SDI-12 PIO bus.
 - The RP and STM32 family crates compile on their stock embedded target triples
   when the rustup compiler is selected explicitly.
 - The STM32 NUCLEO-H7S3L8 preflight recorder and demo-sensor examples build for
@@ -81,105 +80,53 @@ RP owned-board recorder/sensor exchange once the bench hardware is connected.
 
 ## Flashable Firmware Status
 
-The RP, STM32, and ESP family crates now have first flashable recorder/sensor
-bring-up binaries. They are bench bring-up firmware, not validated hardware
-adapters until timing and electrical evidence is captured.
+The RP firmware app and STM32/ESP family crates now have first flashable
+recorder/sensor bring-up binaries. They are bench bring-up firmware, not
+validated hardware adapters until timing and electrical evidence is captured.
 
-The RP examples select PIO0, GP16, SM0 for TX, SM1 for RX, SM2 for line
+The RP firmware binaries select PIO0, GP16, SM0 for TX, SM1 for RX, SM2 for line
 control, and IRQ0 for timed line-control completion or detector notification.
-The sensor examples also use SM3 as a shared compact run-detector state
+The sensor binary also uses SM3 as a shared compact run-detector state
 machine.
 
-Build the waveform diagnostic first:
+Build Pico/Pico W firmware from the board app directory:
+
+```sh
+cd firmware/rp-pico
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build --bin waveform
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build --bin recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build --bin sensor
+```
+
+Build USB CDC supervised recorder or sensor firmware with:
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_waveform \
-  --no-default-features --features firmware-rp2040-waveform
+  rustup run stable cargo build --bin recorder --features usb-supervision
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
+  rustup run stable cargo build --bin sensor --features usb-supervision
 ```
 
-Build the recorder smoke firmware with:
-
-```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_recorder \
-  --no-default-features --features firmware-rp2040-recorder
-```
-
-Build a USB CDC supervised recorder or sensor with:
-
-```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_recorder \
-  --no-default-features \
-  --features firmware-rp2040-recorder,firmware-usb-supervision
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_sensor \
-  --no-default-features \
-  --features firmware-rp2040-sensor,firmware-usb-supervision
-```
-
-Build the demo sensor firmware with:
-
-```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_sensor \
-  --no-default-features --features firmware-rp2040-sensor
-```
-
-For Pico 2 / 2 W, use the same role-specific commands with the RP235x target
-and features:
-
-```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv8m.main-none-eabihf --example rp_pico_waveform \
-  --no-default-features --features firmware-rp235x-waveform
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv8m.main-none-eabihf --example rp_pico_recorder \
-  --no-default-features --features firmware-rp235x-recorder
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv8m.main-none-eabihf --example rp_pico_sensor \
-  --no-default-features --features firmware-rp235x-sensor
-```
-
-For USB CDC supervision on Pico 2 / 2 W, use the RP235x recorder or sensor
-commands with `firmware-usb-supervision`, for example
-`--features firmware-rp235x-sensor,firmware-usb-supervision`.
+For Pico 2 / 2 W, add `--target thumbv8m.main-none-eabihf --no-default-features
+--features rp235x`, or `--features rp235x,usb-supervision` for host logs.
 
 Before plugging in a board and expecting an SDI-12 exchange, confirm or adjust
 the selected pin and interface circuit, then flash this example with your chosen
 `probe-rs` runner. The firmware logs over RTT through `defmt-rtt`. If
-`firmware-usb-supervision` is enabled, open the board's USB CDC serial port
+`usb-supervision` is enabled, open the board's USB CDC serial port
 after flashing; the recorder smoke run or sensor loop starts only after the host
 enables the CDC interface so the first exchange is captured.
 
-Typical first waveform flash command:
+Typical first UF2 conversion and copy:
 
 ```sh
-probe-rs run --chip RP2040 \
-  target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
-```
-
-Typical first recorder smoke flash command:
-
-```sh
-probe-rs run --chip RP2040 \
-  target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
-```
-
-Typical first demo sensor flash command:
-
-```sh
-probe-rs run --chip RP2040 \
-  target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
+mkdir -p ../../target/uf2
+elf2uf2-rs ../../target/thumbv6m-none-eabi/debug/waveform \
+  ../../target/uf2/sdi12-pico-waveform.uf2
+cp ../../target/uf2/sdi12-pico-waveform.uf2 /Volumes/RPI-RP2/
 ```
 
 Use `--chip RP2350` and the `thumbv8m.main-none-eabihf` artifact paths for Pico
@@ -189,16 +136,11 @@ more specific RP235x variant.
 Build the STM32 NUCLEO-H7S3L8 preflight binaries with:
 
 ```sh
+cd firmware/stm32-nucleo-h7s3l8
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
-  --target thumbv7em-none-eabihf \
-  --example stm32_nucleo_recorder_preflight \
-  --no-default-features --features firmware-h7s3l8-recorder-preflight
+  rustup run stable cargo build --release --bin recorder-preflight
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
-  --target thumbv7em-none-eabihf \
-  --example stm32_nucleo_sensor_preflight \
-  --no-default-features --features firmware-h7s3l8-sensor-preflight
+  rustup run stable cargo build --release --bin sensor-preflight
 ```
 
 Build the STM32 NUCLEO-H7S3L8 GPIO bitbang recorder and demo-sensor binaries
@@ -206,31 +148,22 @@ with:
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
-  --target thumbv7em-none-eabihf \
-  --example stm32_nucleo_recorder_gpio \
-  --no-default-features --features firmware-h7s3l8-recorder-gpio
+  rustup run stable cargo build --release --bin recorder-gpio
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-stm32 \
-  --target thumbv7em-none-eabihf \
-  --example stm32_nucleo_sensor_gpio \
-  --no-default-features --features firmware-h7s3l8-sensor-gpio
+  rustup run stable cargo build --release --bin sensor-gpio
 ```
 
 Build the ESP32-S3-WROOM-1 preflight binaries with:
 
 ```sh
+cd firmware/esp32-s3
 . ~/export-esp.sh
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release \
-  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
-  --example esp32s3_recorder_preflight \
-  --no-default-features --features firmware-esp32s3-recorder-preflight
+  --bin recorder-preflight
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release \
-  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
-  --example esp32s3_sensor_preflight \
-  --no-default-features --features firmware-esp32s3-sensor-preflight
+  --bin sensor-preflight
 ```
 
 Build the ESP32-S3-WROOM-1 GPIO bitbang recorder and demo-sensor binaries with:
@@ -239,14 +172,10 @@ Build the ESP32-S3-WROOM-1 GPIO bitbang recorder and demo-sensor binaries with:
 . ~/export-esp.sh
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release \
-  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
-  --example esp32s3_recorder_gpio \
-  --no-default-features --features firmware-esp32s3-recorder-gpio
+  --bin recorder-gpio
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release \
-  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
-  --example esp32s3_sensor_gpio \
-  --no-default-features --features firmware-esp32s3-sensor-gpio
+  --bin sensor-gpio
 ```
 
 For the remaining modes, extend the board binaries for the selected targets
@@ -264,21 +193,21 @@ that:
 - Leaves enough timing markers in the log to correlate serial output with
   oscilloscope or logic-analyzer captures.
 
-For RP sensor/responder mode, `rp_pico_sensor` binds the compact full-responder
+For RP sensor/responder mode, `sensor` binds the compact full-responder
 allocation through `AsyncRpPioResponderBus` and runs `BringupDemoSensor` against
 an RP recorder board first. Its detector returns the configured recognition
 threshold as the protocol event duration until richer hardware timestamping is
 added, so scope captures remain the authority for actual margins and should be
 used for detected break/idle `TimingEvidence` fields.
 
-For STM32 owned-board mode, `stm32_nucleo_recorder_gpio` and
-`stm32_nucleo_sensor_gpio` are the first flashable pair. They use PA9 by
+For STM32 owned-board mode, `recorder-gpio` and `sensor-gpio` in
+`firmware/stm32-nucleo-h7s3l8` are the first flashable pair. They use PA9 by
 default and rely on Embassy time blocking delays, so the first bench pass should
 measure bit-period jitter and line-release behavior before deciding whether to
 keep GPIO bitbang or move byte transport to USART.
 
-For ESP32-S3 owned-board mode, `esp32s3_recorder_gpio` and
-`esp32s3_sensor_gpio` are the first flashable pair. They use GPIO4 by default,
+For ESP32-S3 owned-board mode, `recorder-gpio` and `sensor-gpio` in
+`firmware/esp32-s3` are the first flashable pair. They use GPIO4 by default,
 `esp_hal::Delay` for blocking timing, active-high spacing, and `Flex` input
 release. The first bench pass should measure bit-period jitter, responder
 break/idle detection, first-byte latency, and line-release behavior before
@@ -300,10 +229,10 @@ building blocks and can be measured directly. Start the board binary from:
 - `tx_serial_program` for transmitted 7E1 ASCII and 8N1 binary bytes.
 - `rx_serial_with_stop_program` for response bytes and stop-bit classification.
 
-The first board binary should be `rp_pico_waveform` with no real sensor
+The first board binary should be `waveform` with no real sensor
 attached. Use it to measure break, mark, 7E1 ASCII, 8N1 binary, and release
-behavior through the interface circuit. After that, run `rp_pico_recorder` with
-`RecorderSmokeOptions::full` against `rp_pico_sensor` on a second owned
+behavior through the interface circuit. After that, run `recorder` with
+`RecorderSmokeOptions::full` against `sensor` on a second owned
 Pico-family board. Use Campbell/logger or field-sensor tests only after the
 owned board-to-board path is stable and measured.
 

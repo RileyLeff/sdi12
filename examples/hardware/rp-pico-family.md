@@ -22,20 +22,21 @@ Compile-checked bring-up example:
 
 - `cargo run -p sdi12-adapter-embassy-rp --example rp_bringup`
 
-Flashable firmware examples:
+Flashable firmware package:
 
-- `rp_pico_waveform` behind the `firmware-rp2040-waveform` feature.
-- `rp_pico_recorder` behind the `firmware-rp2040-recorder` feature.
-- `rp_pico_sensor` behind the `firmware-rp2040-sensor` feature.
-- The same example names build for RP235x/Pico 2 with the
-  `firmware-rp235x-waveform`, `firmware-rp235x-recorder`, and
-  `firmware-rp235x-sensor` features.
-- Add `firmware-usb-supervision` to `rp_pico_recorder` or `rp_pico_sensor`
-  when that board should expose an Embassy USB CDC serial log to the host. This
-  is a bench supervision channel only; it does not carry SDI-12 traffic, and
-  the firmware waits for the host to open the CDC interface before starting the
-  smoke run or demo-sensor loop. The example USB identity is bench-only, not a
-  product VID/PID.
+- `firmware/rp-pico` owns the Pico-family linker scripts, memory maps, and
+  board binaries.
+- `waveform` emits the pre-sensor oscilloscope diagnostic.
+- `recorder` runs the shared recorder smoke sequence.
+- `sensor` runs the demo SDI-12 responder.
+- Default builds target Pico/Pico W (`rp2040`, `thumbv6m-none-eabi`).
+- Pico 2 / 2 W builds use `--target thumbv8m.main-none-eabihf
+  --no-default-features --features rp235x`.
+- Add `usb-supervision` to `recorder` or `sensor` when that board should expose
+  an Embassy USB CDC serial log to the host. This is a bench supervision
+  channel only; it does not carry SDI-12 traffic, and the firmware waits for
+  the host to open the CDC interface before starting the smoke run or
+  demo-sensor loop. The USB identity is bench-only, not a product VID/PID.
 
 Facade features:
 
@@ -58,31 +59,22 @@ Target triples:
 Board-binary build shape:
 
 ```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_waveform --no-default-features --features firmware-rp2040-waveform
-probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder
-probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_sensor --no-default-features --features firmware-rp2040-sensor
-probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_waveform --no-default-features --features firmware-rp235x-waveform
-probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_waveform
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_recorder --no-default-features --features firmware-rp235x-recorder
-probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_recorder
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_sensor --no-default-features --features firmware-rp235x-sensor
-probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_sensor
+cd firmware/rp-pico
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin waveform
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin sensor
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin waveform
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin sensor
 ```
 
 USB CDC supervised recorder/sensor builds:
 
 ```sh
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder,firmware-usb-supervision
-probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_sensor --no-default-features --features firmware-rp2040-sensor,firmware-usb-supervision
-probe-rs run --chip RP2040 target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_recorder --no-default-features --features firmware-rp235x-recorder,firmware-usb-supervision
-probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_recorder
-RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_sensor --no-default-features --features firmware-rp235x-sensor,firmware-usb-supervision
-probe-rs run --chip RP2350 target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_sensor
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin recorder --features usb-supervision
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin sensor --features usb-supervision
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x,usb-supervision --bin recorder
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x,usb-supervision --bin sensor
 ```
 
 Facade target checks that compile today:
@@ -141,21 +133,21 @@ Validation steps:
   `pio_programs::embassy::load_compact_responder_programs` and wrap the
   selected TX, RX, line-control, shared detector state machines, PIO pin, IRQ
   flags, and event IRQ in `pio_programs::embassy::AsyncRpPioResponderBus`.
-- The `rp_pico_waveform` example emits a repeated break, mark, diagnostic ASCII
+- The `waveform` example emits a repeated break, mark, diagnostic ASCII
   7E1 pattern, release, break, mark, diagnostic binary 8N1 pattern, and
   release. Use waveform firmware before attaching a real sensor.
-- The `rp_pico_recorder` example selects PIO0, GP16, SM0 for TX, SM1 for RX
+- The `recorder` example selects PIO0, GP16, SM0 for TX, SM1 for RX
   with stop-bit capture, SM2 for line control, and PIO0 IRQ0 for the
   line-control completion IRQ. It logs the command sequence and each smoke step
-  over RTT/`defmt`. With `firmware-usb-supervision`, it also binds
+  over RTT/`defmt`. With `usb-supervision`, it also binds
   `USBCTRL_IRQ`, enumerates as a USB CDC serial device named
   `SDI-12 Pico recorder`, waits for a host connection, and writes line-oriented
   smoke events over that host serial port.
-- The `rp_pico_sensor` example selects PIO0, GP16, SM0 for TX, SM1 for RX with
+- The `sensor` example selects PIO0, GP16, SM0 for TX, SM1 for RX with
   stop-bit capture, SM2 for line control, SM3 as the shared compact detector,
   and PIO0 IRQ0 for line-control/detector notification. It logs the demo sensor
   command sequence and serve outcomes over RTT/`defmt`. With
-  `firmware-usb-supervision`, it also exposes the same USB CDC supervision path
+  `usb-supervision`, it also exposes the same USB CDC supervision path
   and mirrors serve outcomes and response actions to the host.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break-to-marking path, and measure explicit `release_line`

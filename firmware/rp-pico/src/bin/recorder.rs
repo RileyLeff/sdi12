@@ -2,8 +2,8 @@
     all(
         target_arch = "arm",
         any(
-            feature = "firmware-rp2040-recorder",
-            feature = "firmware-rp235x-recorder"
+            feature = "rp2040",
+            feature = "rp235x"
         )
     ),
     no_std
@@ -12,8 +12,8 @@
     all(
         target_arch = "arm",
         any(
-            feature = "firmware-rp2040-recorder",
-            feature = "firmware-rp235x-recorder"
+            feature = "rp2040",
+            feature = "rp235x"
         )
     ),
     no_main
@@ -22,12 +22,12 @@
 #[cfg(all(
     target_arch = "arm",
     any(
-        feature = "firmware-rp2040-recorder",
-        feature = "firmware-rp235x-recorder"
+        feature = "rp2040",
+        feature = "rp235x"
     )
 ))]
 mod firmware {
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     use core::fmt::Write as _;
 
     use defmt_rtt as _;
@@ -41,7 +41,7 @@ mod firmware {
     };
     use embassy_time::Timer;
     use heapless::{String, Vec};
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     use sdi12_adapter_embassy_rp::usb_supervision;
     use sdi12_adapter_embassy_rp::{
         RpBoard, RpPioProfile,
@@ -59,7 +59,7 @@ mod firmware {
         },
         run_async_recorder_smoke,
     };
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     use sdi12_core::BinaryDataType;
     use sdi12_core::{
         Address, DataResponse, Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
@@ -68,7 +68,7 @@ mod firmware {
 
     bind_interrupts!(struct Irqs {
         PIO0_IRQ_0 => PioInterruptHandler<peripherals::PIO0>;
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         USBCTRL_IRQ => embassy_rp::usb::InterruptHandler<peripherals::USB>;
     });
 
@@ -79,27 +79,27 @@ mod firmware {
     const EVIDENCE_REPORT_BYTES: usize = 2048;
     const SMOKE_BUFFER_BYTES: usize = 256;
     #[cfg(all(
-        feature = "firmware-rp2040-recorder",
-        not(feature = "firmware-rp235x-recorder")
+        feature = "rp2040",
+        not(feature = "rp235x")
     ))]
     const RP_CHIP: &str = "RP2040";
     #[cfg(all(
-        feature = "firmware-rp235x-recorder",
-        not(feature = "firmware-rp2040-recorder")
+        feature = "rp235x",
+        not(feature = "rp2040")
     ))]
     const RP_CHIP: &str = "RP235x";
     #[cfg(all(
-        feature = "firmware-rp2040-recorder",
-        feature = "firmware-rp235x-recorder"
+        feature = "rp2040",
+        feature = "rp235x"
     ))]
     const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
     async fn main(spawner: Spawner) {
-        #[cfg(not(feature = "firmware-usb-supervision"))]
+        #[cfg(not(feature = "usb-supervision"))]
         let _ = &spawner;
         let p = embassy_rp::init(Default::default());
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         let usb_supervision_started = usb_supervision::spawn_text_supervision(
             &spawner,
             p.USB,
@@ -135,7 +135,7 @@ mod firmware {
         let mut recorder = AsyncRecorder::new(bus);
         let mut observer = RttSmokeObserver;
 
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         if usb_supervision_started {
             info!("waiting for USB CDC host before starting recorder smoke");
             usb_supervision::wait_host().await;
@@ -303,7 +303,7 @@ mod firmware {
         summary: Option<RecorderSmokeSummary>,
     ) {
         let mut evidence = BringupEvidence::new(recorder_case.profile)
-            .with_firmware_binary("rp_pico_recorder")
+            .with_firmware_binary("recorder")
             .with_hal_or_runtime("embassy-rp PIO")
             .with_pinout("GP16 SDI-12 data")
             .with_command_sequence(command_sequence);
@@ -330,18 +330,18 @@ mod firmware {
     }
 
     fn rp_board() -> RpBoard {
-        #[cfg(feature = "firmware-rp235x-recorder")]
+        #[cfg(feature = "rp235x")]
         {
             RpBoard::Pico2
         }
-        #[cfg(not(feature = "firmware-rp235x-recorder"))]
+        #[cfg(not(feature = "rp235x"))]
         {
             RpBoard::Pico
         }
     }
 
     fn supervise_event(_event: RecorderSmokeEvent) {
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         {
             let mut line = String::<128>::new();
             format_usb_event(_event, &mut line);
@@ -366,7 +366,7 @@ mod firmware {
         }
     }
 
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     fn format_usb_event(event: RecorderSmokeEvent, out: &mut String<128>) {
         out.clear();
         match event {
@@ -464,7 +464,7 @@ mod firmware {
         }
     }
 
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     fn write_measurement_kind(out: &mut String<128>, kind: MeasurementKind) {
         match kind {
             MeasurementKind::Measurement { index, crc } => {
@@ -488,7 +488,7 @@ mod firmware {
         }
     }
 
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     fn write_binary_type(out: &mut String<128>, data_type: Option<BinaryDataType>) {
         let label = match data_type {
             Some(BinaryDataType::I8) => "i8",
@@ -511,14 +511,14 @@ mod firmware {
 #[cfg(not(all(
     target_arch = "arm",
     any(
-        feature = "firmware-rp2040-recorder",
-        feature = "firmware-rp235x-recorder"
+        feature = "rp2040",
+        feature = "rp235x"
     )
 )))]
 fn main() {
     println!(
         "Build this example for RP2040/RP235x with \
-         --target thumbv6m-none-eabi --features firmware-rp2040-recorder or \
-         --target thumbv8m.main-none-eabihf --features firmware-rp235x-recorder"
+         --target thumbv6m-none-eabi --features rp2040 or \
+         --target thumbv8m.main-none-eabihf --features rp235x"
     );
 }

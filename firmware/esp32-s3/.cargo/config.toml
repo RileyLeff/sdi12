@@ -1,3 +1,6 @@
+[build]
+target = "xtensa-esp32s3-none-elf"
+
 [target.xtensa-esp32s3-none-elf]
 linker = "xtensa-esp32s3-elf-gcc"
 rustflags = [

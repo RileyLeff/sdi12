@@ -1,21 +1,21 @@
 #![cfg_attr(
     all(
         target_arch = "arm",
-        any(feature = "firmware-rp2040-sensor", feature = "firmware-rp235x-sensor")
+        any(feature = "rp2040", feature = "rp235x")
     ),
     no_std
 )]
 #![cfg_attr(
     all(
         target_arch = "arm",
-        any(feature = "firmware-rp2040-sensor", feature = "firmware-rp235x-sensor")
+        any(feature = "rp2040", feature = "rp235x")
     ),
     no_main
 )]
 
 #[cfg(all(
     target_arch = "arm",
-    any(feature = "firmware-rp2040-sensor", feature = "firmware-rp235x-sensor")
+    any(feature = "rp2040", feature = "rp235x")
 ))]
 mod firmware {
     use defmt_rtt as _;
@@ -29,7 +29,7 @@ mod firmware {
     };
     use embassy_time::Timer;
     use heapless::{String, Vec};
-    #[cfg(feature = "firmware-usb-supervision")]
+    #[cfg(feature = "usb-supervision")]
     use sdi12_adapter_embassy_rp::usb_supervision;
     use sdi12_adapter_embassy_rp::{
         RpBoard, RpPioProfile,
@@ -50,7 +50,7 @@ mod firmware {
 
     bind_interrupts!(struct Irqs {
         PIO0_IRQ_0 => PioInterruptHandler<peripherals::PIO0>;
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         USBCTRL_IRQ => embassy_rp::usb::InterruptHandler<peripherals::USB>;
     });
 
@@ -63,24 +63,24 @@ mod firmware {
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
     #[cfg(all(
-        feature = "firmware-rp2040-sensor",
-        not(feature = "firmware-rp235x-sensor")
+        feature = "rp2040",
+        not(feature = "rp235x")
     ))]
     const RP_CHIP: &str = "RP2040";
     #[cfg(all(
-        feature = "firmware-rp235x-sensor",
-        not(feature = "firmware-rp2040-sensor")
+        feature = "rp235x",
+        not(feature = "rp2040")
     ))]
     const RP_CHIP: &str = "RP235x";
-    #[cfg(all(feature = "firmware-rp2040-sensor", feature = "firmware-rp235x-sensor"))]
+    #[cfg(all(feature = "rp2040", feature = "rp235x"))]
     const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
     async fn main(spawner: Spawner) {
-        #[cfg(not(feature = "firmware-usb-supervision"))]
+        #[cfg(not(feature = "usb-supervision"))]
         let _ = &spawner;
         let p = embassy_rp::init(Default::default());
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         let usb_supervision_started = usb_supervision::spawn_text_supervision(
             &spawner,
             p.USB,
@@ -114,7 +114,7 @@ mod firmware {
         );
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
 
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         if usb_supervision_started {
             info!("waiting for USB CDC host before starting demo sensor");
             usb_supervision::wait_host().await;
@@ -170,7 +170,7 @@ mod firmware {
         command_sequence: &str,
     ) {
         let evidence = BringupEvidence::new(sensor_case.profile)
-            .with_firmware_binary("rp_pico_sensor")
+            .with_firmware_binary("sensor")
             .with_hal_or_runtime("embassy-rp PIO")
             .with_pinout("GP16 SDI-12 data")
             .with_command_sequence(command_sequence);
@@ -198,11 +198,11 @@ mod firmware {
     }
 
     fn rp_board() -> RpBoard {
-        #[cfg(feature = "firmware-rp235x-sensor")]
+        #[cfg(feature = "rp235x")]
         {
             RpBoard::Pico2
         }
-        #[cfg(not(feature = "firmware-rp235x-sensor"))]
+        #[cfg(not(feature = "rp235x"))]
         {
             RpBoard::Pico
         }
@@ -375,7 +375,7 @@ mod firmware {
     }
 
     fn supervise_line(_args: core::fmt::Arguments<'_>) {
-        #[cfg(feature = "firmware-usb-supervision")]
+        #[cfg(feature = "usb-supervision")]
         {
             let _ = usb_supervision::try_log_line(_args);
         }
@@ -384,12 +384,12 @@ mod firmware {
 
 #[cfg(not(all(
     target_arch = "arm",
-    any(feature = "firmware-rp2040-sensor", feature = "firmware-rp235x-sensor")
+    any(feature = "rp2040", feature = "rp235x")
 )))]
 fn main() {
     println!(
         "Build this example for RP2040/RP235x with \
-         --target thumbv6m-none-eabi --features firmware-rp2040-sensor or \
-         --target thumbv8m.main-none-eabihf --features firmware-rp235x-sensor"
+         --target thumbv6m-none-eabi --features rp2040 or \
+         --target thumbv8m.main-none-eabihf --features rp235x"
     );
 }

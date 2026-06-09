@@ -121,7 +121,7 @@ Tasks:
 - Add `ignored` or feature-gated hardware-in-the-loop test entry points, but do
   not make them part of default CI yet.
 - Keep a simple host supervision path for at least one owned-board firmware:
-  the Pico-family recorder and sensor can enable `firmware-usb-supervision` to
+  the Pico-family recorder and sensor can enable `usb-supervision` to
   expose Embassy USB CDC smoke/serve-event logs to the laptop without changing
   the SDI-12 physical bus. STM32 Embassy board firmware may use the same USB CDC
   supervision pattern once pins/clocks are selected. UART, RTT, or ESP Wi-Fi

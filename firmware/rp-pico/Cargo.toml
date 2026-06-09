@@ -1,0 +1,73 @@
+[package]
+name = "sdi12-firmware-rp-pico"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Flashable Raspberry Pi Pico-family SDI-12 bring-up firmware"
+publish = false
+
+[features]
+default = ["rp2040"]
+rp2040 = [
+    "embassy-rp/rp2040",
+    "sdi12-adapter-embassy-rp/embassy-rp2040",
+]
+rp235x = [
+    "embassy-rp/rp235xa",
+    "sdi12-adapter-embassy-rp/embassy-rp235x",
+]
+usb-supervision = [
+    "dep:embassy-sync",
+    "dep:embassy-usb",
+    "dep:portable-atomic",
+    "dep:static_cell",
+    "embassy-usb/max-handler-count-1",
+    "embassy-usb/max-interface-count-2",
+    "portable-atomic/critical-section",
+    "sdi12-adapter-embassy-rp/usb-supervision",
+]
+
+[[bin]]
+name = "waveform"
+path = "src/bin/waveform.rs"
+
+[[bin]]
+name = "recorder"
+path = "src/bin/recorder.rs"
+
+[[bin]]
+name = "sensor"
+path = "src/bin/sensor.rs"
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+cortex-m-rt.workspace = true
+defmt.workspace = true
+defmt-rtt.workspace = true
+embassy-executor = { workspace = true, features = [
+    "executor-thread",
+    "platform-cortex-m",
+] }
+embassy-rp = { workspace = true, features = [
+    "critical-section-impl",
+    "time-driver",
+] }
+embassy-sync = { workspace = true, optional = true }
+embassy-time = { workspace = true, features = [
+    "defmt",
+    "defmt-timestamp-uptime-us",
+] }
+embassy-usb = { workspace = true, optional = true }
+heapless.workspace = true
+panic-probe = { workspace = true, features = ["print-defmt"] }
+portable-atomic = { workspace = true, optional = true }
+sdi12-adapter-embassy-rp = { workspace = true, features = [
+    "async",
+    "evidence",
+] }
+sdi12-bus.workspace = true
+sdi12-bringup = { workspace = true, features = ["async"] }
+sdi12-core.workspace = true
+sdi12-recorder.workspace = true
+sdi12-sensor.workspace = true
+static_cell = { workspace = true, optional = true }

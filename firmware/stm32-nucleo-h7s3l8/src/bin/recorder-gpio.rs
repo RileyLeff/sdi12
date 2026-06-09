@@ -1,13 +1,13 @@
 #![cfg_attr(
-    all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio"),
+    all(target_arch = "arm", feature = "h7s3l8"),
     no_std
 )]
 #![cfg_attr(
-    all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio"),
+    all(target_arch = "arm", feature = "h7s3l8"),
     no_main
 )]
 
-#[cfg(all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio"))]
+#[cfg(all(target_arch = "arm", feature = "h7s3l8"))]
 mod firmware {
     use defmt_rtt as _;
     use panic_probe as _;
@@ -197,7 +197,7 @@ mod firmware {
         summary: Option<RecorderSmokeSummary>,
     ) {
         let mut evidence = BringupEvidence::new(recorder_case.profile)
-            .with_firmware_binary("stm32_nucleo_recorder_gpio")
+            .with_firmware_binary("recorder-gpio")
             .with_hal_or_runtime("embassy-stm32 GPIO + Embassy time")
             .with_pinout("PA9 SDI-12 data")
             .with_command_sequence(command_sequence);
@@ -244,10 +244,10 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-gpio")))]
+#[cfg(not(all(target_arch = "arm", feature = "h7s3l8")))]
 fn main() {
     println!(
         "Build this example for STM32 NUCLEO-H7S3L8 with \
-         --target thumbv7em-none-eabihf --features firmware-h7s3l8-recorder-gpio"
+         --target thumbv7em-none-eabihf --features h7s3l8"
     );
 }

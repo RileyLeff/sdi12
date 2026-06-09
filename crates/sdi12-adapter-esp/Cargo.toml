@@ -14,87 +14,14 @@ esp-hal-gpio = ["dep:esp-hal", "esp-hal/unstable"]
 esp-hal-uart = ["dep:esp-hal"]
 esp-hal-rmt = ["dep:esp-hal", "esp-hal/unstable"]
 esp32s3 = ["esp-hal-gpio", "esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
-firmware-esp32s3 = [
-    "esp32s3",
-    "esp-hal/rt",
-    "esp-hal/exception-handler",
-    "esp-hal/float-save-restore",
-    "dep:esp-backtrace",
-    "dep:esp-println",
-    "esp-backtrace/esp32s3",
-    "esp-backtrace/panic-handler",
-    "esp-backtrace/println",
-    "esp-println/esp32s3",
-    "esp-println/jtag-serial",
-]
-firmware-recorder-preflight = [
-    "evidence",
-    "dep:heapless",
-    "dep:sdi12-core",
-]
-firmware-sensor-preflight = [
-    "evidence",
-    "dep:heapless",
-    "dep:sdi12-core",
-]
-firmware-recorder-gpio = [
-    "evidence",
-    "dep:heapless",
-    "dep:sdi12-core",
-]
-firmware-sensor-gpio = [
-    "evidence",
-    "dep:heapless",
-    "dep:sdi12-core",
-]
-firmware-esp32s3-recorder-preflight = [
-    "firmware-esp32s3",
-    "firmware-recorder-preflight",
-]
-firmware-esp32s3-sensor-preflight = [
-    "firmware-esp32s3",
-    "firmware-sensor-preflight",
-]
-firmware-esp32s3-recorder-gpio = [
-    "firmware-esp32s3",
-    "firmware-recorder-gpio",
-]
-firmware-esp32s3-sensor-gpio = [
-    "firmware-esp32s3",
-    "firmware-sensor-gpio",
-]
-
-[[example]]
-name = "esp32s3_recorder_preflight"
-path = "examples/esp32s3_recorder_preflight.rs"
-required-features = ["firmware-esp32s3-recorder-preflight"]
-
-[[example]]
-name = "esp32s3_sensor_preflight"
-path = "examples/esp32s3_sensor_preflight.rs"
-required-features = ["firmware-esp32s3-sensor-preflight"]
-
-[[example]]
-name = "esp32s3_recorder_gpio"
-path = "examples/esp32s3_recorder_gpio.rs"
-required-features = ["firmware-esp32s3-recorder-gpio"]
-
-[[example]]
-name = "esp32s3_sensor_gpio"
-path = "examples/esp32s3_sensor_gpio.rs"
-required-features = ["firmware-esp32s3-sensor-gpio"]
 
 [dependencies]
-heapless = { workspace = true, optional = true }
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
-sdi12-core = { workspace = true, optional = true }
 
 [target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
-esp-backtrace = { workspace = true, optional = true }
 esp-hal = { workspace = true, optional = true }
-esp-println = { workspace = true, optional = true }
 
 [dev-dependencies]
 heapless.workspace = true

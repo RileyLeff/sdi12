@@ -226,17 +226,16 @@ Current confidence:
   create typed recorder/sensor HIL cases from the selected Pico-family profile
   so board firmware does not duplicate evidence metadata or command sequence
   logic.
-- `sdi12-adapter-embassy-rp` includes first flashable Pico-family waveform,
-  recorder, and sensor examples for RP2040 and RP235x behind
-  `firmware-rp2040-*` and `firmware-rp235x-*` features. They use Embassy, PIO0,
-  GP16, PIO0 IRQ0, and RTT logs. The recorder examples run
+- `firmware/rp-pico` includes first flashable Pico-family waveform, recorder,
+  and sensor binaries for RP2040 and RP235x. They use Embassy, PIO0, GP16,
+  PIO0 IRQ0, and RTT logs. The recorder binary runs
   `sdi12-bringup::run_async_recorder_smoke`; the sensor examples run
   `sdi12-bringup::BringupDemoSensor` through `sdi12_sensor::AsyncResponder`.
-  Both examples render the shared evidence report over RTT so the first board
+  Both binaries render the shared evidence report over RTT so the first board
   run lists the remaining missing fields and measured-limit evidence before any
   hardware-validation claim is made.
-  The recorder and sensor examples can additionally enable
-  `firmware-usb-supervision` to start an Embassy USB CDC serial log and wait for
+  The recorder and sensor binaries can additionally enable `usb-supervision` to
+  start an Embassy USB CDC serial log and wait for
   a host connection before the smoke sequence or demo-sensor loop begins.
 - No target hardware timing capture is in the workspace yet; detector arming
   state, IRQ flag allocation, compact-detector no-abort behavior,
@@ -248,12 +247,11 @@ Current confidence:
 Resume criteria:
 
 - Build and flash waveform, recorder, then sensor firmware for the selected
-  Pico-family chip using `rp_pico_waveform`, `rp_pico_recorder`, and
-  `rp_pico_sensor` with the matching RP2040 or RP235x firmware feature, once
-  GP16 wiring, interface circuit, and probe workflow are selected.
+  Pico-family chip from `firmware/rp-pico`, once GP16 wiring, interface
+  circuit, and probe workflow are selected.
 - For laptop observation without an extra UART adapter, build
-  `rp_pico_recorder` and/or `rp_pico_sensor` with `firmware-usb-supervision`
-  and open the enumerated USB CDC serial port before expecting SDI-12 traffic.
+  `recorder` and/or `sensor` with `usb-supervision` and open the enumerated USB
+  CDC serial port before expecting SDI-12 traffic.
 - Attach timing captures to the compliance row.
 
 ## Embassy STM32 Adapter
@@ -303,13 +301,13 @@ Current confidence:
 - `Stm32Profile::recorder_hil_case` and `Stm32Profile::demo_sensor_hil_case`
   create typed recorder/sensor HIL cases from the selected NUCLEO profile and
   ensure command sequences are checked through the shared evidence contract.
-- `stm32_nucleo_recorder_preflight` and `stm32_nucleo_sensor_preflight` build
-  for `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-preflight` features.
+- `firmware/stm32-nucleo-h7s3l8` builds `recorder-preflight` and
+  `sensor-preflight` for `thumbv7em-none-eabihf`.
   They initialize Embassy STM32, compile-check the target USART frame configs,
   construct the typed HIL cases, and log the shared command sequence plus the
   shared evidence report. They do not yet bind a real SDI-12 bus.
-- `stm32_nucleo_recorder_gpio` and `stm32_nucleo_sensor_gpio` build for
-  `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-gpio` features. They bind
+- `firmware/stm32-nucleo-h7s3l8` also builds `recorder-gpio` and `sensor-gpio`
+  for `thumbv7em-none-eabihf`. They bind
   PA9 through `gpio_bitbang_bus`, active-high spacing, low-speed GPIO drive, and
   input release, then run the shared recorder smoke workload or
   `BringupDemoSensor` responder loop. Both render the shared evidence report so
@@ -321,10 +319,11 @@ Current confidence:
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-h7s3l8
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features embassy-stm32-h7s3l8
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_preflight --no-default-features --features firmware-h7s3l8-recorder-preflight
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_preflight --no-default-features --features firmware-h7s3l8-sensor-preflight
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_gpio --no-default-features --features firmware-h7s3l8-recorder-gpio
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_gpio --no-default-features --features firmware-h7s3l8-sensor-gpio
+  cd firmware/stm32-nucleo-h7s3l8
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-preflight
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin sensor-preflight
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-gpio
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin sensor-gpio
   ```
 
 - STM32 family differences still make a generic implementation unsafe to claim
@@ -336,8 +335,8 @@ Resume criteria:
 
 - Use the NUCLEO-H7S3L8 as the first reference target unless hardware findings
   force a different board.
-- Build and flash `stm32_nucleo_recorder_gpio` and
-  `stm32_nucleo_sensor_gpio` on two owned boards after confirming PA9, the
+- Build and flash `recorder-gpio` and `sensor-gpio` on two owned boards after
+  confirming PA9, the
   interface circuit, and probe workflow, then capture break, bit-period, idle,
   release, and responder-latency measurements.
 - Decide after measurement whether GPIO bitbang is acceptable for the board or
@@ -383,8 +382,8 @@ Current confidence:
   ESP32-S3-WROOM-1 profile and validation steps. Its evidence profiles require
   backend-matched UART/timer, RMT-channel, or timer/GPIO details before bench
   evidence can pass.
-- `esp32s3_recorder_preflight` and `esp32s3_sensor_preflight` build for
-  `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-preflight` features.
+- `firmware/esp32-s3` builds `recorder-preflight` and `sensor-preflight` for
+  `xtensa-esp32s3-none-elf`.
   They initialize `esp-hal`, compile-check UART/RMT SDI-12 configuration,
   construct typed HIL cases, and print the shared command sequence plus the
   shared evidence report. They remain resource/configuration checks, not the
@@ -393,8 +392,8 @@ Current confidence:
   `EspHalDelayTimer`, adapting `esp_hal::gpio::Flex` plus `esp_hal::Delay` to
   the shared semantic GPIO bus. The line can release as input with a selected
   pull or drive the marking level for circuits that require driven idle.
-- `esp32s3_recorder_gpio` and `esp32s3_sensor_gpio` build for
-  `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-gpio` features. They
+- `firmware/esp32-s3` also builds `recorder-gpio` and `sensor-gpio` for
+  `xtensa-esp32s3-none-elf`. They
   bind GPIO4 through `gpio_bitbang_bus`, active-high spacing, 5 mA output drive,
   and input release, then run the shared recorder smoke workload or
   `BringupDemoSensor` responder loop. Logs use `esp-println` over JTAG serial
@@ -403,17 +402,18 @@ Current confidence:
   `espup update --targets esp32s3 --export-file ~/export-esp.sh`. Target checks
   and firmware builds require sourcing that export file, forcing Cargo to use
   the `esp` rustc, and building `core` from source. The repo-local
-  `.cargo/config.toml` selects `linkall.x`, the aggregate ESP32-S3 linker script
-  expected by `esp-hal 1.1.1`:
+  `firmware/esp32-s3/.cargo/config.toml` selects `linkall.x`, the aggregate
+  ESP32-S3 linker script expected by `esp-hal 1.1.1`:
 
   ```sh
+  cd firmware/esp32-s3
   . ~/export-esp.sh
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --no-default-features --features esp32s3
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_preflight --no-default-features --features firmware-esp32s3-recorder-preflight
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_preflight --no-default-features --features firmware-esp32s3-sensor-preflight
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_gpio --no-default-features --features firmware-esp32s3-recorder-gpio
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_gpio --no-default-features --features firmware-esp32s3-sensor-gpio
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-preflight
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-preflight
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-gpio
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-gpio
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
@@ -437,9 +437,9 @@ Resume criteria:
 
 - Use ESP32-S3-WROOM-1 as the first reference target unless hardware findings
   force a different board.
-- Build and flash `esp32s3_recorder_gpio` and `esp32s3_sensor_gpio` on two
-  owned boards after confirming GPIO4 or the selected replacement data pin, the
-  interface circuit, and the JTAG serial/flashing workflow.
+- Build and flash `recorder-gpio` and `sensor-gpio` on two owned boards after
+  confirming GPIO4 or the selected replacement data pin, the interface circuit,
+  and the JTAG serial/flashing workflow.
 - Capture break, bit-period, idle, release, and responder-latency measurements
   for the GPIO path before deciding whether to keep GPIO bitbang or move byte
   transport and edge timing to UART/RMT.

@@ -1,0 +1,57 @@
+[package]
+name = "sdi12-firmware-stm32-nucleo-h7s3l8"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Flashable STM32 NUCLEO-H7S3L8 SDI-12 bring-up firmware"
+publish = false
+
+[features]
+default = ["h7s3l8"]
+h7s3l8 = []
+
+[[bin]]
+name = "recorder-preflight"
+path = "src/bin/recorder-preflight.rs"
+
+[[bin]]
+name = "sensor-preflight"
+path = "src/bin/sensor-preflight.rs"
+
+[[bin]]
+name = "recorder-gpio"
+path = "src/bin/recorder-gpio.rs"
+
+[[bin]]
+name = "sensor-gpio"
+path = "src/bin/sensor-gpio.rs"
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+cortex-m = { workspace = true, features = ["critical-section-single-core"] }
+cortex-m-rt.workspace = true
+defmt.workspace = true
+defmt-rtt.workspace = true
+embassy-executor = { workspace = true, features = [
+    "executor-thread",
+    "platform-cortex-m",
+] }
+embassy-stm32 = { workspace = true, features = [
+    "defmt",
+    "memory-x",
+    "stm32h7s3l8",
+    "time-driver-tim2",
+] }
+embassy-time = { workspace = true, features = [
+    "defmt",
+    "defmt-timestamp-uptime-us",
+] }
+heapless.workspace = true
+panic-probe = { workspace = true, features = ["print-defmt"] }
+sdi12-adapter-embassy-stm32 = { workspace = true, features = [
+    "async",
+    "evidence",
+    "embassy-stm32-h7s3l8",
+] }
+sdi12-bringup.workspace = true
+sdi12-core.workspace = true

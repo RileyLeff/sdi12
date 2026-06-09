@@ -1564,7 +1564,7 @@ pub mod pio_programs {
     }
 }
 
-#[cfg(all(target_arch = "arm", feature = "firmware-usb-supervision"))]
+#[cfg(all(target_arch = "arm", feature = "usb-supervision"))]
 pub mod usb_supervision {
     use core::fmt::{self, Write as _};
 

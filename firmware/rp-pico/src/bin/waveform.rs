@@ -2,8 +2,8 @@
     all(
         target_arch = "arm",
         any(
-            feature = "firmware-rp2040-waveform",
-            feature = "firmware-rp235x-waveform"
+            feature = "rp2040",
+            feature = "rp235x"
         )
     ),
     no_std
@@ -12,8 +12,8 @@
     all(
         target_arch = "arm",
         any(
-            feature = "firmware-rp2040-waveform",
-            feature = "firmware-rp235x-waveform"
+            feature = "rp2040",
+            feature = "rp235x"
         )
     ),
     no_main
@@ -22,8 +22,8 @@
 #[cfg(all(
     target_arch = "arm",
     any(
-        feature = "firmware-rp2040-waveform",
-        feature = "firmware-rp235x-waveform"
+        feature = "rp2040",
+        feature = "rp235x"
     )
 ))]
 mod firmware {
@@ -52,18 +52,18 @@ mod firmware {
     const ASCII_PATTERN: &[u8] = b"0I!\r\n";
     const BINARY_PATTERN: &[u8] = &[0x00, 0x55, 0xaa, 0xff];
     #[cfg(all(
-        feature = "firmware-rp2040-waveform",
-        not(feature = "firmware-rp235x-waveform")
+        feature = "rp2040",
+        not(feature = "rp235x")
     ))]
     const RP_CHIP: &str = "RP2040";
     #[cfg(all(
-        feature = "firmware-rp235x-waveform",
-        not(feature = "firmware-rp2040-waveform")
+        feature = "rp235x",
+        not(feature = "rp2040")
     ))]
     const RP_CHIP: &str = "RP235x";
     #[cfg(all(
-        feature = "firmware-rp2040-waveform",
-        feature = "firmware-rp235x-waveform"
+        feature = "rp2040",
+        feature = "rp235x"
     ))]
     const RP_CHIP: &str = "RP";
 
@@ -130,14 +130,14 @@ mod firmware {
 #[cfg(not(all(
     target_arch = "arm",
     any(
-        feature = "firmware-rp2040-waveform",
-        feature = "firmware-rp235x-waveform"
+        feature = "rp2040",
+        feature = "rp235x"
     )
 )))]
 fn main() {
     println!(
         "Build this example for RP2040/RP235x with \
-         --target thumbv6m-none-eabi --features firmware-rp2040-waveform or \
-         --target thumbv8m.main-none-eabihf --features firmware-rp235x-waveform"
+         --target thumbv6m-none-eabi --features rp2040 or \
+         --target thumbv8m.main-none-eabihf --features rp235x"
     );
 }

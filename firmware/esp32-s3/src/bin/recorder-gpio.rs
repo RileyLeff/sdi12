@@ -1,13 +1,13 @@
 #![cfg_attr(
-    all(target_arch = "xtensa", feature = "firmware-esp32s3-recorder-gpio"),
+    all(target_arch = "xtensa", feature = "esp32s3"),
     no_std
 )]
 #![cfg_attr(
-    all(target_arch = "xtensa", feature = "firmware-esp32s3-recorder-gpio"),
+    all(target_arch = "xtensa", feature = "esp32s3"),
     no_main
 )]
 
-#[cfg(all(target_arch = "xtensa", feature = "firmware-esp32s3-recorder-gpio"))]
+#[cfg(all(target_arch = "xtensa", feature = "esp32s3"))]
 mod firmware {
     use esp_backtrace as _;
     use esp_hal::{
@@ -199,7 +199,7 @@ mod firmware {
         summary: Option<RecorderSmokeSummary>,
     ) {
         let mut evidence = BringupEvidence::new(recorder_case.profile)
-            .with_firmware_binary("esp32s3_recorder_gpio")
+            .with_firmware_binary("recorder-gpio")
             .with_hal_or_runtime("esp-hal GPIO + Delay")
             .with_pinout("GPIO4 SDI-12 data")
             .with_command_sequence(command_sequence);
@@ -246,10 +246,10 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(target_arch = "xtensa", feature = "firmware-esp32s3-recorder-gpio")))]
+#[cfg(not(all(target_arch = "xtensa", feature = "esp32s3")))]
 fn main() {
     println!(
         "Build this example for ESP32-S3 with \
-         --target xtensa-esp32s3-none-elf --features firmware-esp32s3-recorder-gpio"
+         --target xtensa-esp32s3-none-elf --features esp32s3"
     );
 }

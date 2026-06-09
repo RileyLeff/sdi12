@@ -1,0 +1,53 @@
+[package]
+name = "sdi12-firmware-esp32-s3"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Flashable ESP32-S3 SDI-12 bring-up firmware"
+publish = false
+
+[features]
+default = ["esp32s3"]
+esp32s3 = []
+
+[[bin]]
+name = "recorder-preflight"
+path = "src/bin/recorder-preflight.rs"
+
+[[bin]]
+name = "sensor-preflight"
+path = "src/bin/sensor-preflight.rs"
+
+[[bin]]
+name = "recorder-gpio"
+path = "src/bin/recorder-gpio.rs"
+
+[[bin]]
+name = "sensor-gpio"
+path = "src/bin/sensor-gpio.rs"
+
+[target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
+esp-backtrace = { workspace = true, features = [
+    "esp32s3",
+    "panic-handler",
+    "println",
+] }
+esp-hal = { workspace = true, features = [
+    "esp32s3",
+    "exception-handler",
+    "float-save-restore",
+    "rt",
+    "unstable",
+] }
+esp-println = { workspace = true, features = [
+    "esp32s3",
+    "jtag-serial",
+] }
+heapless.workspace = true
+sdi12-adapter-esp = { workspace = true, features = [
+    "evidence",
+    "esp32s3",
+] }
+sdi12-bringup.workspace = true
+sdi12-core.workspace = true

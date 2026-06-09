@@ -32,13 +32,13 @@ and no contention.
 
 ## Phase A: Build The Firmware
 
-Build waveform firmware first. For Pico/Pico W:
+Build Pico-family firmware from the board app package so Cargo uses the
+board-local linker scripts and memory map:
 
 ```sh
+cd firmware/rp-pico
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_waveform \
-  --no-default-features --features firmware-rp2040-waveform
+  rustup run stable cargo build --bin waveform
 ```
 
 Build the owned recorder and demo sensor with USB CDC supervision enabled when
@@ -46,30 +46,25 @@ the laptop should capture the first smoke/serve logs:
 
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_recorder \
-  --no-default-features \
-  --features firmware-rp2040-recorder,firmware-usb-supervision
+  rustup run stable cargo build --bin recorder --features usb-supervision
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= \
-  rustup run stable cargo build -p sdi12-adapter-embassy-rp \
-  --target thumbv6m-none-eabi --example rp_pico_sensor \
-  --no-default-features \
-  --features firmware-rp2040-sensor,firmware-usb-supervision
+  rustup run stable cargo build --bin sensor --features usb-supervision
 ```
 
-For Pico 2 / 2 W, use `thumbv8m.main-none-eabihf` and the matching
-`firmware-rp235x-*` features, then flash with `--chip RP2350` and the
-`target/thumbv8m.main-none-eabihf/...` artifact paths shown below.
+For Pico 2 / 2 W, add `--target thumbv8m.main-none-eabihf --no-default-features
+--features rp235x` and include `usb-supervision` when building recorder or
+sensor firmware for host logs.
 
 ## Phase B: Waveform-Only Safety Gate
 
-Flash `rp_pico_waveform` with no commercial sensor attached:
+Flash `waveform` with no commercial sensor attached. With BOOTSEL mounted on
+macOS:
 
 ```sh
-probe-rs run --chip RP2040 \
-  target/thumbv6m-none-eabi/debug/examples/rp_pico_waveform
-probe-rs run --chip RP2350 \
-  target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_waveform
+mkdir -p ../../target/uf2
+elf2uf2-rs ../../target/thumbv6m-none-eabi/debug/waveform \
+  ../../target/uf2/sdi12-pico-waveform.uf2
+cp ../../target/uf2/sdi12-pico-waveform.uf2 /Volumes/RPI-RP2/
 ```
 
 Pass this gate only when captures show:
@@ -91,23 +86,21 @@ before flashing recorder/sensor traffic.
 Flash the sensor board first:
 
 ```sh
-probe-rs run --chip RP2040 \
-  target/thumbv6m-none-eabi/debug/examples/rp_pico_sensor
-probe-rs run --chip RP2350 \
-  target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_sensor
+elf2uf2-rs ../../target/thumbv6m-none-eabi/debug/sensor \
+  ../../target/uf2/sdi12-pico-sensor.uf2
+cp ../../target/uf2/sdi12-pico-sensor.uf2 /Volumes/RPI-RP2/
 ```
 
-If `firmware-usb-supervision` is enabled, open the enumerated USB CDC serial
-port. The sensor firmware waits for the host connection before entering the
-demo-sensor loop.
+If `usb-supervision` is enabled, open the enumerated USB CDC serial port. The
+sensor firmware waits for the host connection before entering the demo-sensor
+loop.
 
 Then flash the recorder board:
 
 ```sh
-probe-rs run --chip RP2040 \
-  target/thumbv6m-none-eabi/debug/examples/rp_pico_recorder
-probe-rs run --chip RP2350 \
-  target/thumbv8m.main-none-eabihf/debug/examples/rp_pico_recorder
+elf2uf2-rs ../../target/thumbv6m-none-eabi/debug/recorder \
+  ../../target/uf2/sdi12-pico-recorder.uf2
+cp ../../target/uf2/sdi12-pico-recorder.uf2 /Volumes/RPI-RP2/
 ```
 
 If USB CDC supervision is enabled, open the recorder serial port too. The

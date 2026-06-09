@@ -1,13 +1,13 @@
 #![cfg_attr(
-    all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-preflight"),
+    all(target_arch = "arm", feature = "h7s3l8"),
     no_std
 )]
 #![cfg_attr(
-    all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-preflight"),
+    all(target_arch = "arm", feature = "h7s3l8"),
     no_main
 )]
 
-#[cfg(all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-preflight"))]
+#[cfg(all(target_arch = "arm", feature = "h7s3l8"))]
 mod firmware {
     use defmt_rtt as _;
     use panic_probe as _;
@@ -18,7 +18,7 @@ mod firmware {
     use heapless::String;
     use sdi12_adapter_embassy_stm32::{Stm32Profile, embassy_usart};
     use sdi12_bringup::{
-        RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
+        BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY,
         evidence::{
             BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, TimingLimitIssue,
             write_evidence_report,
@@ -38,33 +38,33 @@ mod firmware {
         let _ascii_config = embassy_usart::ascii_7e1_config();
         let _binary_config = embassy_usart::binary_8n1_config();
         let address = Address::zero();
-        let profile = Stm32Profile::nucleo_h7s3l8_recorder(USART, DATA_PIN, TIMER);
-        let recorder_case = profile.recorder_hil_case(
-            "nucleo h7s3l8 recorder preflight",
+        let profile = Stm32Profile::nucleo_h7s3l8_sensor(USART, DATA_PIN, TIMER);
+        let sensor_case = profile.demo_sensor_hil_case(
+            "nucleo h7s3l8 demo sensor preflight",
             INTERFACE_CIRCUIT,
             Counterpart::Unknown,
-            RecorderSmokeOptions::full(address),
         );
-        let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
+        let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut missing = heapless::Vec::<EvidenceField, 32>::new();
         let mut timing = heapless::Vec::<TimingLimitIssue, 8>::new();
         let mut electrical = heapless::Vec::<ElectricalLimitIssue, 8>::new();
         let mut evidence_report = String::<EVIDENCE_REPORT_BYTES>::new();
 
-        if recorder_case
-            .write_command_sequence(&mut command_sequence)
+        if sensor_case
+            .write_demo_command_sequence(address, &mut command_sequence)
             .is_ok()
         {
             info!(
-                "STM32 recorder command sequence: {=str}",
+                "STM32 demo sensor command sequence: {=str}",
                 command_sequence.as_str()
             );
         } else {
-            warn!("STM32 recorder command sequence did not fit log buffer");
+            warn!("STM32 demo sensor command sequence did not fit log buffer");
         }
 
-        let evidence = BringupEvidence::new(recorder_case.profile);
-        let report = recorder_case.check_evidence_report(
+        let evidence = BringupEvidence::new(sensor_case.profile);
+        let report = sensor_case.check_demo_sensor_evidence_report(
+            address,
             &evidence,
             &mut missing,
             &mut timing,
@@ -74,20 +74,20 @@ mod firmware {
 
         if write_evidence_report(&mut evidence_report, &report).is_ok() {
             info!(
-                "STM32 recorder evidence report:\n{=str}",
+                "STM32 demo sensor evidence report:\n{=str}",
                 evidence_report.as_str()
             );
         } else {
-            warn!("STM32 recorder evidence report did not fit log buffer");
+            warn!("STM32 demo sensor evidence report did not fit log buffer");
         }
 
         info!(
-            "STM32 recorder preflight: USART={=str} data_pin={=str} timer={=str} missing_evidence={}",
+            "STM32 demo sensor preflight: USART={=str} data_pin={=str} timer={=str} missing_evidence={}",
             USART, DATA_PIN, TIMER, missing_count
         );
         info!("USART 1200-baud ASCII 7E1 and binary 8N1 configs compiled for target");
         warn!(
-            "real SDI-12 bus binding, release timing, and electrical evidence still require bench hardware"
+            "real SDI-12 bus binding, break/idle detection, and first-byte latency evidence still require bench hardware"
         );
 
         loop {
@@ -96,10 +96,10 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(target_arch = "arm", feature = "firmware-h7s3l8-recorder-preflight")))]
+#[cfg(not(all(target_arch = "arm", feature = "h7s3l8")))]
 fn main() {
     println!(
         "Build this example for STM32 NUCLEO-H7S3L8 with \
-         --target thumbv7em-none-eabihf --features firmware-h7s3l8-recorder-preflight"
+         --target thumbv7em-none-eabihf --features h7s3l8"
     );
 }
