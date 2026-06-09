@@ -212,15 +212,16 @@ the exact smoke options and returns one summary for missing fields, timing limit
 issues, and electrical limit issues; for example, a full smoke run that includes
 high-volume binary also requires a captured 8N1 binary bit period. Firmware can
 write the canonical command-sequence text with
-`RecorderHilCase::write_command_sequence` and print missing `EvidenceField`
-entries with `EvidenceField::label()`, timing failures with
-`TimingLimitIssue::label()`, and electrical failures with
-`ElectricalLimitIssue::label()`.
+`RecorderHilCase::write_command_sequence`, then prefer
+`RecorderHilCase::check_evidence_report` plus `write_evidence_report` for
+serial logs or host-side bench notes. The report uses `EvidenceField::label()`,
+`TimingLimitIssue::label()`, and `ElectricalLimitIssue::label()` as stable
+names and includes measured-vs-limit details for timing and electrical issues.
 For responder bring-up, use `SensorHilCase::check_evidence` to require detected
 break timing, detected idle timing, response mark, first-byte latency, release
 timing, and the same electrical measurements. When the responder firmware uses
-`BringupDemoSensor`, prefer `SensorHilCase::check_demo_sensor_evidence` and
-print the command text from `BringupDemoSensor::write_command_sequence` or
+`BringupDemoSensor`, prefer `SensorHilCase::check_demo_sensor_evidence_report`
+and print the command text from `BringupDemoSensor::write_command_sequence` or
 `SensorHilCase::write_demo_command_sequence` so the evidence proves the full
 demo command suite was exercised.
 

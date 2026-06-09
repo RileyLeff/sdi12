@@ -129,6 +129,10 @@ The first owned-pair pass requires:
 - The resulting `BringupEvidence` passes `RecorderHilCase::check_evidence` for
   the recorder run and `SensorHilCase::check_demo_sensor_evidence` for the demo
   sensor run.
+- Firmware or host supervision prints the shared
+  `sdi12_bringup::evidence::write_evidence_report` output so every missing
+  field, timing limit issue, and electrical limit issue is visible in the bench
+  log.
 
 Do not copy the RP compact detector's threshold-only return values into
 `TimingEvidence::detected_break` or
@@ -185,8 +189,10 @@ next_action:
 ```
 
 Map the note into `sdi12_bringup::evidence::BringupEvidence` before marking the
-run passed. A missing required field, timing limit issue, or electrical limit
-issue is a failed hardware gate even if the application logs look good.
+run passed. Prefer the matching `check_*_report` helper and render it with
+`write_evidence_report`; a missing required field, timing limit issue, or
+electrical limit issue is a failed hardware gate even if the application logs
+look good.
 
 ## Stop Conditions
 

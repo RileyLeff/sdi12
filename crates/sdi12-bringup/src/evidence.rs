@@ -4,6 +4,7 @@
 //! ignored HIL tests, and bench notes a common vocabulary for recording what was
 //! actually measured before an adapter is marked hardware-validated.
 
+use core::fmt;
 use heapless::{String, Vec};
 use sdi12_bus::{
     BIT_TIME_US, BREAK_MIN, Duration, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE,
@@ -785,6 +786,38 @@ impl EvidenceCheckSummary {
             && self.timing_limit_issues == 0
             && self.electrical_limit_issues == 0
     }
+
+    pub const fn total_issues(self) -> usize {
+        self.missing_required_fields + self.timing_limit_issues + self.electrical_limit_issues
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct EvidenceReport<'a> {
+    pub summary: EvidenceCheckSummary,
+    pub missing_required_fields: &'a [EvidenceField],
+    pub timing_limit_issues: &'a [TimingLimitIssue],
+    pub electrical_limit_issues: &'a [ElectricalLimitIssue],
+}
+
+impl<'a> EvidenceReport<'a> {
+    pub const fn new(
+        summary: EvidenceCheckSummary,
+        missing_required_fields: &'a [EvidenceField],
+        timing_limit_issues: &'a [TimingLimitIssue],
+        electrical_limit_issues: &'a [ElectricalLimitIssue],
+    ) -> Self {
+        Self {
+            summary,
+            missing_required_fields,
+            timing_limit_issues,
+            electrical_limit_issues,
+        }
+    }
+
+    pub const fn passed(&self) -> bool {
+        self.summary.passed()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1073,6 +1106,30 @@ impl<'a> BringupEvidence<'a> {
         }
     }
 
+    pub fn check_report<
+        'report,
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        missing: &'report mut Vec<EvidenceField, MISSING>,
+        timing_issues: &'report mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &'report mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceReport<'report> {
+        missing.clear();
+        timing_issues.clear();
+        electrical_issues.clear();
+
+        let summary = self.check(missing, timing_issues, electrical_issues);
+        EvidenceReport::new(
+            summary,
+            missing.as_slice(),
+            timing_issues.as_slice(),
+            electrical_issues.as_slice(),
+        )
+    }
+
     pub fn check_for_recorder_options<
         const MISSING: usize,
         const TIMING: usize,
@@ -1090,6 +1147,32 @@ impl<'a> BringupEvidence<'a> {
             timing_limit_issues: self.timing.check_limits(timing_issues),
             electrical_limit_issues: self.electrical.check_limits(electrical_issues),
         }
+    }
+
+    pub fn check_report_for_recorder_options<
+        'report,
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        options: RecorderSmokeOptions,
+        missing: &'report mut Vec<EvidenceField, MISSING>,
+        timing_issues: &'report mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &'report mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceReport<'report> {
+        missing.clear();
+        timing_issues.clear();
+        electrical_issues.clear();
+
+        let summary =
+            self.check_for_recorder_options(options, missing, timing_issues, electrical_issues);
+        EvidenceReport::new(
+            summary,
+            missing.as_slice(),
+            timing_issues.as_slice(),
+            electrical_issues.as_slice(),
+        )
     }
 }
 
@@ -1125,6 +1208,31 @@ impl<'a> RecorderHilCase<'a> {
             timing_limit_issues: evidence.timing.check_limits(timing_issues),
             electrical_limit_issues: evidence.electrical.check_limits(electrical_issues),
         }
+    }
+
+    pub fn check_evidence_report<
+        'report,
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        evidence: &BringupEvidence<'_>,
+        missing: &'report mut Vec<EvidenceField, MISSING>,
+        timing_issues: &'report mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &'report mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceReport<'report> {
+        missing.clear();
+        timing_issues.clear();
+        electrical_issues.clear();
+
+        let summary = self.check_evidence(evidence, missing, timing_issues, electrical_issues);
+        EvidenceReport::new(
+            summary,
+            missing.as_slice(),
+            timing_issues.as_slice(),
+            electrical_issues.as_slice(),
+        )
     }
 }
 
@@ -1181,6 +1289,31 @@ impl<'a> SensorHilCase<'a> {
         }
     }
 
+    pub fn check_evidence_report<
+        'report,
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        evidence: &BringupEvidence<'_>,
+        missing: &'report mut Vec<EvidenceField, MISSING>,
+        timing_issues: &'report mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &'report mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceReport<'report> {
+        missing.clear();
+        timing_issues.clear();
+        electrical_issues.clear();
+
+        let summary = self.check_evidence(evidence, missing, timing_issues, electrical_issues);
+        EvidenceReport::new(
+            summary,
+            missing.as_slice(),
+            timing_issues.as_slice(),
+            electrical_issues.as_slice(),
+        )
+    }
+
     pub fn check_demo_sensor_evidence<
         const MISSING: usize,
         const TIMING: usize,
@@ -1199,6 +1332,38 @@ impl<'a> SensorHilCase<'a> {
             timing_limit_issues: evidence.timing.check_limits(timing_issues),
             electrical_limit_issues: evidence.electrical.check_limits(electrical_issues),
         }
+    }
+
+    pub fn check_demo_sensor_evidence_report<
+        'report,
+        const MISSING: usize,
+        const TIMING: usize,
+        const ELECTRICAL: usize,
+    >(
+        &self,
+        address: sdi12_core::Address,
+        evidence: &BringupEvidence<'_>,
+        missing: &'report mut Vec<EvidenceField, MISSING>,
+        timing_issues: &'report mut Vec<TimingLimitIssue, TIMING>,
+        electrical_issues: &'report mut Vec<ElectricalLimitIssue, ELECTRICAL>,
+    ) -> EvidenceReport<'report> {
+        missing.clear();
+        timing_issues.clear();
+        electrical_issues.clear();
+
+        let summary = self.check_demo_sensor_evidence(
+            address,
+            evidence,
+            missing,
+            timing_issues,
+            electrical_issues,
+        );
+        EvidenceReport::new(
+            summary,
+            missing.as_slice(),
+            timing_issues.as_slice(),
+            electrical_issues.as_slice(),
+        )
     }
 }
 
@@ -1278,6 +1443,216 @@ impl EvidenceField {
             Self::DataLineSlewRate => "data-line slew rate",
             Self::LoadedBusPower => "loaded bus power",
         }
+    }
+}
+
+pub fn write_evidence_report<W: fmt::Write>(
+    out: &mut W,
+    report: &EvidenceReport<'_>,
+) -> fmt::Result {
+    let status = if report.passed() { "PASS" } else { "FAIL" };
+    writeln!(out, "hardware evidence: {status}")?;
+    writeln!(out, "total issues: {}", report.summary.total_issues())?;
+
+    write_evidence_field_section(
+        out,
+        "missing required fields",
+        report.summary.missing_required_fields,
+        report.missing_required_fields,
+    )?;
+    write_timing_issue_section(
+        out,
+        "timing limit issues",
+        report.summary.timing_limit_issues,
+        report.timing_limit_issues,
+    )?;
+    write_electrical_issue_section(
+        out,
+        "electrical limit issues",
+        report.summary.electrical_limit_issues,
+        report.electrical_limit_issues,
+    )
+}
+
+fn write_evidence_field_section<W: fmt::Write>(
+    out: &mut W,
+    title: &str,
+    total: usize,
+    fields: &[EvidenceField],
+) -> fmt::Result {
+    writeln!(out, "{title}: {total}")?;
+    for field in fields {
+        writeln!(out, "  - {}", field.label())?;
+    }
+    write_truncated_count(
+        out,
+        total,
+        fields.len(),
+        "missing required field",
+        "missing required fields",
+    )
+}
+
+fn write_timing_issue_section<W: fmt::Write>(
+    out: &mut W,
+    title: &str,
+    total: usize,
+    issues: &[TimingLimitIssue],
+) -> fmt::Result {
+    writeln!(out, "{title}: {total}")?;
+    for issue in issues {
+        out.write_str("  - ")?;
+        write_timing_issue(out, *issue)?;
+        out.write_str("\n")?;
+    }
+    write_truncated_count(
+        out,
+        total,
+        issues.len(),
+        "timing limit issue",
+        "timing limit issues",
+    )
+}
+
+fn write_electrical_issue_section<W: fmt::Write>(
+    out: &mut W,
+    title: &str,
+    total: usize,
+    issues: &[ElectricalLimitIssue],
+) -> fmt::Result {
+    writeln!(out, "{title}: {total}")?;
+    for issue in issues {
+        out.write_str("  - ")?;
+        write_electrical_issue(out, *issue)?;
+        out.write_str("\n")?;
+    }
+    write_truncated_count(
+        out,
+        total,
+        issues.len(),
+        "electrical limit issue",
+        "electrical limit issues",
+    )
+}
+
+fn write_truncated_count<W: fmt::Write>(
+    out: &mut W,
+    total: usize,
+    shown: usize,
+    singular: &str,
+    plural: &str,
+) -> fmt::Result {
+    if total > shown {
+        let remaining = total - shown;
+        let noun = if remaining == 1 { singular } else { plural };
+        writeln!(out, "  - ... {remaining} more {noun} not stored")?;
+    }
+    Ok(())
+}
+
+fn write_timing_issue<W: fmt::Write>(out: &mut W, issue: TimingLimitIssue) -> fmt::Result {
+    match issue {
+        TimingLimitIssue::RecorderBreakTooShort { measured, minimum }
+        | TimingLimitIssue::DetectedBreakTooShort { measured, minimum }
+        | TimingLimitIssue::DetectedIdleBeforeCommandTooShort { measured, minimum }
+        | TimingLimitIssue::MarkBeforeCommandTooShort { measured, minimum }
+        | TimingLimitIssue::MarkBeforeResponseTooShort { measured, minimum }
+        | TimingLimitIssue::AsciiBitPeriodTooShort { measured, minimum }
+        | TimingLimitIssue::BinaryBitPeriodTooShort { measured, minimum } => write!(
+            out,
+            "{} (measured {} us, minimum {} us)",
+            issue.label(),
+            measured.as_micros(),
+            minimum.as_micros()
+        ),
+        TimingLimitIssue::AsciiBitPeriodTooLong { measured, maximum }
+        | TimingLimitIssue::BinaryBitPeriodTooLong { measured, maximum }
+        | TimingLimitIssue::ResponseStartTooLate { measured, maximum }
+        | TimingLimitIssue::RecorderReleaseTooLate { measured, maximum }
+        | TimingLimitIssue::SensorReleaseTooLate { measured, maximum } => write!(
+            out,
+            "{} (measured {} us, maximum {} us)",
+            issue.label(),
+            measured.as_micros(),
+            maximum.as_micros()
+        ),
+    }
+}
+
+fn write_electrical_issue<W: fmt::Write>(out: &mut W, issue: ElectricalLimitIssue) -> fmt::Result {
+    match issue {
+        ElectricalLimitIssue::TransmitterOnSourceResistanceTooLow {
+            measured_ohms,
+            minimum_ohms,
+        }
+        | ElectricalLimitIssue::TransmitterOffResistanceTooLow {
+            measured_ohms,
+            minimum_ohms,
+        } => write!(
+            out,
+            "{} (measured {measured_ohms} ohms, minimum {minimum_ohms} ohms)",
+            issue.label()
+        ),
+        ElectricalLimitIssue::TransmitterOnSourceResistanceTooHigh {
+            measured_ohms,
+            maximum_ohms,
+        }
+        | ElectricalLimitIssue::TransmitterOffResistanceTooHigh {
+            measured_ohms,
+            maximum_ohms,
+        } => write!(
+            out,
+            "{} (measured {measured_ohms} ohms, maximum {maximum_ohms} ohms)",
+            issue.label()
+        ),
+        ElectricalLimitIssue::DataLineMarkingVoltageTooLow {
+            measured_mv,
+            minimum_mv,
+        }
+        | ElectricalLimitIssue::DataLineSpacingVoltageTooLow {
+            measured_mv,
+            minimum_mv,
+        } => write!(
+            out,
+            "{} (measured {measured_mv} mV, minimum {minimum_mv} mV)",
+            issue.label()
+        ),
+        ElectricalLimitIssue::DataLineMarkingVoltageTooHigh {
+            measured_mv,
+            maximum_mv,
+        }
+        | ElectricalLimitIssue::DataLineSpacingVoltageTooHigh {
+            measured_mv,
+            maximum_mv,
+        } => write!(
+            out,
+            "{} (measured {measured_mv} mV, maximum {maximum_mv} mV)",
+            issue.label()
+        ),
+        ElectricalLimitIssue::DataLineSlewRateTooHigh {
+            measured_mv_per_us,
+            maximum_mv_per_us,
+        } => write!(
+            out,
+            "{} (measured {measured_mv_per_us} mV/us, maximum {maximum_mv_per_us} mV/us)",
+            issue.label()
+        ),
+        ElectricalLimitIssue::LoadedBusPowerTooLow {
+            measured_mv,
+            minimum_mv,
+        } => write!(
+            out,
+            "{} (measured {measured_mv} mV, minimum {minimum_mv} mV)",
+            issue.label()
+        ),
+        ElectricalLimitIssue::LoadedBusPowerTooHigh {
+            measured_mv,
+            maximum_mv,
+        } => write!(
+            out,
+            "{} (measured {measured_mv} mV, maximum {maximum_mv} mV)",
+            issue.label()
+        ),
     }
 }
 
@@ -1848,6 +2223,72 @@ mod tests {
         assert!(missing.is_empty());
         assert!(timing.is_empty());
         assert!(electrical.is_empty());
+    }
+
+    #[test]
+    fn evidence_report_writes_missing_fields_and_limit_details() {
+        let address = Address::zero();
+        let case = RecorderHilCase::new(recorder_profile(), RecorderSmokeOptions::full(address));
+        let mut evidence = complete_recorder_evidence();
+        evidence.timing.recorder_break = Some(Duration::from_millis(11));
+        evidence.electrical.loaded_bus_power_mv = Some(9_000);
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+
+        let report =
+            case.check_evidence_report(&evidence, &mut missing, &mut timing, &mut electrical);
+
+        assert_eq!(report.summary.total_issues(), 3);
+        assert!(!report.passed());
+        assert_eq!(
+            report.missing_required_fields,
+            &[EvidenceField::BinaryBitPeriod]
+        );
+
+        let mut text = String::<1024>::new();
+        write_evidence_report(&mut text, &report).unwrap();
+
+        assert!(text.as_str().contains("hardware evidence: FAIL"));
+        assert!(text.as_str().contains("total issues: 3"));
+        assert!(text.as_str().contains("  - binary bit period"));
+        assert!(
+            text.as_str()
+                .contains("recorder break too short (measured 11000 us, minimum 12000 us)")
+        );
+        assert!(
+            text.as_str()
+                .contains("loaded bus power too low (measured 9000 mV, minimum 9600 mV)")
+        );
+    }
+
+    #[test]
+    fn evidence_report_counts_failures_beyond_embedded_buffers() {
+        let evidence = BringupEvidence::new(HardwareProfile::new(
+            "pico recorder",
+            BoardFamily::RpPico,
+            HardwareRole::Recorder,
+            "sdi12-adapter-embassy-rp",
+        ));
+        let mut missing = Vec::<EvidenceField, 2>::new();
+        let mut timing = Vec::<TimingLimitIssue, 0>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 0>::new();
+
+        let report = evidence.check_report(&mut missing, &mut timing, &mut electrical);
+
+        assert!(report.summary.missing_required_fields > report.missing_required_fields.len());
+        assert_eq!(report.missing_required_fields.len(), 2);
+
+        let mut text = String::<256>::new();
+        write_evidence_report(&mut text, &report).unwrap();
+
+        assert!(text.as_str().contains("hardware evidence: FAIL"));
+        assert!(text.as_str().contains("missing required fields:"));
+        assert!(
+            text.as_str()
+                .contains("more missing required fields not stored")
+        );
     }
 
     #[test]

@@ -126,4 +126,5 @@ embassy-rp = { workspace = true, optional = true }
 fixed = { workspace = true, optional = true }
 
 [dev-dependencies]
+heapless.workspace = true
 sdi12-bringup.workspace = true

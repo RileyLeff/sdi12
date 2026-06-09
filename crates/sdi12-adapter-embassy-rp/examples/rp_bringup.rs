@@ -2,7 +2,10 @@
 use sdi12_adapter_embassy_rp::pio_programs::{PioProgramAllocation, PioTimingPlan};
 use sdi12_adapter_embassy_rp::{Role, RpBoard, RpPioProfile, VALIDATION_STEPS};
 #[cfg(feature = "evidence")]
-use sdi12_bringup::evidence::{BringupEvidence, Counterpart, EvidenceField};
+use sdi12_bringup::evidence::{
+    BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, TimingLimitIssue,
+    write_evidence_report,
+};
 use sdi12_bringup::{
     BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
     RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
@@ -63,6 +66,9 @@ fn main() {
         let mut sensor_command_sequence =
             heapless::String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut missing = heapless::Vec::<EvidenceField, 32>::new();
+        let mut timing = heapless::Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = heapless::Vec::<ElectricalLimitIssue, 8>::new();
+        let mut report_text = heapless::String::<2048>::new();
 
         recorder_case
             .write_command_sequence(&mut recorder_command_sequence)
@@ -76,28 +82,80 @@ fn main() {
             demo_command_sequence.as_str()
         );
 
-        let missing_count =
-            recorder_case.missing_required_evidence_fields(&recorder_evidence, &mut missing);
+        {
+            let report = recorder_case.check_evidence_report(
+                &recorder_evidence,
+                &mut missing,
+                &mut timing,
+                &mut electrical,
+            );
 
-        assert!(missing_count > 0);
-        assert!(missing.contains(&EvidenceField::Counterpart));
-        assert!(missing.contains(&EvidenceField::GitCommit));
-        assert!(missing.contains(&EvidenceField::DataLineMarkingVoltage));
-        assert!(missing.contains(&EvidenceField::DataLineSpacingVoltage));
+            write_evidence_report(&mut report_text, &report).unwrap();
+
+            assert!(report.summary.missing_required_fields > 0);
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::Counterpart)
+            );
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::GitCommit)
+            );
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::DataLineMarkingVoltage)
+            );
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::DataLineSpacingVoltage)
+            );
+            assert!(report_text.as_str().contains("hardware evidence: FAIL"));
+        }
 
         let sensor_evidence = BringupEvidence::new(sensor_case.profile);
         missing.clear();
-        let sensor_missing_count = sensor_case.missing_required_demo_sensor_evidence_fields(
-            address,
-            &sensor_evidence,
-            &mut missing,
-        );
+        timing.clear();
+        electrical.clear();
+        report_text.clear();
 
-        assert!(sensor_missing_count > 0);
-        assert!(missing.contains(&EvidenceField::CommandSequence));
-        assert!(missing.contains(&EvidenceField::DetectedBreakTiming));
-        assert!(missing.contains(&EvidenceField::DetectedIdleTiming));
-        assert!(missing.contains(&EvidenceField::ResponseStartLatency));
+        {
+            let report = sensor_case.check_demo_sensor_evidence_report(
+                address,
+                &sensor_evidence,
+                &mut missing,
+                &mut timing,
+                &mut electrical,
+            );
+
+            write_evidence_report(&mut report_text, &report).unwrap();
+
+            assert!(report.summary.missing_required_fields > 0);
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::CommandSequence)
+            );
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::DetectedBreakTiming)
+            );
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::DetectedIdleTiming)
+            );
+            assert!(
+                report
+                    .missing_required_fields
+                    .contains(&EvidenceField::ResponseStartLatency)
+            );
+            assert!(report_text.as_str().contains("hardware evidence: FAIL"));
+        }
     }
 
     let _ = (demo_sensor, recorder_profile, sensor_profile);

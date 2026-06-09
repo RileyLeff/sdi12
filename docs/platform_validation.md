@@ -35,6 +35,11 @@ hardware phases:
   entry points so board firmware can share the same blocking or async HIL
   harness shape. Use `SensorHilCase::check_demo_sensor_evidence` when the
   responder firmware is `BringupDemoSensor`.
+- `check_report`, `check_evidence_report`, and
+  `check_demo_sensor_evidence_report` fill bounded issue buffers and return an
+  `EvidenceReport`. Render it with `write_evidence_report` in firmware logs or
+  host-side bench tools so missing fields, timing failures, and electrical
+  failures use the same labels and measured-vs-limit details everywhere.
 - Family adapter crates expose an opt-in `evidence` feature that maps their
   local RP, STM32, or ESP target profiles into the shared `HardwareProfile`
   type. Use that in board binaries to avoid duplicating board, role, backend,
