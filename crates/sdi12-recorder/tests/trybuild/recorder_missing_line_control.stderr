@@ -9,12 +9,13 @@ error[E0599]: the method `acknowledge` exists for struct `Recorder<ByteOnly>`, b
    |
    = note: the following trait bounds were not satisfied:
            `ByteOnly: MonotonicClock`
+           which is required by `ByteOnly: BlockingRecorderBus`
            `ByteOnly: DriveLine`
-           which is required by `ByteOnly: BlockingBus`
+           which is required by `ByteOnly: BlockingRecorderBus`
            `ByteOnly: ReleaseLine`
-           which is required by `ByteOnly: BlockingBus`
+           which is required by `ByteOnly: BlockingRecorderBus`
            `ByteOnly: sdi12_bus::Delay`
-           which is required by `ByteOnly: BlockingBus`
+           which is required by `ByteOnly: BlockingRecorderBus`
 note: the traits `DriveLine`, `MonotonicClock`, `ReleaseLine`,  and `sdi12_bus::Delay` must be implemented
   --> $WORKSPACE/crates/sdi12-bus/src/lib.rs
    |

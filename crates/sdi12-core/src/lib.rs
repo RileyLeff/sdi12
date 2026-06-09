@@ -1328,40 +1328,51 @@ impl<'a> BinaryPacket<'a> {
         let mut values = Vec::new();
         let mut offset = 0usize;
         while offset < self.payload.len() {
-            let value = match self.data_type {
-                BinaryDataType::InvalidRequest => unreachable!(),
-                BinaryDataType::I8 => BinaryValue::I8(self.payload[offset] as i8),
-                BinaryDataType::U8 => BinaryValue::U8(self.payload[offset]),
-                BinaryDataType::I16 => BinaryValue::I16(i16::from_le_bytes(
-                    self.payload[offset..offset + 2].try_into().unwrap(),
-                )),
-                BinaryDataType::U16 => BinaryValue::U16(u16::from_le_bytes(
-                    self.payload[offset..offset + 2].try_into().unwrap(),
-                )),
-                BinaryDataType::I32 => BinaryValue::I32(i32::from_le_bytes(
-                    self.payload[offset..offset + 4].try_into().unwrap(),
-                )),
-                BinaryDataType::U32 => BinaryValue::U32(u32::from_le_bytes(
-                    self.payload[offset..offset + 4].try_into().unwrap(),
-                )),
-                BinaryDataType::I64 => BinaryValue::I64(i64::from_le_bytes(
-                    self.payload[offset..offset + 8].try_into().unwrap(),
-                )),
-                BinaryDataType::U64 => BinaryValue::U64(u64::from_le_bytes(
-                    self.payload[offset..offset + 8].try_into().unwrap(),
-                )),
-                BinaryDataType::F32 => BinaryValue::F32(f32::from_le_bytes(
-                    self.payload[offset..offset + 4].try_into().unwrap(),
-                )),
-                BinaryDataType::F64 => BinaryValue::F64(f64::from_le_bytes(
-                    self.payload[offset..offset + 8].try_into().unwrap(),
-                )),
-            };
+            let value =
+                match self.data_type {
+                    BinaryDataType::InvalidRequest => return Err(Error::PacketSizeMismatch),
+                    BinaryDataType::I8 => BinaryValue::I8(self.payload[offset] as i8),
+                    BinaryDataType::U8 => BinaryValue::U8(self.payload[offset]),
+                    BinaryDataType::I16 => BinaryValue::I16(i16::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::U16 => BinaryValue::U16(u16::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::I32 => BinaryValue::I32(i32::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::U32 => BinaryValue::U32(u32::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::I64 => BinaryValue::I64(i64::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::U64 => BinaryValue::U64(u64::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::F32 => BinaryValue::F32(f32::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                    BinaryDataType::F64 => BinaryValue::F64(f64::from_le_bytes(
+                        fixed_payload_bytes(self.payload, offset)?,
+                    )),
+                };
             values.push(value).map_err(|_| Error::TooManyValues)?;
             offset += size;
         }
         Ok(values)
     }
+}
+
+fn fixed_payload_bytes<const N: usize>(payload: &[u8], offset: usize) -> Result<[u8; N]> {
+    let range_end = offset.saturating_add(N);
+    let Some(bytes) = payload.get(offset..range_end) else {
+        return Err(Error::PacketSizeMismatch);
+    };
+    let mut out = [0; N];
+    out.copy_from_slice(bytes);
+    Ok(out)
 }
 
 pub fn parse_ack_response(input: &[u8]) -> Result<Address> {

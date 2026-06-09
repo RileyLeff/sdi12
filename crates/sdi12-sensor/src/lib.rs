@@ -12,9 +12,10 @@
 pub use sdi12_bus as bus;
 pub use sdi12_core as protocol;
 
+use core::fmt;
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BYTE_TIME_7E1_US, BlockingBus, BlockingResponderBus, Duration, FrameMode,
+    BYTE_TIME_7E1_US, BlockingBus, BlockingResponderBus, BusEvent, Duration, FrameMode,
     IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
     MARK_BEFORE_RESPONSE, MonotonicClock, SENSOR_WAKE_MAX,
 };
@@ -41,6 +42,14 @@ pub struct MeasurementPlan {
 impl MeasurementPlan {
     pub const fn immediate(count: u16) -> Self {
         Self { seconds: 0, count }
+    }
+
+    pub const fn after(seconds: u16, count: u16) -> Self {
+        Self { seconds, count }
+    }
+
+    pub const fn delayed(seconds: u16, count: u16) -> Self {
+        Self::after(seconds, count)
     }
 
     pub const fn unavailable() -> Self {
@@ -84,6 +93,33 @@ impl<E> From<ProtocolError> for Error<E> {
     }
 }
 
+impl<E> fmt::Display for Error<E>
+where
+    E: fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protocol(error) => write!(f, "protocol error: {error}"),
+            Self::Handler(error) => write!(f, "sensor handler error: {error}"),
+            Self::TooLong => f.write_str("sensor response exceeded configured capacity"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<E> std::error::Error for Error<E>
+where
+    E: std::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Protocol(error) => Some(error),
+            Self::Handler(error) => Some(error),
+            Self::TooLong => None,
+        }
+    }
+}
+
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 
 pub const ADDRESS_CHANGE_QUIET_PERIOD: Duration = Duration::from_millis(1_000);
@@ -95,6 +131,33 @@ const SERVICE_REQUEST_RESPONSE_BYTES: usize = 3;
 pub enum RuntimeError<BusE, HandlerE> {
     Bus(BusE),
     Sensor(Error<HandlerE>),
+}
+
+impl<BusE, HandlerE> fmt::Display for RuntimeError<BusE, HandlerE>
+where
+    BusE: fmt::Display,
+    HandlerE: fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(error) => write!(f, "bus runtime error: {error}"),
+            Self::Sensor(error) => write!(f, "sensor runtime error: {error}"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<BusE, HandlerE> std::error::Error for RuntimeError<BusE, HandlerE>
+where
+    BusE: std::error::Error + 'static,
+    HandlerE: std::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bus(error) => Some(error),
+            Self::Sensor(error) => Some(error),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -483,6 +546,14 @@ fn ascii_wire_time(bytes_len: usize) -> Duration {
     Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(bytes_len as u64))
 }
 
+fn command_timeout_outcome(command_is_empty: bool) -> ServeOutcome {
+    if command_is_empty {
+        ServeOutcome::NoCommand
+    } else {
+        ServeOutcome::CommandTimeout
+    }
+}
+
 fn service_request_cannot_finish_before_deadline(
     elapsed: Duration,
     processing_time: Duration,
@@ -732,13 +803,25 @@ where
             .map_err(RuntimeError::Bus)?;
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
-            let Some(byte) = bus.read_byte(timeout).map_err(RuntimeError::Bus)? else {
-                return Ok(if command.is_empty() {
-                    ServeOutcome::NoCommand
-                } else {
-                    ServeOutcome::CommandTimeout
-                });
-            };
+            let byte =
+                match sdi12_bus::ReadByte::read_event(bus, timeout).map_err(RuntimeError::Bus)? {
+                    BusEvent::Byte(byte) => byte,
+                    BusEvent::Timeout | BusEvent::Idle(_) => {
+                        return Ok(command_timeout_outcome(command.is_empty()));
+                    }
+                    BusEvent::ParityError => {
+                        return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
+                    }
+                    BusEvent::FramingError => {
+                        return Ok(ServeOutcome::InvalidCommand(ProtocolError::FramingError));
+                    }
+                    BusEvent::BusContention => {
+                        return Ok(ServeOutcome::InvalidCommand(ProtocolError::BusContention));
+                    }
+                    BusEvent::Break(_) => {
+                        return Ok(ServeOutcome::InvalidCommand(ProtocolError::InvalidCommand));
+                    }
+                };
             command
                 .push(byte)
                 .map_err(|_| RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong)))?;
@@ -923,15 +1006,26 @@ where
             .map_err(RuntimeError::Bus)?;
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
-            let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
+            let byte = match sdi12_bus::AsyncReadByte::read_event(bus, timeout)
                 .await
                 .map_err(RuntimeError::Bus)?
-            else {
-                return Ok(if command.is_empty() {
-                    ServeOutcome::NoCommand
-                } else {
-                    ServeOutcome::CommandTimeout
-                });
+            {
+                BusEvent::Byte(byte) => byte,
+                BusEvent::Timeout | BusEvent::Idle(_) => {
+                    return Ok(command_timeout_outcome(command.is_empty()));
+                }
+                BusEvent::ParityError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
+                }
+                BusEvent::FramingError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::FramingError));
+                }
+                BusEvent::BusContention => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::BusContention));
+                }
+                BusEvent::Break(_) => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::InvalidCommand));
+                }
             };
             command
                 .push(byte)
@@ -1738,15 +1832,26 @@ where
             .map_err(RuntimeError::Bus)?;
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
-            let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
+            let byte = match sdi12_bus::AsyncReadByte::read_event(bus, timeout)
                 .await
                 .map_err(RuntimeError::Bus)?
-            else {
-                return Ok(if command.is_empty() {
-                    ServeOutcome::NoCommand
-                } else {
-                    ServeOutcome::CommandTimeout
-                });
+            {
+                BusEvent::Byte(byte) => byte,
+                BusEvent::Timeout | BusEvent::Idle(_) => {
+                    return Ok(command_timeout_outcome(command.is_empty()));
+                }
+                BusEvent::ParityError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
+                }
+                BusEvent::FramingError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::FramingError));
+                }
+                BusEvent::BusContention => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::BusContention));
+                }
+                BusEvent::Break(_) => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::InvalidCommand));
+                }
             };
             command
                 .push(byte)
@@ -3898,7 +4003,7 @@ mod tests {
         use sdi12_bus::{
             BREAK_MIN, FrameMode, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
             MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX, SetFrameMode,
-            fake::{FakeBus, WriteOp},
+            fake::{FakeBus, ReadOp, WriteOp},
         };
 
         fn assert_ascii_frame_mode_before_first_read(bus: &FakeBus) {
@@ -4334,6 +4439,23 @@ mod tests {
         }
 
         #[test]
+        fn serve_one_reports_wire_corruption_as_invalid_command() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_read(ReadOp::ParityError);
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::InvalidCommand(ProtocolError::ParityError)
+            );
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[test]
         fn serve_one_writes_response_after_valid_break_and_mark() {
             let mut responder = Responder::new(MockSensor::new());
             let mut bus = FakeBus::new();
@@ -4613,6 +4735,24 @@ mod tests {
 
         #[cfg(feature = "async")]
         #[test]
+        fn serve_one_async_reports_wire_corruption_as_invalid_command() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_read(ReadOp::FramingError);
+
+            let outcome = block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::InvalidCommand(ProtocolError::FramingError)
+            );
+            assert!(bus.written_bytes().is_empty());
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
         fn serve_one_async_honors_address_change_quiet_period() {
             let mut responder = Responder::new(MockSensor::quiet_after_address_change());
             let mut bus = FakeBus::new();
@@ -4842,6 +4982,24 @@ mod tests {
                 }
             );
             assert_ascii_frame_mode_before_first_read(&bus);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_serve_one_reports_wire_corruption_as_invalid_command() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_read(ReadOp::BusContention);
+
+            let outcome = block_on(responder.serve_one::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::InvalidCommand(ProtocolError::BusContention)
+            );
+            assert!(bus.written_bytes().is_empty());
         }
 
         #[cfg(feature = "async")]

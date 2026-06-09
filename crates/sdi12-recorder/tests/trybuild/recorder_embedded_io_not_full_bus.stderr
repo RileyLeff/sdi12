@@ -11,9 +11,10 @@ error[E0599]: the method `acknowledge` exists for struct `Recorder<EmbeddedIoBus
    |
    = note: the following trait bounds were not satisfied:
            `EmbeddedIoBus<ByteStream>: MonotonicClock`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingRecorderBus`
            `EmbeddedIoBus<ByteStream>: DriveLine`
-           which is required by `EmbeddedIoBus<ByteStream>: BlockingBus`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingRecorderBus`
            `EmbeddedIoBus<ByteStream>: ReleaseLine`
-           which is required by `EmbeddedIoBus<ByteStream>: BlockingBus`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingRecorderBus`
            `EmbeddedIoBus<ByteStream>: sdi12_recorder::sdi12_bus::Delay`
-           which is required by `EmbeddedIoBus<ByteStream>: BlockingBus`
+           which is required by `EmbeddedIoBus<ByteStream>: BlockingRecorderBus`

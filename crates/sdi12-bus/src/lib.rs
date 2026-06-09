@@ -29,7 +29,7 @@ impl Duration {
 
     pub const fn from_millis(millis: u64) -> Self {
         Self {
-            micros: millis * 1_000,
+            micros: millis.saturating_mul(1_000),
         }
     }
 
@@ -222,6 +222,11 @@ impl<T> BlockingBus for T where
 {
 }
 
+/// Complete blocking bus capability set required by recorder/logger workflows.
+pub trait BlockingRecorderBus: BlockingBus + MonotonicClock {}
+
+impl<T> BlockingRecorderBus for T where T: BlockingBus + MonotonicClock {}
+
 pub trait BlockingResponderBus: BlockingBus + WaitForEvent + DetectBreak + DetectIdle {}
 
 impl<T> BlockingResponderBus for T where T: BlockingBus + WaitForEvent + DetectBreak + DetectIdle {}
@@ -351,6 +356,13 @@ impl<T> AsyncBus for T where
 pub trait AsyncMonotonicClock: ErrorType {
     async fn now(&mut self) -> Result<Duration, Self::Error>;
 }
+
+/// Complete async bus capability set required by recorder/logger workflows.
+#[cfg(feature = "async")]
+pub trait AsyncRecorderBus: AsyncBus + AsyncMonotonicClock {}
+
+#[cfg(feature = "async")]
+impl<T> AsyncRecorderBus for T where T: AsyncBus + AsyncMonotonicClock {}
 
 #[cfg(feature = "async")]
 pub trait AsyncWaitForEvent: ErrorType {
@@ -864,6 +876,11 @@ mod tests {
             bus.current_time(),
             Duration::from_millis(10).saturating_add(RESPONSE_START_MAX)
         );
+    }
+
+    #[test]
+    fn duration_from_millis_saturates() {
+        assert_eq!(Duration::from_millis(u64::MAX).as_micros(), u64::MAX);
     }
 
     #[test]

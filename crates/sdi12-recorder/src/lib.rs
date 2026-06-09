@@ -15,11 +15,11 @@ extern crate std;
 pub use sdi12_bus as bus;
 pub use sdi12_core as protocol;
 
+use core::fmt;
 use heapless::{String, Vec};
-use sdi12_bus::MonotonicClock;
 use sdi12_bus::{
-    BYTE_TIME_7E1_US, BlockingBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX, FrameMode,
-    IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW,
+    BYTE_TIME_7E1_US, BlockingRecorderBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX,
+    FrameMode, IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW,
     RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
@@ -62,6 +62,49 @@ pub enum Error<E> {
 impl<E> From<ProtocolError> for Error<E> {
     fn from(value: ProtocolError) -> Self {
         Self::Protocol(value)
+    }
+}
+
+impl<E> fmt::Display for Error<E>
+where
+    E: fmt::Display,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(error) => write!(f, "bus error: {error}"),
+            Self::Protocol(error) => write!(f, "protocol error: {error}"),
+            Self::NoResponse => f.write_str("sensor did not respond"),
+            Self::Timeout => f.write_str("operation timed out"),
+            Self::ParityError => f.write_str("parity error"),
+            Self::FramingError => f.write_str("framing error"),
+            Self::BusContention => f.write_str("bus contention"),
+            Self::UnexpectedAddress { expected, actual } => {
+                write!(f, "unexpected address: expected {expected}, got {actual}")
+            }
+            Self::IncompleteData { expected, actual } => {
+                write!(
+                    f,
+                    "incomplete data: expected {expected} values, got {actual}"
+                )
+            }
+            Self::MeasurementAborted => f.write_str("measurement was aborted"),
+            Self::MeasurementNotReady => f.write_str("measurement is not ready"),
+            Self::TooManyValues => f.write_str("too many values"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<E> std::error::Error for Error<E>
+where
+    E: std::error::Error + 'static,
+{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bus(error) => Some(error),
+            Self::Protocol(error) => Some(error),
+            _ => None,
+        }
     }
 }
 
@@ -396,7 +439,7 @@ impl<B> Recorder<B> {
 
 impl<B> Recorder<B>
 where
-    B: BlockingBus + MonotonicClock,
+    B: BlockingRecorderBus,
 {
     pub fn acknowledge(&mut self, address: Address) -> Result<(), B::Error> {
         let mut buf: Vec<u8, 8> = Vec::new();
@@ -1357,7 +1400,7 @@ impl<B> From<Recorder<B>> for AsyncRecorder<B> {
 #[cfg(feature = "async")]
 impl<B> AsyncRecorder<B>
 where
-    B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    B: sdi12_bus::AsyncRecorderBus,
 {
     pub async fn acknowledge(&mut self, address: Address) -> Result<(), B::Error> {
         let mut buf: Vec<u8, 8> = Vec::new();
