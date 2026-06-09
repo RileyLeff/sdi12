@@ -4,15 +4,16 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "ESP32-family SDI-12 adapter bring-up crate for esp-hal UART/RMT designs"
+description = "ESP32-family SDI-12 adapter bring-up crate for esp-hal GPIO/UART/RMT designs"
 
 [features]
 default = []
 std = []
 evidence = ["dep:sdi12-bringup"]
+esp-hal-gpio = ["dep:esp-hal", "esp-hal/unstable"]
 esp-hal-uart = ["dep:esp-hal"]
 esp-hal-rmt = ["dep:esp-hal", "esp-hal/unstable"]
-esp32s3 = ["esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
+esp32s3 = ["esp-hal-gpio", "esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
 firmware-esp32s3 = [
     "esp32s3",
     "esp-hal/rt",
@@ -36,6 +37,16 @@ firmware-sensor-preflight = [
     "dep:heapless",
     "dep:sdi12-core",
 ]
+firmware-recorder-gpio = [
+    "evidence",
+    "dep:heapless",
+    "dep:sdi12-core",
+]
+firmware-sensor-gpio = [
+    "evidence",
+    "dep:heapless",
+    "dep:sdi12-core",
+]
 firmware-esp32s3-recorder-preflight = [
     "firmware-esp32s3",
     "firmware-recorder-preflight",
@@ -44,16 +55,34 @@ firmware-esp32s3-sensor-preflight = [
     "firmware-esp32s3",
     "firmware-sensor-preflight",
 ]
+firmware-esp32s3-recorder-gpio = [
+    "firmware-esp32s3",
+    "firmware-recorder-gpio",
+]
+firmware-esp32s3-sensor-gpio = [
+    "firmware-esp32s3",
+    "firmware-sensor-gpio",
+]
 
 [[example]]
 name = "esp32s3_recorder_preflight"
 path = "examples/esp32s3_recorder_preflight.rs"
-required-features = ["firmware-recorder-preflight"]
+required-features = ["firmware-esp32s3-recorder-preflight"]
 
 [[example]]
 name = "esp32s3_sensor_preflight"
 path = "examples/esp32s3_sensor_preflight.rs"
-required-features = ["firmware-sensor-preflight"]
+required-features = ["firmware-esp32s3-sensor-preflight"]
+
+[[example]]
+name = "esp32s3_recorder_gpio"
+path = "examples/esp32s3_recorder_gpio.rs"
+required-features = ["firmware-esp32s3-recorder-gpio"]
+
+[[example]]
+name = "esp32s3_sensor_gpio"
+path = "examples/esp32s3_sensor_gpio.rs"
+required-features = ["firmware-esp32s3-sensor-gpio"]
 
 [dependencies]
 heapless = { workspace = true, optional = true }

@@ -29,8 +29,8 @@ Apache-2.0, at your option.
   building blocks, and validation steps.
 - `sdi12-adapter-embassy-stm32`: Embassy STM32 UART/GPIO/timer bring-up
   boundary with an STM32H7 Nucleo profile and validation steps.
-- `sdi12-adapter-esp`: ESP32-family UART/RMT bring-up boundary with an ESP32-S3
-  profile and validation steps.
+- `sdi12-adapter-esp`: ESP32-family GPIO/UART/RMT bring-up boundary with an
+  ESP32-S3 profile, target-built GPIO firmware examples, and validation steps.
 - `sdi12-adapter-gpio`: generic semantic GPIO bus over line-control and timer
   backends, with fake-time coverage for break, idle, release, 7E1, and 8N1
   behavior.
@@ -60,9 +60,9 @@ Defaults are intentionally empty. Common facade features:
 - `bitbang`, `embedded-io`, `gpio`, `gpio-embedded-hal`, `linux-gpio`,
   `packed-uart`, `rppal`, `serialport`: opt-in generic, host, and SBC adapter
   re-exports.
-- `embassy-rp-pio`, `embassy-stm32-uart`, `embassy-stm32-h7s3l8`, `esp-uart`,
-  `esp-rmt`, `esp32s3`: opt-in hardware-family bring-up crates and target
-  checks. These do not pull chip HALs into default builds.
+- `embassy-rp-pio`, `embassy-stm32-uart`, `embassy-stm32-h7s3l8`, `esp-gpio`,
+  `esp-uart`, `esp-rmt`, `esp32s3`: opt-in hardware-family bring-up crates and
+  target checks. These do not pull chip HALs into default builds.
 
 Chip-specific HAL dependencies and validated peripheral implementations should
 land behind opt-in features rather than default dependencies.

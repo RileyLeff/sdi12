@@ -7,7 +7,7 @@ Board:
 Roles:
 
 - Recorder/logger.
-- Sensor/responder after RMT/GPIO interrupt timing and release behavior are
+- Sensor/responder after GPIO break/idle timing and release behavior are
   measured.
 
 Adapter crate:
@@ -24,34 +24,48 @@ Target-built preflight firmware examples:
   `firmware-esp32s3-recorder-preflight`.
 - `esp32s3_sensor_preflight` behind `firmware-esp32s3-sensor-preflight`.
 
+Target-built GPIO firmware examples:
+
+- `esp32s3_recorder_gpio` behind `firmware-esp32s3-recorder-gpio`.
+- `esp32s3_sensor_gpio` behind `firmware-esp32s3-sensor-gpio`.
+
 Facade features:
 
+- `esp-gpio` for timer-backed GPIO bitbang work.
 - `esp-rmt` for RMT-assisted waveform work.
 - `esp-uart` for UART-assisted frame work.
 - `esp32s3` when target-checking the exact ESP32-S3 chip support through
   `esp-hal`.
+- `recorder` for logger firmware.
+- `sensor` for responder firmware.
+- `async` if the selected runtime uses async tasks.
+
+Adapter firmware features:
+
 - `firmware-esp32s3-recorder-preflight` for the target-built recorder
   preflight binary.
 - `firmware-esp32s3-sensor-preflight` for the target-built demo-sensor
   preflight binary.
-- `recorder` for logger firmware.
-- `sensor` for responder firmware.
-- `async` if the selected runtime uses async tasks.
+- `firmware-esp32s3-recorder-gpio` for the target-built GPIO recorder binary.
+- `firmware-esp32s3-sensor-gpio` for the target-built GPIO demo-sensor binary.
 
 Target triple:
 
 - `xtensa-esp32s3-none-elf`
 
-Preflight firmware build shape:
+Preflight and GPIO firmware build shape:
 
 These commands build concrete ESP32-S3 no-std examples from this workspace.
 They initialize `esp-hal`, compile-check UART and RMT SDI-12 configuration
 helpers, construct the typed recorder or demo-sensor HIL case, and print the
 shared smoke command sequence over `esp-println`.
 
-They are preflight binaries, not complete SDI-12 bus firmware. The real
-hardware bus binding still needs exact pin muxing, GPIO release behavior, RMT
-polarity, interrupt latency, and electrical evidence from the bench circuit.
+The preflight binaries are resource/configuration checks. The GPIO binaries bind
+a real timer-backed GPIO bitbang bus on GPIO4 with active-high spacing,
+input-release, and 5 mA output drive. They are flashable recorder/sensor
+bring-up firmware, but bit timing, GPIO release impedance, polarity, interrupt
+latency, and electrical evidence still need the bench circuit.
+
 The repo-local `.cargo/config.toml` selects the ESP32-S3 linker script expected
 by `esp-hal 1.1.1`.
 
@@ -59,6 +73,8 @@ by `esp-hal 1.1.1`.
 . ~/export-esp.sh
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_preflight --no-default-features --features firmware-esp32s3-recorder-preflight
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_preflight --no-default-features --features firmware-esp32s3-sensor-preflight
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_gpio --no-default-features --features firmware-esp32s3-recorder-gpio
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_gpio --no-default-features --features firmware-esp32s3-sensor-gpio
 ```
 
 Toolchain:
@@ -81,7 +97,18 @@ RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo 
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
 ```
 
-UART and RMT target checks:
+GPIO, UART, and RMT target checks:
+
+- The `esp-hal-gpio` feature compiles
+  `sdi12_adapter_esp::esp_hal_gpio::{EspHalLine, EspHalDelayTimer,
+  gpio_bitbang_bus}` against `esp_hal::gpio::Flex` and `esp_hal::Delay`.
+- `esp32s3_recorder_gpio` runs the shared blocking recorder smoke workload
+  through `sdi12_bringup::recorder::Recorder` over GPIO4.
+- `esp32s3_sensor_gpio` runs `BringupDemoSensor` through
+  `sdi12_bringup::sensor::Responder` over GPIO4.
+- The GPIO path is a software bitbang baseline. Treat the first bench captures
+  as the authority for 1200-baud bit period, break duration, release behavior,
+  and responder first-byte latency.
 
 - The `esp32s3` feature compiles
   `sdi12_adapter_esp::esp_hal_uart::{ascii_7e1_config, binary_8n1_config}`
@@ -93,7 +120,7 @@ UART and RMT target checks:
 - The same feature compiles `sdi12_adapter_esp::esp_hal_rmt` against
   `esp_hal::rmt` with a 1 MHz tick plan, a 12.5 ms recorder break, and an
   8.33 ms mark-before-command interval.
-- RMT is behind `esp-hal/unstable` in `esp-hal 1.1.1`.
+- GPIO `Flex` and RMT are behind `esp-hal/unstable` in `esp-hal 1.1.1`.
 - `esp32s3_recorder_preflight` and `esp32s3_sensor_preflight` target-build the
   same profile/config/HIL-case wiring into no-std ESP32-S3 firmware examples.
 - These checks prove the HAL-facing symbols compile for ESP32-S3. They do not
@@ -103,9 +130,18 @@ UART and RMT target checks:
 Pinout:
 
 - Choose one data GPIO connected through an external SDI-12 line interface.
+- The first GPIO examples use GPIO4. Change the board binary if GPIO4 conflicts
+  with your dev board, USB/JTAG serial, boot strapping, or interface circuit.
 - Select exact backend resources in the board binary after checking conflicts
   with USB, logging, and application peripherals. RMT profiles name the data
-  GPIO plus RMT channel; UART profiles name the data GPIO, UART, and timer.
+  GPIO plus RMT channel; UART profiles name the data GPIO, UART, and timer; GPIO
+  bitbang profiles name the data GPIO and timer.
+- The GPIO examples use active-high spacing at the MCU pin. The external
+  interface circuit determines whether that maps to the physical SDI-12
+  negative-logic spacing state.
+- The GPIO examples release by switching the `Flex` pin to input with no pull.
+  If the interface circuit requires driven marking instead, use
+  `ReleaseMode::DriveMarking` and record that choice in evidence.
 - The RMT pulse helper takes explicit spacing and marking levels because the
   external interface circuit determines whether the MCU-side GPIO polarity is
   inverted relative to the physical SDI-12 line.
@@ -121,12 +157,17 @@ Circuit boundary:
 
 Validation steps:
 
-- Target-check `esp-hal` UART frame configs and RMT pulse/config types for
-  ESP32-S3.
+- Target-check `esp-hal` GPIO, UART frame configs, and RMT pulse/config types
+  for ESP32-S3.
 - Build and flash `esp32s3_recorder_preflight` and
-  `esp32s3_sensor_preflight` after selecting the exact data GPIO, RMT channel,
-  and supervision channel.
-- Validate UART 1200-baud 7E1 support or packed 8N1 operation.
+  `esp32s3_sensor_preflight` as configuration smoke checks.
+- Build and flash `esp32s3_recorder_gpio` and `esp32s3_sensor_gpio` on two owned
+  boards after selecting the exact data GPIO and supervision channel.
+- Measure the GPIO bitbang path first: break duration, mark-before-command,
+  ASCII bit period, release timing, responder break/idle detection, and
+  first-byte latency.
+- Then decide whether to validate UART 1200-baud 7E1 support, packed 8N1
+  operation, or RMT-assisted timing.
 - Run `sdi12-bringup`'s ignored recorder HIL entrypoint shape with the real ESP
   bus and record the result as `BringupEvidence`.
 - Capture RMT/GPIO break generation and release timing.

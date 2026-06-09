@@ -1,10 +1,11 @@
 //! ESP32-family SDI-12 adapter bring-up crate.
 //!
-//! ESP targets may use UART plus GPIO/timer support, packed 8N1 UART framing,
-//! RMT-assisted waveforms, or a combination of those pieces. This crate is the
-//! opt-in family boundary for ESP SDI-12 support. It records compile-checked
-//! target profiles and validation steps without claiming that a generic ESP UART
-//! or RMT channel is already a compliant SDI-12 bus.
+//! ESP targets may use a timer-backed GPIO bitbang bus, UART plus GPIO/timer
+//! support, packed 8N1 UART framing, RMT-assisted waveforms, or a combination
+//! of those pieces. This crate is the opt-in family boundary for ESP SDI-12
+//! support. It records compile-checked target profiles and validation steps
+//! without claiming that a generic ESP UART or RMT channel is already a
+//! compliant SDI-12 bus.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -28,6 +29,9 @@ pub enum EspBackend {
     },
     RmtGpio {
         rmt_channel: &'static str,
+    },
+    TimerGpioBitbang {
+        timer: &'static str,
     },
 }
 
@@ -76,6 +80,176 @@ pub struct EspProfile {
 }
 
 pub type EspBringupBus<L, T> = GpioBus<L, T>;
+
+#[cfg(all(
+    any(target_arch = "xtensa", target_arch = "riscv32"),
+    feature = "esp-hal-gpio"
+))]
+pub mod esp_hal_gpio {
+    use core::convert::Infallible;
+
+    use esp_hal::{
+        delay::Delay,
+        gpio::{Flex, InputConfig, Level, OutputConfig, Pin, Pull},
+        time::Instant,
+    };
+    use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
+    use sdi12_bus::{Duration, LineState};
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    pub enum ReleaseMode {
+        Input { pull: Pull },
+        DriveMarking,
+    }
+
+    impl ReleaseMode {
+        pub const fn input_floating() -> Self {
+            Self::Input { pull: Pull::None }
+        }
+    }
+
+    pub struct EspHalLine<'d> {
+        pin: Flex<'d>,
+        mapping: LevelMapping,
+        active_level: Level,
+        output_config: OutputConfig,
+        release_mode: ReleaseMode,
+    }
+
+    impl<'d> EspHalLine<'d> {
+        pub fn new(
+            pin: impl Pin + 'd,
+            mapping: LevelMapping,
+            active_level: Level,
+            output_config: OutputConfig,
+            release_mode: ReleaseMode,
+        ) -> Self {
+            let mut line = Self {
+                pin: Flex::new(pin),
+                mapping,
+                active_level,
+                output_config,
+                release_mode,
+            };
+            let _ = line.release();
+            line
+        }
+
+        pub fn input_release_active_high(
+            pin: impl Pin + 'd,
+            mapping: LevelMapping,
+            output_config: OutputConfig,
+        ) -> Self {
+            Self::new(
+                pin,
+                mapping,
+                Level::High,
+                output_config,
+                ReleaseMode::input_floating(),
+            )
+        }
+
+        pub fn into_inner(self) -> Flex<'d> {
+            self.pin
+        }
+
+        pub const fn mapping(&self) -> LevelMapping {
+            self.mapping
+        }
+
+        pub const fn active_level(&self) -> Level {
+            self.active_level
+        }
+
+        pub const fn release_mode(&self) -> ReleaseMode {
+            self.release_mode
+        }
+
+        fn output_level(&self, level: GpioLevel) -> Level {
+            match (level, self.active_level) {
+                (GpioLevel::Active, Level::High) | (GpioLevel::Inactive, Level::Low) => Level::High,
+                (GpioLevel::Active, Level::Low) | (GpioLevel::Inactive, Level::High) => Level::Low,
+            }
+        }
+
+        fn sampled_level(&self) -> GpioLevel {
+            let high = self.pin.is_high();
+            match (high, self.active_level) {
+                (true, Level::High) | (false, Level::Low) => GpioLevel::Active,
+                (true, Level::Low) | (false, Level::High) => GpioLevel::Inactive,
+            }
+        }
+    }
+
+    impl SemanticLine for EspHalLine<'_> {
+        type Error = Infallible;
+
+        fn drive(&mut self, state: LineState) -> Result<(), Self::Error> {
+            let level = self.output_level(self.mapping.level_for_state(state));
+            self.pin.set_level(level);
+            self.pin.apply_output_config(&self.output_config);
+            self.pin.set_input_enable(true);
+            self.pin.set_output_enable(true);
+            Ok(())
+        }
+
+        fn release(&mut self) -> Result<(), Self::Error> {
+            match self.release_mode {
+                ReleaseMode::Input { pull } => {
+                    self.pin.set_output_enable(false);
+                    self.pin
+                        .apply_input_config(&InputConfig::default().with_pull(pull));
+                    self.pin.set_input_enable(true);
+                }
+                ReleaseMode::DriveMarking => {
+                    let level = self.output_level(self.mapping.level_for_state(LineState::Marking));
+                    self.pin.set_level(level);
+                    self.pin.apply_output_config(&self.output_config);
+                    self.pin.set_input_enable(true);
+                    self.pin.set_output_enable(true);
+                }
+            }
+            Ok(())
+        }
+
+        fn sample(&mut self) -> Result<LineState, Self::Error> {
+            Ok(self.mapping.state_for_level(self.sampled_level()))
+        }
+    }
+
+    #[derive(Default, Clone, Copy)]
+    pub struct EspHalDelayTimer {
+        delay: Delay,
+    }
+
+    impl Timer for EspHalDelayTimer {
+        fn delay(&mut self, duration: Duration) {
+            self.delay
+                .delay(esp_hal::time::Duration::from_micros(duration.as_micros()));
+        }
+
+        fn now(&mut self) -> Duration {
+            Duration::from_micros(Instant::now().duration_since_epoch().as_micros())
+        }
+    }
+
+    pub type EspHalGpioBus<'d> = GpioBus<EspHalLine<'d>, EspHalDelayTimer>;
+
+    pub fn gpio_bitbang_bus<'d>(
+        pin: impl Pin + 'd,
+        mapping: LevelMapping,
+        active_level: Level,
+        output_config: OutputConfig,
+        release_mode: ReleaseMode,
+    ) -> EspHalGpioBus<'d> {
+        GpioBus::with_timer(
+            EspHalLine::new(pin, mapping, active_level, output_config, release_mode),
+            EspHalDelayTimer {
+                delay: Delay::new(),
+            },
+        )
+    }
+}
 
 pub const ESP_RMT_TICK_HZ: u32 = 1_000_000;
 pub const ESP_RMT_TICK_US: u32 = 1;
@@ -227,6 +401,27 @@ impl EspProfile {
             Role::Sensor,
         )
     }
+
+    pub const fn esp32_s3_wroom1_gpio_recorder(
+        data_pin: &'static str,
+        timer: &'static str,
+    ) -> Self {
+        Self::new(
+            EspBoard::Esp32S3Wroom1,
+            EspBackend::TimerGpioBitbang { timer },
+            data_pin,
+            Role::Recorder,
+        )
+    }
+
+    pub const fn esp32_s3_wroom1_gpio_sensor(data_pin: &'static str, timer: &'static str) -> Self {
+        Self::new(
+            EspBoard::Esp32S3Wroom1,
+            EspBackend::TimerGpioBitbang { timer },
+            data_pin,
+            Role::Sensor,
+        )
+    }
 }
 
 #[cfg(feature = "evidence")]
@@ -255,6 +450,7 @@ impl EspProfile {
             EspBackend::UartGpioTimer { .. } => "UART/GPIO/timer",
             EspBackend::PackedUartGpioTimer { .. } => "packed UART/GPIO/timer",
             EspBackend::RmtGpio { .. } => "RMT/GPIO",
+            EspBackend::TimerGpioBitbang { .. } => "timer/GPIO bitbang",
         }
     }
 
@@ -268,6 +464,9 @@ impl EspProfile {
             }
             EspBackend::RmtGpio { rmt_channel } => {
                 sdi12_bringup::evidence::BackendDetail::EspRmtGpio { rmt_channel }
+            }
+            EspBackend::TimerGpioBitbang { timer } => {
+                sdi12_bringup::evidence::BackendDetail::EspTimerGpioBitbang { timer }
             }
         }
     }
@@ -402,6 +601,36 @@ mod evidence_tests {
                 },
             )
         );
+    }
+
+    #[test]
+    fn esp_gpio_profile_constructors_use_timer_bitbang_backend() {
+        let recorder = EspProfile::esp32_s3_wroom1_gpio_recorder("GPIO4", "esp-hal Delay")
+            .evidence_profile(
+                "esp gpio recorder",
+                "bench interface rev A",
+                Counterpart::KnownGoodSensor("bench sensor"),
+            );
+        let sensor = EspProfile::esp32_s3_wroom1_gpio_sensor("GPIO4", "esp-hal Delay")
+            .evidence_profile(
+                "esp gpio sensor",
+                "bench interface rev A",
+                Counterpart::KnownGoodRecorder("bench recorder"),
+            );
+
+        assert_eq!(recorder.role, HardwareRole::Recorder);
+        assert_eq!(sensor.role, HardwareRole::Sensor);
+        assert_eq!(recorder.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(sensor.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(
+            recorder.backend_detail,
+            Some(
+                sdi12_bringup::evidence::BackendDetail::EspTimerGpioBitbang {
+                    timer: "esp-hal Delay",
+                }
+            )
+        );
+        assert_eq!(sensor.data_pin, Some("GPIO4"));
     }
 
     #[test]

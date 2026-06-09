@@ -70,20 +70,25 @@ RP owned-board recorder/sensor exchange once the bench hardware is connected.
   need scope/logic-analyzer validation before any compliance claim.
 - The ESP32-S3-WROOM-1 preflight recorder and demo-sensor examples build for
   `xtensa-esp32s3-none-elf`. They check `esp-hal` initialization, UART/RMT SDI-12
-  configuration helpers, typed HIL cases, and command-sequence logging, but they
-  do not yet implement the real SDI-12 bus binding.
+  configuration helpers, typed HIL cases, and command-sequence logging.
+- The ESP32-S3-WROOM-1 GPIO recorder and demo-sensor examples also build for
+  `xtensa-esp32s3-none-elf`. They bind GPIO4 through a generic `esp-hal` GPIO
+  bitbang bus, use active-high spacing plus input release, and run the shared
+  recorder smoke workload or `BringupDemoSensor` responder loop. They still
+  need scope/logic-analyzer validation before any compliance claim.
 - The RP, STM32, and ESP family bring-up examples run on the host and exercise
   profile mapping plus recorder/demo-sensor command sequence generation.
 
 ## Flashable Firmware Status
 
-The current family examples are mostly host-runnable checks. The RP adapter now
-has first Pico-family waveform, recorder, and sensor firmware examples for both
-RP2040 and RP235x boards, but they are still bench bring-up binaries rather
-than validated hardware adapters. They select PIO0, GP16, SM0 for TX, SM1 for
-RX, SM2 for line control, and IRQ0 for timed line-control completion or detector
-notification. The sensor examples also use SM3 as a shared compact run-detector
-state machine.
+The RP, STM32, and ESP family crates now have first flashable recorder/sensor
+bring-up binaries. They are bench bring-up firmware, not validated hardware
+adapters until timing and electrical evidence is captured.
+
+The RP examples select PIO0, GP16, SM0 for TX, SM1 for RX, SM2 for line
+control, and IRQ0 for timed line-control completion or detector notification.
+The sensor examples also use SM3 as a shared compact run-detector state
+machine.
 
 Build the waveform diagnostic first:
 
@@ -228,12 +233,28 @@ RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   --no-default-features --features firmware-esp32s3-sensor-preflight
 ```
 
-For the remaining board families and modes, extend the preflight binaries into
-real board binaries for the selected targets that:
+Build the ESP32-S3-WROOM-1 GPIO bitbang recorder and demo-sensor binaries with:
+
+```sh
+. ~/export-esp.sh
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release \
+  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
+  --example esp32s3_recorder_gpio \
+  --no-default-features --features firmware-esp32s3-recorder-gpio
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release \
+  -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf \
+  --example esp32s3_sensor_gpio \
+  --no-default-features --features firmware-esp32s3-sensor-gpio
+```
+
+For the remaining modes, extend the board binaries for the selected targets
+that:
 
 - Initializes the board HAL and clock tree.
 - Selects the SDI-12 data pin and the external interface circuit revision.
-- Binds RP PIO, STM32 USART/timer/GPIO, or ESP RMT/UART/GPIO resources to an
+- Binds RP PIO, STM32 USART/timer/GPIO, or ESP GPIO/UART/RMT resources to an
   adapter implementing the required `sdi12-bus` traits.
 - Prints the recorder smoke command sequence and/or demo-sensor command
   sequence before the run. Prefer the adapter profile's `recorder_hil_case` or
@@ -255,6 +276,14 @@ For STM32 owned-board mode, `stm32_nucleo_recorder_gpio` and
 default and rely on Embassy time blocking delays, so the first bench pass should
 measure bit-period jitter and line-release behavior before deciding whether to
 keep GPIO bitbang or move byte transport to USART.
+
+For ESP32-S3 owned-board mode, `esp32s3_recorder_gpio` and
+`esp32s3_sensor_gpio` are the first flashable pair. They use GPIO4 by default,
+`esp_hal::Delay` for blocking timing, active-high spacing, and `Flex` input
+release. The first bench pass should measure bit-period jitter, responder
+break/idle detection, first-byte latency, and line-release behavior before
+deciding whether to keep GPIO bitbang or move byte transport and edge timing to
+UART/RMT.
 
 ## First Board To Flash
 

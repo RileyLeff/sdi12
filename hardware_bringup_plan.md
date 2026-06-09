@@ -224,7 +224,8 @@ hardware family before cross-family and commercial tests.
 Tasks:
 
 - Repeat the owned board-to-board command suite for RP variants, STM32, and
-  ESP32-S3 as their adapters become flashable.
+  ESP32-S3 using the first flashable GPIO/PIO adapters, then iterate from
+  measurements.
 - Respond to `a!`, `aI!`, and `?!`.
 - Start immediate and delayed measurement flows.
 - Emit one-shot service request only when required.
@@ -358,24 +359,28 @@ Second milestone:
 
 Primary approach:
 
-- Evaluate UART for byte transport and RMT/GPIO for break/release timing.
-- Compile-check the exact ESP32-S3 `esp-hal` UART frame configuration and RMT
-  pulse/config types before writing a board binary, but do not treat that as
-  measured line release, polarity, or responder validation.
+- Start recorder/sensor owned-board bring-up with the target-built `esp-hal`
+  GPIO bitbang examples on GPIO4, then decide from measured jitter whether to
+  keep GPIO bitbang or move byte transport and edge timing to UART/RMT.
+- Compile-check the exact ESP32-S3 `esp-hal` GPIO, UART frame configuration,
+  and RMT pulse/config types, but do not treat that as measured line release,
+  polarity, or responder validation.
 - Use RMT where it gives a more deterministic waveform or edge capture than
   interrupt-driven GPIO. RMT can own the timed break/mark waveform; the board
   wrapper still has to release the line through GPIO and the interface circuit.
-- Keep recorder mode first; responder mode waits for break/idle and latency
-  captures.
+- Use UART or packed UART for byte transport only after the GPIO baseline
+  exposes whether software bitbang timing is acceptable on the selected board.
+- Keep recorder mode first, then responder mode once break/idle and latency
+  captures are available.
 
 First milestone:
 
-- Recorder mode using UART or packed UART plus measured RMT/GPIO break and
-  release.
+- Recorder mode with measured GPIO break, release, and bit timing.
 
 Second milestone:
 
-- Sensor mode under representative interrupt and runtime load.
+- Sensor mode with measured GPIO break/idle detection and first-byte latency
+  under representative interrupt and runtime load.
 
 ## Evidence To Record
 

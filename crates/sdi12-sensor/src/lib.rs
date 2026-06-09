@@ -697,6 +697,8 @@ where
     where
         B: BlockingBus + MonotonicClock,
     {
+        bus.set_frame_mode(FrameMode::Ascii7E1)
+            .map_err(RuntimeError::Bus)?;
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
             let Some(byte) = bus.read_byte(timeout).map_err(RuntimeError::Bus)? else {
@@ -885,6 +887,9 @@ where
     where
         B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
     {
+        sdi12_bus::AsyncSetFrameMode::set_frame_mode(bus, FrameMode::Ascii7E1)
+            .await
+            .map_err(RuntimeError::Bus)?;
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
             let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
@@ -1697,6 +1702,9 @@ where
     where
         B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
     {
+        sdi12_bus::AsyncSetFrameMode::set_frame_mode(bus, FrameMode::Ascii7E1)
+            .await
+            .map_err(RuntimeError::Bus)?;
         let mut command: Vec<u8, CMD> = Vec::new();
         loop {
             let Some(byte) = sdi12_bus::AsyncReadByte::read_byte(bus, timeout)
@@ -3815,10 +3823,23 @@ mod tests {
     mod runtime_tests {
         use super::*;
         use sdi12_bus::{
-            BREAK_MIN, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
-            MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX,
+            BREAK_MIN, FrameMode, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
+            MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX, SetFrameMode,
             fake::{FakeBus, WriteOp},
         };
+
+        fn assert_ascii_frame_mode_before_first_read(bus: &FakeBus) {
+            let first_read = bus
+                .writes()
+                .iter()
+                .position(|op| matches!(op, WriteOp::Read(_)))
+                .expect("expected command read");
+            let ascii_mode = bus.writes()[..first_read]
+                .iter()
+                .rposition(|op| matches!(op, WriteOp::SetFrameMode(FrameMode::Ascii7E1)))
+                .expect("expected ASCII frame mode before command read");
+            assert!(ascii_mode < first_read);
+        }
 
         #[cfg(feature = "async")]
         struct NoopWaker;
@@ -4265,6 +4286,26 @@ mod tests {
         }
 
         #[test]
+        fn serve_one_sets_ascii_frame_mode_before_command_read() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            SetFrameMode::set_frame_mode(&mut bus, FrameMode::Binary8N1).unwrap();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_ascii_frame_mode_before_first_read(&bus);
+        }
+
+        #[test]
         fn serve_one_without_break_reads_d0_after_immediate_measurement() {
             let mut responder = Responder::new(MockSensor::new());
             let mut bus = FakeBus::new();
@@ -4412,6 +4453,27 @@ mod tests {
             );
             assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
             assert!(bus.writes().contains(&WriteOp::Release));
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_async_sets_ascii_frame_mode_before_command_read() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            SetFrameMode::set_frame_mode(&mut bus, FrameMode::Binary8N1).unwrap();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_ascii_frame_mode_before_first_read(&bus);
         }
 
         #[cfg(feature = "async")]
@@ -4686,6 +4748,27 @@ mod tests {
             );
             assert_eq!(bus.written_bytes(), b"00001\r\n");
             assert_eq!(responder.handler_mut().start_calls, 1);
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_serve_one_sets_ascii_frame_mode_before_command_read() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            let mut bus = FakeBus::new();
+            SetFrameMode::set_frame_mode(&mut bus, FrameMode::Binary8N1).unwrap();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = block_on(responder.serve_one::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_ascii_frame_mode_before_first_read(&bus);
         }
 
         #[cfg(feature = "async")]

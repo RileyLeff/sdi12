@@ -208,8 +208,8 @@ bug discovered on the bench. Circuit-only failures should be recorded in
 Expand only after the owned RP pair is stable:
 
 - Repeat RP runs across Pico, Pico W, Pico 2, and Pico 2 W where available.
-- Extend STM32 and ESP preflight binaries into real bus bindings after exact
-  pins, peripheral resources, and supervision paths are selected.
+- Flash the STM32 and ESP GPIO recorder/sensor binaries after exact pins,
+  peripheral resources, and supervision paths are selected.
 - Run cross-family pairs: RP recorder to STM32/ESP sensor, then STM32/ESP
   recorder to RP sensor.
 - Try commercial devices only after owned board-to-board behavior is measured

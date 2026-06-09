@@ -335,49 +335,65 @@ Resume criteria:
   whether the next STM32 step should be USART byte transport plus GPIO/timer
   break/release and EXTI/timer break/idle detection.
 
-## ESP UART/RMT Adapter
+## ESP GPIO/UART/RMT Adapter
 
 Required hardware:
 
-- ESP32-family board with UART and/or RMT support.
+- ESP32-S3-WROOM-1 board with GPIO, UART, and/or RMT support.
 - External SDI-12 interface circuit.
-- Known-good SDI-12 sensor and 12 V supply.
+- Owned SDI-12 recorder/sensor counterpart first, then a known-good SDI-12
+  sensor or recorder and 12 V supply.
 - Logic analyzer or oscilloscope.
 
 Tooling:
 
 - `espup`-managed Espressif Rust toolchain for Xtensa targets.
-- Current `esp-hal` stack for the selected chip. The RMT API used by the
-  bring-up boundary is behind `esp-hal/unstable`.
-- UART approach for true 7E1 or packed 8N1, plus RMT/GPIO timing if needed.
+- Current `esp-hal` stack for the selected chip. The GPIO `Flex` and RMT APIs
+  used by the bring-up boundary are behind `esp-hal/unstable`.
+- GPIO bitbang for the first flashable recorder/sensor pair, with UART and RMT
+  approach kept as target-checked follow-on options.
 
 Validation procedure:
 
-1. Validate UART 1200-baud frame modes or packed 8N1 wrapping.
-2. Validate break generation and release behavior.
-3. Exercise recorder commands against a real sensor.
-4. If responder mode is attempted, validate break/idle detection and response
-   latency under interrupts and peripheral load.
+1. Build and flash the GPIO recorder and demo-sensor firmware on GPIO4, or
+   update the examples to the selected data pin before flashing.
+2. Measure GPIO bit periods, break generation, marking handoff, and input
+   release through the external interface circuit.
+3. Exercise recorder commands against an owned demo sensor, then a known-good
+   real sensor.
+4. Validate UART 1200-baud frame modes, packed 8N1 wrapping, or RMT-assisted
+   break/edge timing only after the GPIO path has provided a measured baseline.
+5. For responder mode, validate break/idle detection and response latency under
+   interrupts and peripheral load.
 
 Current confidence:
 
-- The packed UART adapter and bus traits should compose with ESP UART/RMT
+- The packed UART adapter and bus traits should compose with ESP UART/RMT/GPIO
   peripherals.
 - `sdi12-adapter-esp` now exists as a compile-checked bring-up crate with an
   ESP32-S3-WROOM-1 profile and validation steps. Its evidence profiles require
-  backend-matched UART/timer or RMT-channel details before bench evidence can
-  pass.
+  backend-matched UART/timer, RMT-channel, or timer/GPIO details before bench
+  evidence can pass.
 - `esp32s3_recorder_preflight` and `esp32s3_sensor_preflight` build for
   `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-preflight` features.
   They initialize `esp-hal`, compile-check UART/RMT SDI-12 configuration,
   construct typed HIL cases, and print command-sequence/evidence preflight logs.
-  They do not yet implement the real SDI-12 bus binding.
+  They remain resource/configuration checks, not the primary flashable bus path.
+- With `esp-hal-gpio`, the adapter exposes `EspHalLine` and
+  `EspHalDelayTimer`, adapting `esp_hal::gpio::Flex` plus `esp_hal::Delay` to
+  the shared semantic GPIO bus. The line can release as input with a selected
+  pull or drive the marking level for circuits that require driven idle.
+- `esp32s3_recorder_gpio` and `esp32s3_sensor_gpio` build for
+  `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-gpio` features. They
+  bind GPIO4 through `gpio_bitbang_bus`, active-high spacing, 5 mA output drive,
+  and input release, then run the shared recorder smoke workload or
+  `BringupDemoSensor` responder loop. Logs use `esp-println` over JTAG serial.
 - The local ESP toolchain has been updated with
   `espup update --targets esp32s3 --export-file ~/export-esp.sh`. Target checks
-  and preflight firmware builds require sourcing that export file, forcing Cargo
-  to use the `esp` rustc, and building `core` from source. The repo-local
-  `.cargo/config.toml` selects `linkall.x`, the aggregate ESP32-S3 linker
-  script expected by `esp-hal 1.1.1`:
+  and firmware builds require sourcing that export file, forcing Cargo to use
+  the `esp` rustc, and building `core` from source. The repo-local
+  `.cargo/config.toml` selects `linkall.x`, the aggregate ESP32-S3 linker script
+  expected by `esp-hal 1.1.1`:
 
   ```sh
   . ~/export-esp.sh
@@ -385,6 +401,8 @@ Current confidence:
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_preflight --no-default-features --features firmware-esp32s3-recorder-preflight
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_preflight --no-default-features --features firmware-esp32s3-sensor-preflight
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_gpio --no-default-features --features firmware-esp32s3-recorder-gpio
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_gpio --no-default-features --features firmware-esp32s3-sensor-gpio
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
@@ -399,14 +417,18 @@ Current confidence:
 - `EspProfile::recorder_hil_case` and `EspProfile::demo_sensor_hil_case`
   create typed recorder/sensor HIL cases from the selected ESP32-S3 profile and
   ensure command sequences are checked through the shared evidence contract.
-- Family differences require target hardware before claiming a validated UART or
-  RMT implementation.
+- ESP family and board-runtime differences still make a generic implementation
+  unsafe to claim without validating specific GPIO, UART, RMT, timer, pin mux,
+  software bitbang jitter, electrical polarity, line release, interrupt load,
+  and responder latency on the actual board.
 
 Resume criteria:
 
 - Use ESP32-S3-WROOM-1 as the first reference target unless hardware findings
   force a different board.
-- Extend the preflight examples into a real ESP32-S3 bus binding after selecting
-  exact data GPIO, UART, RMT TX/RX channels, USB/UART/Wi-Fi supervision choice,
-  and flashing workflow.
-- Capture recorder-mode UART/RMT timing first.
+- Build and flash `esp32s3_recorder_gpio` and `esp32s3_sensor_gpio` on two
+  owned boards after confirming GPIO4 or the selected replacement data pin, the
+  interface circuit, and the JTAG serial/flashing workflow.
+- Capture break, bit-period, idle, release, and responder-latency measurements
+  for the GPIO path before deciding whether to keep GPIO bitbang or move byte
+  transport and edge timing to UART/RMT.
