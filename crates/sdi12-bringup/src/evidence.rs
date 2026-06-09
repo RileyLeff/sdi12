@@ -507,6 +507,27 @@ pub enum TimingLimitIssue {
     },
 }
 
+impl TimingLimitIssue {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RecorderBreakTooShort { .. } => "recorder break too short",
+            Self::DetectedBreakTooShort { .. } => "detected break too short",
+            Self::DetectedIdleBeforeCommandTooShort { .. } => {
+                "detected idle before command too short"
+            }
+            Self::MarkBeforeCommandTooShort { .. } => "mark before command too short",
+            Self::MarkBeforeResponseTooShort { .. } => "mark before response too short",
+            Self::AsciiBitPeriodTooShort { .. } => "ASCII bit period too short",
+            Self::AsciiBitPeriodTooLong { .. } => "ASCII bit period too long",
+            Self::BinaryBitPeriodTooShort { .. } => "binary bit period too short",
+            Self::BinaryBitPeriodTooLong { .. } => "binary bit period too long",
+            Self::ResponseStartTooLate { .. } => "response start too late",
+            Self::RecorderReleaseTooLate { .. } => "recorder release too late",
+            Self::SensorReleaseTooLate { .. } => "sensor release too late",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum BitPeriodKind {
     Ascii,
@@ -727,6 +748,28 @@ pub enum ElectricalLimitIssue {
         measured_mv: u32,
         maximum_mv: u32,
     },
+}
+
+impl ElectricalLimitIssue {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TransmitterOnSourceResistanceTooLow { .. } => {
+                "transmitter-on source resistance too low"
+            }
+            Self::TransmitterOnSourceResistanceTooHigh { .. } => {
+                "transmitter-on source resistance too high"
+            }
+            Self::TransmitterOffResistanceTooLow { .. } => "transmitter-off resistance too low",
+            Self::TransmitterOffResistanceTooHigh { .. } => "transmitter-off resistance too high",
+            Self::DataLineMarkingVoltageTooLow { .. } => "data-line marking voltage too low",
+            Self::DataLineMarkingVoltageTooHigh { .. } => "data-line marking voltage too high",
+            Self::DataLineSpacingVoltageTooLow { .. } => "data-line spacing voltage too low",
+            Self::DataLineSpacingVoltageTooHigh { .. } => "data-line spacing voltage too high",
+            Self::DataLineSlewRateTooHigh { .. } => "data-line slew rate too high",
+            Self::LoadedBusPowerTooLow { .. } => "loaded bus power too low",
+            Self::LoadedBusPowerTooHigh { .. } => "loaded bus power too high",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
@@ -1833,6 +1876,39 @@ mod tests {
         assert_eq!(
             EvidenceField::DataLineSlewRate.label(),
             "data-line slew rate"
+        );
+        assert_eq!(
+            TimingLimitIssue::AsciiBitPeriodTooShort {
+                measured: TimingEvidence::minimum_bit_period()
+                    .saturating_sub(Duration::from_micros(1)),
+                minimum: TimingEvidence::minimum_bit_period()
+            }
+            .label(),
+            "ASCII bit period too short"
+        );
+        assert_eq!(
+            TimingLimitIssue::ResponseStartTooLate {
+                measured: RESPONSE_START_MAX.saturating_add(Duration::from_micros(1)),
+                maximum: RESPONSE_START_MAX
+            }
+            .label(),
+            "response start too late"
+        );
+        assert_eq!(
+            ElectricalLimitIssue::TransmitterOffResistanceTooLow {
+                measured_ohms: TRANSMITTER_OFF_RESISTANCE_MIN_OHMS - 1,
+                minimum_ohms: TRANSMITTER_OFF_RESISTANCE_MIN_OHMS
+            }
+            .label(),
+            "transmitter-off resistance too low"
+        );
+        assert_eq!(
+            ElectricalLimitIssue::LoadedBusPowerTooHigh {
+                measured_mv: BUS_POWER_MAX_MV + 1,
+                maximum_mv: BUS_POWER_MAX_MV
+            }
+            .label(),
+            "loaded bus power too high"
         );
     }
 
