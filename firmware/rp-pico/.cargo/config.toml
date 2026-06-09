@@ -14,6 +14,8 @@ rustflags = [
 [target.thumbv8m.main-none-eabihf]
 rustflags = [
     "-C",
+    "link-arg=-Tlink-rp235x.x",
+    "-C",
     "link-arg=-Tlink.x",
     "-C",
     "link-arg=-Tdefmt.x",
