@@ -19,7 +19,10 @@ mod firmware {
     use sdi12_adapter_embassy_stm32::{Stm32Profile, embassy_usart};
     use sdi12_bringup::{
         RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
-        evidence::{Counterpart, EvidenceField},
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, TimingLimitIssue,
+            write_evidence_report,
+        },
     };
     use sdi12_core::Address;
 
@@ -27,6 +30,7 @@ mod firmware {
     const DATA_PIN: &str = "PA9";
     const TIMER: &str = "TIM2";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
 
     #[embassy_executor::main]
     async fn main(_spawner: Spawner) {
@@ -43,6 +47,9 @@ mod firmware {
         );
         let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut missing = heapless::Vec::<EvidenceField, 32>::new();
+        let mut timing = heapless::Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = heapless::Vec::<ElectricalLimitIssue, 8>::new();
+        let mut evidence_report = String::<EVIDENCE_REPORT_BYTES>::new();
 
         if recorder_case
             .write_command_sequence(&mut command_sequence)
@@ -56,10 +63,23 @@ mod firmware {
             warn!("STM32 recorder command sequence did not fit log buffer");
         }
 
-        let missing_count = recorder_case.missing_required_evidence_fields(
-            &sdi12_bringup::evidence::BringupEvidence::new(recorder_case.profile),
+        let evidence = BringupEvidence::new(recorder_case.profile);
+        let report = recorder_case.check_evidence_report(
+            &evidence,
             &mut missing,
+            &mut timing,
+            &mut electrical,
         );
+        let missing_count = report.summary.missing_required_fields;
+
+        if write_evidence_report(&mut evidence_report, &report).is_ok() {
+            info!(
+                "STM32 recorder evidence report:\n{=str}",
+                evidence_report.as_str()
+            );
+        } else {
+            warn!("STM32 recorder evidence report did not fit log buffer");
+        }
 
         info!(
             "STM32 recorder preflight: USART={=str} data_pin={=str} timer={=str} missing_evidence={}",

@@ -30,13 +30,17 @@ mod firmware {
     use sdi12_adapter_esp::{EspProfile, esp_hal_rmt, esp_hal_uart};
     use sdi12_bringup::{
         RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
-        evidence::{Counterpart, EvidenceField},
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, TimingLimitIssue,
+            write_evidence_report,
+        },
     };
     use sdi12_core::Address;
 
     const DATA_PIN: &str = "GPIO4";
     const RMT_TX_CHANNEL: &str = "RMT0";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
 
     #[main]
     fn main() -> ! {
@@ -57,6 +61,9 @@ mod firmware {
         );
         let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut missing = heapless::Vec::<EvidenceField, 32>::new();
+        let mut timing = heapless::Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = heapless::Vec::<ElectricalLimitIssue, 8>::new();
+        let mut evidence_report = String::<EVIDENCE_REPORT_BYTES>::new();
 
         if recorder_case
             .write_command_sequence(&mut command_sequence)
@@ -70,10 +77,23 @@ mod firmware {
             println!("ESP32-S3 recorder command sequence did not fit log buffer");
         }
 
-        let missing_count = recorder_case.missing_required_evidence_fields(
-            &sdi12_bringup::evidence::BringupEvidence::new(recorder_case.profile),
+        let evidence = BringupEvidence::new(recorder_case.profile);
+        let report = recorder_case.check_evidence_report(
+            &evidence,
             &mut missing,
+            &mut timing,
+            &mut electrical,
         );
+        let missing_count = report.summary.missing_required_fields;
+
+        if write_evidence_report(&mut evidence_report, &report).is_ok() {
+            println!(
+                "ESP32-S3 recorder evidence report:\n{}",
+                evidence_report.as_str()
+            );
+        } else {
+            println!("ESP32-S3 recorder evidence report did not fit log buffer");
+        }
 
         println!(
             "ESP32-S3 recorder preflight: data_pin={} rmt_tx={} missing_evidence={}",

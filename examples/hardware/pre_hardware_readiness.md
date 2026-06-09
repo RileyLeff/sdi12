@@ -260,7 +260,7 @@ that:
   sequence before the run. Prefer the adapter profile's `recorder_hil_case` or
   `demo_sensor_hil_case` helper so the printed sequence is the same sequence
   checked by the evidence record.
-- Logs smoke-step events and missing evidence fields over a debug channel.
+- Logs smoke-step events and the shared evidence report over a debug channel.
 - Leaves enough timing markers in the log to correlate serial output with
   oscilloscope or logic-analyzer captures.
 

@@ -303,8 +303,8 @@ Current confidence:
 - `stm32_nucleo_recorder_preflight` and `stm32_nucleo_sensor_preflight` build
   for `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-preflight` features.
   They initialize Embassy STM32, compile-check the target USART frame configs,
-  construct the typed HIL cases, and log the shared command sequence. They do
-  not yet bind a real SDI-12 bus.
+  construct the typed HIL cases, and log the shared command sequence plus the
+  shared evidence report. They do not yet bind a real SDI-12 bus.
 - `stm32_nucleo_recorder_gpio` and `stm32_nucleo_sensor_gpio` build for
   `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-gpio` features. They bind
   PA9 through `gpio_bitbang_bus`, active-high spacing, low-speed GPIO drive, and
@@ -382,8 +382,9 @@ Current confidence:
 - `esp32s3_recorder_preflight` and `esp32s3_sensor_preflight` build for
   `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-preflight` features.
   They initialize `esp-hal`, compile-check UART/RMT SDI-12 configuration,
-  construct typed HIL cases, and print command-sequence/evidence preflight logs.
-  They remain resource/configuration checks, not the primary flashable bus path.
+  construct typed HIL cases, and print the shared command sequence plus the
+  shared evidence report. They remain resource/configuration checks, not the
+  primary flashable bus path.
 - With `esp-hal-gpio`, the adapter exposes `EspHalLine` and
   `EspHalDelayTimer`, adapting `esp_hal::gpio::Flex` plus `esp_hal::Delay` to
   the shared semantic GPIO bus. The line can release as input with a selected

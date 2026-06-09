@@ -21,13 +21,17 @@ mod firmware {
     use sdi12_adapter_esp::{EspProfile, esp_hal_rmt, esp_hal_uart};
     use sdi12_bringup::{
         BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY,
-        evidence::{Counterpart, EvidenceField},
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, TimingLimitIssue,
+            write_evidence_report,
+        },
     };
     use sdi12_core::Address;
 
     const DATA_PIN: &str = "GPIO4";
     const RMT_RX_CHANNEL: &str = "RMT4";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
 
     #[main]
     fn main() -> ! {
@@ -47,6 +51,9 @@ mod firmware {
         );
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut missing = heapless::Vec::<EvidenceField, 32>::new();
+        let mut timing = heapless::Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = heapless::Vec::<ElectricalLimitIssue, 8>::new();
+        let mut evidence_report = String::<EVIDENCE_REPORT_BYTES>::new();
 
         if sensor_case
             .write_demo_command_sequence(address, &mut command_sequence)
@@ -60,11 +67,24 @@ mod firmware {
             println!("ESP32-S3 demo sensor command sequence did not fit log buffer");
         }
 
-        let missing_count = sensor_case.missing_required_demo_sensor_evidence_fields(
+        let evidence = BringupEvidence::new(sensor_case.profile);
+        let report = sensor_case.check_demo_sensor_evidence_report(
             address,
-            &sdi12_bringup::evidence::BringupEvidence::new(sensor_case.profile),
+            &evidence,
             &mut missing,
+            &mut timing,
+            &mut electrical,
         );
+        let missing_count = report.summary.missing_required_fields;
+
+        if write_evidence_report(&mut evidence_report, &report).is_ok() {
+            println!(
+                "ESP32-S3 demo sensor evidence report:\n{}",
+                evidence_report.as_str()
+            );
+        } else {
+            println!("ESP32-S3 demo sensor evidence report did not fit log buffer");
+        }
 
         println!(
             "ESP32-S3 demo sensor preflight: data_pin={} rmt_rx={} missing_evidence={}",
