@@ -41,15 +41,23 @@ mod firmware {
     };
     use embassy_time::Timer;
     use heapless::{String, Vec};
-    use sdi12_adapter_embassy_rp::pio_programs::{
-        PioTimingPlan,
-        embassy::{AsyncRpPioRecorderBus, load_recorder_programs},
-    };
     #[cfg(feature = "firmware-usb-supervision")]
     use sdi12_adapter_embassy_rp::usb_supervision;
+    use sdi12_adapter_embassy_rp::{
+        RpBoard, RpPioProfile,
+        pio_programs::{
+            PioTimingPlan,
+            embassy::{AsyncRpPioRecorderBus, load_recorder_programs},
+        },
+    };
     use sdi12_bringup::{
         RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeEvent, RecorderSmokeObserver,
-        RecorderSmokeOptions, RecorderSmokeStep, SmokeSkipReason, run_async_recorder_smoke,
+        RecorderSmokeOptions, RecorderSmokeStep, RecorderSmokeSummary, SmokeSkipReason,
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, RecorderHilCase,
+            TimingLimitIssue, write_evidence_report,
+        },
+        run_async_recorder_smoke,
     };
     #[cfg(feature = "firmware-usb-supervision")]
     use sdi12_core::BinaryDataType;
@@ -66,6 +74,9 @@ mod firmware {
 
     const SYSTEM_CLOCK_HZ: u32 = 125_000_000;
     const SDI12_DATA_PIN: &str = "GP16";
+    const SDI12_DATA_PIN_NUMBER: u8 = 16;
+    const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
     const SMOKE_BUFFER_BYTES: usize = 256;
     #[cfg(all(
         feature = "firmware-rp2040-recorder",
@@ -112,6 +123,13 @@ mod firmware {
         );
         let address = Address::zero();
         let options = RecorderSmokeOptions::full(address);
+        let rp_profile = RpPioProfile::recorder(rp_board(), SDI12_DATA_PIN_NUMBER);
+        let recorder_case = rp_profile.recorder_hil_case(
+            "rp pico recorder smoke",
+            INTERFACE_CIRCUIT,
+            Counterpart::Unknown,
+            options,
+        );
         let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut buffer = Vec::<u8, SMOKE_BUFFER_BYTES>::new();
         let mut recorder = AsyncRecorder::new(bus);
@@ -124,7 +142,7 @@ mod firmware {
             info!("USB CDC recorder supervision connected");
         }
 
-        if options
+        if recorder_case
             .write_command_sequence(&mut command_sequence)
             .is_ok()
         {
@@ -147,9 +165,11 @@ mod firmware {
                     "recorder smoke passed: attempted={} succeeded={} skipped={}",
                     summary.attempted, summary.succeeded, summary.skipped
                 );
+                log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
             }
             Err(_error) => {
                 error!("recorder smoke failed; correlate the last step log with scope capture");
+                log_evidence_report(&recorder_case, command_sequence.as_str(), None);
             }
         }
 
@@ -274,6 +294,49 @@ mod firmware {
                 packets: data.packets,
                 data_type: data.data_type,
             });
+        }
+    }
+
+    fn log_evidence_report(
+        recorder_case: &RecorderHilCase<'static>,
+        command_sequence: &str,
+        summary: Option<RecorderSmokeSummary>,
+    ) {
+        let mut evidence = BringupEvidence::new(recorder_case.profile)
+            .with_firmware_binary("rp_pico_recorder")
+            .with_hal_or_runtime("embassy-rp PIO")
+            .with_pinout("GP16 SDI-12 data")
+            .with_command_sequence(command_sequence);
+        if let Some(summary) = summary {
+            evidence = evidence.with_recorder_smoke_summary(summary);
+        }
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+        let report = recorder_case.check_evidence_report(
+            &evidence,
+            &mut missing,
+            &mut timing,
+            &mut electrical,
+        );
+        let mut report_text = String::<EVIDENCE_REPORT_BYTES>::new();
+
+        if write_evidence_report(&mut report_text, &report).is_ok() {
+            info!("RP recorder evidence report:\n{=str}", report_text.as_str());
+        } else {
+            warn!("RP recorder evidence report did not fit log buffer");
+        }
+    }
+
+    fn rp_board() -> RpBoard {
+        #[cfg(feature = "firmware-rp235x-recorder")]
+        {
+            RpBoard::Pico2
+        }
+        #[cfg(not(feature = "firmware-rp235x-recorder"))]
+        {
+            RpBoard::Pico
         }
     }
 

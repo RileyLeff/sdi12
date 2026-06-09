@@ -232,6 +232,9 @@ Current confidence:
   GP16, PIO0 IRQ0, and RTT logs. The recorder examples run
   `sdi12-bringup::run_async_recorder_smoke`; the sensor examples run
   `sdi12-bringup::BringupDemoSensor` through `sdi12_sensor::AsyncResponder`.
+  Both examples render the shared evidence report over RTT so the first board
+  run lists the remaining missing fields and measured-limit evidence before any
+  hardware-validation claim is made.
   The recorder and sensor examples can additionally enable
   `firmware-usb-supervision` to start an Embassy USB CDC serial log and wait for
   a host connection before the smoke sequence or demo-sensor loop begins.

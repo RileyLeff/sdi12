@@ -28,14 +28,23 @@ mod firmware {
         pio::{InterruptHandler as PioInterruptHandler, Pio},
     };
     use embassy_time::Timer;
-    use heapless::String;
-    use sdi12_adapter_embassy_rp::pio_programs::{
-        PioTimingPlan,
-        embassy::{AsyncRpPioResponderBus, load_compact_responder_programs},
-    };
+    use heapless::{String, Vec};
     #[cfg(feature = "firmware-usb-supervision")]
     use sdi12_adapter_embassy_rp::usb_supervision;
-    use sdi12_bringup::{BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor};
+    use sdi12_adapter_embassy_rp::{
+        RpBoard, RpPioProfile,
+        pio_programs::{
+            PioTimingPlan,
+            embassy::{AsyncRpPioResponderBus, load_compact_responder_programs},
+        },
+    };
+    use sdi12_bringup::{
+        BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, SensorHilCase,
+            TimingLimitIssue, write_evidence_report,
+        },
+    };
     use sdi12_core::Address;
     use sdi12_sensor::{AsyncResponder, ResponseAction, ServeOutcome};
 
@@ -47,6 +56,9 @@ mod firmware {
 
     const SYSTEM_CLOCK_HZ: u32 = 125_000_000;
     const SDI12_DATA_PIN: &str = "GP16";
+    const SDI12_DATA_PIN_NUMBER: u8 = 16;
+    const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
     const COMMAND_BUFFER_BYTES: usize = 16;
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
@@ -94,6 +106,12 @@ mod firmware {
         let address = Address::zero();
         let sensor = BringupDemoSensor::new(address);
         let mut responder = AsyncResponder::new(sensor);
+        let rp_profile = RpPioProfile::sensor(rp_board(), SDI12_DATA_PIN_NUMBER);
+        let sensor_case = rp_profile.demo_sensor_hil_case(
+            "rp pico demo sensor smoke",
+            INTERFACE_CIRCUIT,
+            Counterpart::Unknown,
+        );
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
 
         #[cfg(feature = "firmware-usb-supervision")]
@@ -114,6 +132,8 @@ mod firmware {
         } else {
             warn!("SDI-12 demo sensor command sequence did not fit log buffer");
         }
+
+        log_evidence_report(&sensor_case, address, command_sequence.as_str());
 
         info!(
             "starting {=str} SDI-12 demo sensor on {=str} with PIO0 SM0/SM1/SM2/SM3",
@@ -141,6 +161,50 @@ mod firmware {
                 }
             }
             Timer::after_millis(1).await;
+        }
+    }
+
+    fn log_evidence_report(
+        sensor_case: &SensorHilCase<'static>,
+        address: Address,
+        command_sequence: &str,
+    ) {
+        let evidence = BringupEvidence::new(sensor_case.profile)
+            .with_firmware_binary("rp_pico_sensor")
+            .with_hal_or_runtime("embassy-rp PIO")
+            .with_pinout("GP16 SDI-12 data")
+            .with_command_sequence(command_sequence);
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+        let report = sensor_case.check_demo_sensor_evidence_report(
+            address,
+            &evidence,
+            &mut missing,
+            &mut timing,
+            &mut electrical,
+        );
+        let mut report_text = String::<EVIDENCE_REPORT_BYTES>::new();
+
+        if write_evidence_report(&mut report_text, &report).is_ok() {
+            info!(
+                "RP demo sensor evidence report:\n{=str}",
+                report_text.as_str()
+            );
+        } else {
+            warn!("RP demo sensor evidence report did not fit log buffer");
+        }
+    }
+
+    fn rp_board() -> RpBoard {
+        #[cfg(feature = "firmware-rp235x-sensor")]
+        {
+            RpBoard::Pico2
+        }
+        #[cfg(not(feature = "firmware-rp235x-sensor"))]
+        {
+            RpBoard::Pico
         }
     }
 
