@@ -1,31 +1,13 @@
 #![cfg_attr(
-    all(
-        target_arch = "arm",
-        any(
-            feature = "rp2040",
-            feature = "rp235x"
-        )
-    ),
+    all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")),
     no_std
 )]
 #![cfg_attr(
-    all(
-        target_arch = "arm",
-        any(
-            feature = "rp2040",
-            feature = "rp235x"
-        )
-    ),
+    all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")),
     no_main
 )]
 
-#[cfg(all(
-    target_arch = "arm",
-    any(
-        feature = "rp2040",
-        feature = "rp235x"
-    )
-))]
+#[cfg(all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")))]
 mod firmware {
     #[cfg(feature = "usb-supervision")]
     use core::fmt::Write as _;
@@ -72,26 +54,17 @@ mod firmware {
         USBCTRL_IRQ => embassy_rp::usb::InterruptHandler<peripherals::USB>;
     });
 
-    const SYSTEM_CLOCK_HZ: u32 = 125_000_000;
     const SDI12_DATA_PIN: &str = "GP16";
     const SDI12_DATA_PIN_NUMBER: u8 = 16;
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
     const EVIDENCE_REPORT_BYTES: usize = 2048;
     const SMOKE_BUFFER_BYTES: usize = 256;
-    #[cfg(all(
-        feature = "rp2040",
-        not(feature = "rp235x")
-    ))]
+    const SMOKE_RETRY_DELAY_SECS: u64 = 2;
+    #[cfg(all(feature = "rp2040", not(feature = "rp235x")))]
     const RP_CHIP: &str = "RP2040";
-    #[cfg(all(
-        feature = "rp235x",
-        not(feature = "rp2040")
-    ))]
+    #[cfg(all(feature = "rp235x", not(feature = "rp2040")))]
     const RP_CHIP: &str = "RP235x";
-    #[cfg(all(
-        feature = "rp2040",
-        feature = "rp235x"
-    ))]
+    #[cfg(all(feature = "rp2040", feature = "rp235x"))]
     const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
@@ -107,8 +80,9 @@ mod firmware {
             "sdi12-pico-recorder",
             Irqs,
         );
+        let system_clock_hz = embassy_rp::clocks::clk_sys_freq();
         let mut pio = Pio::new(p.PIO0, Irqs);
-        let timing = PioTimingPlan::new(SYSTEM_CLOCK_HZ);
+        let timing = PioTimingPlan::new(system_clock_hz);
         let programs = load_recorder_programs(&mut pio.common);
         let data_pin = pio.common.make_pio_pin(p.PIN_16);
         let bus = AsyncRpPioRecorderBus::new(
@@ -121,6 +95,7 @@ mod firmware {
             &programs,
             timing,
         );
+        let bus = SupervisedRecorderBus::new(bus);
         let address = Address::zero();
         let options = RecorderSmokeOptions::full(address);
         let rp_profile = RpPioProfile::recorder(rp_board(), SDI12_DATA_PIN_NUMBER);
@@ -141,6 +116,11 @@ mod firmware {
             usb_supervision::wait_host().await;
             info!("USB CDC recorder supervision connected");
         }
+        info!("RP PIO timing clk_sys_hz={}", system_clock_hz);
+        #[cfg(feature = "usb-supervision")]
+        let _ = usb_supervision::try_log_line(format_args!(
+            "RP PIO timing clk_sys_hz={system_clock_hz}"
+        ));
 
         if recorder_case
             .write_command_sequence(&mut command_sequence)
@@ -159,26 +139,177 @@ mod firmware {
             RP_CHIP, SDI12_DATA_PIN
         );
 
-        match run_async_recorder_smoke(&mut recorder, options, &mut buffer, &mut observer).await {
-            Ok(summary) => {
-                info!(
-                    "recorder smoke passed: attempted={} succeeded={} skipped={}",
-                    summary.attempted, summary.succeeded, summary.skipped
-                );
-                log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
-            }
-            Err(_error) => {
-                error!("recorder smoke failed; correlate the last step log with scope capture");
-                log_evidence_report(&recorder_case, command_sequence.as_str(), None);
-            }
-        }
-
+        let mut attempt = 0u32;
         loop {
-            Timer::after_secs(5).await;
+            attempt = attempt.wrapping_add(1);
+            buffer.clear();
+            info!("recorder smoke attempt {} starting", attempt);
+            supervise_bus(format_args!("smoke attempt {attempt} starting"));
+
+            match run_async_recorder_smoke(&mut recorder, options, &mut buffer, &mut observer).await
+            {
+                Ok(summary) => {
+                    info!(
+                        "recorder smoke attempt {} passed: attempted={} succeeded={} skipped={}",
+                        attempt, summary.attempted, summary.succeeded, summary.skipped
+                    );
+                    supervise_bus(format_args!(
+                        "smoke attempt {attempt} passed attempted={} succeeded={} skipped={}",
+                        summary.attempted, summary.succeeded, summary.skipped
+                    ));
+                    log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
+                }
+                Err(_error) => {
+                    error!("recorder smoke attempt {} failed; retrying", attempt);
+                    supervise_bus(format_args!("smoke attempt {attempt} failed; retrying"));
+                }
+            }
+
+            Timer::after_secs(SMOKE_RETRY_DELAY_SECS).await;
         }
     }
 
     struct RttSmokeObserver;
+
+    struct SupervisedRecorderBus<B> {
+        inner: B,
+    }
+
+    impl<B> SupervisedRecorderBus<B> {
+        const fn new(inner: B) -> Self {
+            Self { inner }
+        }
+    }
+
+    impl<B: sdi12_bus::ErrorType> sdi12_bus::ErrorType for SupervisedRecorderBus<B> {
+        type Error = B::Error;
+    }
+
+    impl<B: sdi12_bus::AsyncSetFrameMode> sdi12_bus::AsyncSetFrameMode for SupervisedRecorderBus<B> {
+        async fn set_frame_mode(&mut self, mode: sdi12_bus::FrameMode) -> Result<(), Self::Error> {
+            supervise_bus(format_args!(
+                "bus set_frame_mode {}",
+                frame_mode_label(mode)
+            ));
+            self.inner.set_frame_mode(mode).await
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncDriveLine> sdi12_bus::AsyncDriveLine for SupervisedRecorderBus<B> {
+        async fn drive_line(&mut self, state: sdi12_bus::LineState) -> Result<(), Self::Error> {
+            supervise_bus(format_args!(
+                "bus drive_line {} start",
+                line_state_label(state)
+            ));
+            let result = self.inner.drive_line(state).await;
+            supervise_bus(format_args!(
+                "bus drive_line {} {}",
+                line_state_label(state),
+                result_label(result.is_ok())
+            ));
+            result
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncReleaseLine> sdi12_bus::AsyncReleaseLine for SupervisedRecorderBus<B> {
+        async fn release_line(&mut self) -> Result<(), Self::Error> {
+            supervise_bus(format_args!("bus release_line start"));
+            let result = self.inner.release_line().await;
+            supervise_bus(format_args!(
+                "bus release_line {}",
+                result_label(result.is_ok())
+            ));
+            result
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncDelay> sdi12_bus::AsyncDelay for SupervisedRecorderBus<B> {
+        async fn delay(&mut self, duration: sdi12_bus::Duration) -> Result<(), Self::Error> {
+            supervise_bus(format_args!("bus delay {} us start", duration.as_micros()));
+            let result = self.inner.delay(duration).await;
+            supervise_bus(format_args!(
+                "bus delay {} us {}",
+                duration.as_micros(),
+                result_label(result.is_ok())
+            ));
+            result
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncWriteByte> sdi12_bus::AsyncWriteByte for SupervisedRecorderBus<B> {
+        async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+            supervise_bus(format_args!(
+                "bus write_byte 0x{:02x} '{}' start",
+                byte,
+                printable_ascii(byte)
+            ));
+            let result = self.inner.write_byte(byte).await;
+            supervise_bus(format_args!(
+                "bus write_byte 0x{:02x} {}",
+                byte,
+                result_label(result.is_ok())
+            ));
+            result
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncFlush> sdi12_bus::AsyncFlush for SupervisedRecorderBus<B> {
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            supervise_bus(format_args!("bus flush start"));
+            let result = self.inner.flush().await;
+            supervise_bus(format_args!("bus flush {}", result_label(result.is_ok())));
+            result
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncReadByte> sdi12_bus::AsyncReadByte for SupervisedRecorderBus<B> {
+        async fn read_byte(
+            &mut self,
+            timeout: sdi12_bus::Duration,
+        ) -> Result<Option<u8>, Self::Error> {
+            supervise_bus(format_args!(
+                "bus read_byte {} us start",
+                timeout.as_micros()
+            ));
+            let result = self.inner.read_byte(timeout).await;
+            match &result {
+                Ok(Some(byte)) => supervise_bus(format_args!(
+                    "bus read_byte got 0x{:02x} '{}'",
+                    byte,
+                    printable_ascii(*byte)
+                )),
+                Ok(None) => supervise_bus(format_args!("bus read_byte timeout")),
+                Err(_) => supervise_bus(format_args!("bus read_byte err")),
+            }
+            result
+        }
+
+        async fn read_event(
+            &mut self,
+            timeout: sdi12_bus::Duration,
+        ) -> Result<sdi12_bus::BusEvent, Self::Error> {
+            supervise_bus(format_args!(
+                "bus read_event {} us start",
+                timeout.as_micros()
+            ));
+            let result = self.inner.read_event(timeout).await;
+            match &result {
+                Ok(event) => {
+                    supervise_bus(format_args!("bus read_event {}", bus_event_label(*event)))
+                }
+                Err(_) => supervise_bus(format_args!("bus read_event err")),
+            }
+            result
+        }
+    }
+
+    impl<B: sdi12_bus::AsyncMonotonicClock> sdi12_bus::AsyncMonotonicClock
+        for SupervisedRecorderBus<B>
+    {
+        async fn now(&mut self) -> Result<sdi12_bus::Duration, Self::Error> {
+            self.inner.now().await
+        }
+    }
 
     impl RecorderSmokeObserver for RttSmokeObserver {
         fn step_started(&mut self, step: RecorderSmokeStep) {
@@ -366,6 +497,54 @@ mod firmware {
         }
     }
 
+    fn supervise_bus(args: core::fmt::Arguments<'_>) {
+        #[cfg(feature = "usb-supervision")]
+        {
+            let _ = usb_supervision::try_log_line(args);
+        }
+        #[cfg(not(feature = "usb-supervision"))]
+        let _ = args;
+    }
+
+    const fn frame_mode_label(mode: sdi12_bus::FrameMode) -> &'static str {
+        match mode {
+            sdi12_bus::FrameMode::Ascii7E1 => "ascii7e1",
+            sdi12_bus::FrameMode::PackedAscii7E1Over8N1 => "packed-ascii-over-8n1",
+            sdi12_bus::FrameMode::Binary8N1 => "binary8n1",
+        }
+    }
+
+    const fn line_state_label(state: sdi12_bus::LineState) -> &'static str {
+        match state {
+            sdi12_bus::LineState::Marking => "marking",
+            sdi12_bus::LineState::Spacing => "spacing",
+        }
+    }
+
+    const fn result_label(ok: bool) -> &'static str {
+        if ok { "ok" } else { "err" }
+    }
+
+    const fn printable_ascii(byte: u8) -> char {
+        if byte.is_ascii_graphic() || byte == b' ' {
+            byte as char
+        } else {
+            '.'
+        }
+    }
+
+    const fn bus_event_label(event: sdi12_bus::BusEvent) -> &'static str {
+        match event {
+            sdi12_bus::BusEvent::Break(_) => "break",
+            sdi12_bus::BusEvent::Byte(_) => "byte",
+            sdi12_bus::BusEvent::Idle(_) => "idle",
+            sdi12_bus::BusEvent::ParityError => "parity-error",
+            sdi12_bus::BusEvent::FramingError => "framing-error",
+            sdi12_bus::BusEvent::BusContention => "bus-contention",
+            sdi12_bus::BusEvent::Timeout => "timeout",
+        }
+    }
+
     #[cfg(feature = "usb-supervision")]
     fn format_usb_event(event: RecorderSmokeEvent, out: &mut String<128>) {
         out.clear();
@@ -508,13 +687,7 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "arm",
-    any(
-        feature = "rp2040",
-        feature = "rp235x"
-    )
-)))]
+#[cfg(not(all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x"))))]
 fn main() {
     println!(
         "Build this example for RP2040/RP235x with \

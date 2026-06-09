@@ -62,6 +62,8 @@ pub const BREAK_RECOGNIZE_ALWAYS: Duration = Duration::from_millis(12);
 pub const BREAK_RECOGNIZE_NEVER_BELOW_US: u64 = 6_500;
 pub const MARK_BEFORE_COMMAND: Duration = Duration::from_micros(8_330);
 pub const MARK_BEFORE_RESPONSE: Duration = Duration::from_micros(8_330);
+pub const RECORDER_FLOWCHART_MARK_BEFORE_COMMAND: Duration = Duration::from_millis(9);
+pub const SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE: Duration = Duration::from_millis(9);
 pub const SENSOR_WAKE_MAX: Duration = Duration::from_millis(100);
 pub const RESPONSE_START_MAX: Duration = Duration::from_millis(15);
 pub const RECORDER_RELEASE_MAX: Duration = Duration::from_micros(7_500);
@@ -200,12 +202,12 @@ pub trait BlockingBus:
 {
     fn mark_before_command(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking)?;
-        self.delay(MARK_BEFORE_COMMAND)
+        self.delay(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND)
     }
 
     fn mark_before_response(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking)?;
-        self.delay(MARK_BEFORE_RESPONSE)
+        self.delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE)
     }
 
     fn write_all(&mut self, mode: FrameMode, bytes: &[u8]) -> Result<(), Self::Error> {
@@ -323,12 +325,12 @@ pub trait AsyncBus:
 
     async fn mark_before_command(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking).await?;
-        self.delay(MARK_BEFORE_COMMAND).await
+        self.delay(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND).await
     }
 
     async fn mark_before_response(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking).await?;
-        self.delay(MARK_BEFORE_RESPONSE).await
+        self.delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE).await
     }
 
     async fn write_all(&mut self, mode: FrameMode, bytes: &[u8]) -> Result<(), Self::Error> {
@@ -776,6 +778,25 @@ mod tests {
                 WriteOp::Drive(LineState::Marking)
             ]
         );
+    }
+
+    #[test]
+    fn mark_helpers_use_generated_timing_margin() {
+        let mut bus = FakeBus::new();
+        BlockingBus::mark_before_command(&mut bus).unwrap();
+        BlockingBus::mark_before_response(&mut bus).unwrap();
+
+        assert_eq!(
+            bus.writes(),
+            &[
+                WriteOp::Drive(LineState::Marking),
+                WriteOp::Delay(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND),
+                WriteOp::Drive(LineState::Marking),
+                WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE),
+            ]
+        );
+        assert!(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND >= MARK_BEFORE_COMMAND);
+        assert!(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE >= MARK_BEFORE_RESPONSE);
     }
 
     #[test]

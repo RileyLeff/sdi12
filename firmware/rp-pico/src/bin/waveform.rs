@@ -1,31 +1,13 @@
 #![cfg_attr(
-    all(
-        target_arch = "arm",
-        any(
-            feature = "rp2040",
-            feature = "rp235x"
-        )
-    ),
+    all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")),
     no_std
 )]
 #![cfg_attr(
-    all(
-        target_arch = "arm",
-        any(
-            feature = "rp2040",
-            feature = "rp235x"
-        )
-    ),
+    all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")),
     no_main
 )]
 
-#[cfg(all(
-    target_arch = "arm",
-    any(
-        feature = "rp2040",
-        feature = "rp235x"
-    )
-))]
+#[cfg(all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")))]
 mod firmware {
     use defmt_rtt as _;
     use panic_probe as _;
@@ -47,31 +29,22 @@ mod firmware {
         PIO0_IRQ_0 => InterruptHandler<peripherals::PIO0>;
     });
 
-    const SYSTEM_CLOCK_HZ: u32 = 125_000_000;
     const SDI12_DATA_PIN: &str = "GP16";
     const ASCII_PATTERN: &[u8] = b"0I!\r\n";
     const BINARY_PATTERN: &[u8] = &[0x00, 0x55, 0xaa, 0xff];
-    #[cfg(all(
-        feature = "rp2040",
-        not(feature = "rp235x")
-    ))]
+    #[cfg(all(feature = "rp2040", not(feature = "rp235x")))]
     const RP_CHIP: &str = "RP2040";
-    #[cfg(all(
-        feature = "rp235x",
-        not(feature = "rp2040")
-    ))]
+    #[cfg(all(feature = "rp235x", not(feature = "rp2040")))]
     const RP_CHIP: &str = "RP235x";
-    #[cfg(all(
-        feature = "rp2040",
-        feature = "rp235x"
-    ))]
+    #[cfg(all(feature = "rp2040", feature = "rp235x"))]
     const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
     async fn main(_spawner: Spawner) {
         let p = embassy_rp::init(Default::default());
+        let system_clock_hz = embassy_rp::clocks::clk_sys_freq();
         let mut pio = Pio::new(p.PIO0, Irqs);
-        let timing = PioTimingPlan::new(SYSTEM_CLOCK_HZ);
+        let timing = PioTimingPlan::new(system_clock_hz);
         let programs = load_recorder_programs(&mut pio.common);
         let data_pin = pio.common.make_pio_pin(p.PIN_16);
         let mut bus = AsyncRpPioRecorderBus::new(
@@ -89,6 +62,7 @@ mod firmware {
             "starting {=str} SDI-12 waveform diagnostic on {=str} with PIO0 SM0/SM1/SM2",
             RP_CHIP, SDI12_DATA_PIN
         );
+        info!("RP PIO timing clk_sys_hz={}", system_clock_hz);
         info!("ASCII pattern is 0I! followed by CR LF");
         info!("binary pattern is 00 55 aa ff");
 
@@ -127,13 +101,7 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "arm",
-    any(
-        feature = "rp2040",
-        feature = "rp235x"
-    )
-)))]
+#[cfg(not(all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x"))))]
 fn main() {
     println!(
         "Build this example for RP2040/RP235x with \

@@ -12,8 +12,19 @@ std = []
 async = ["sdi12-bus/async", "dep:embassy-time"]
 evidence = ["dep:sdi12-bringup"]
 pio-programs = ["dep:pio"]
-embassy-rp2040 = ["pio-programs", "dep:embassy-rp", "dep:fixed", "embassy-rp/rp2040"]
-embassy-rp235x = ["pio-programs", "dep:embassy-rp", "dep:fixed", "embassy-rp/rp235xa"]
+embassy-rp-gpio = ["dep:embassy-rp", "dep:embassy-time"]
+embassy-rp2040 = [
+    "embassy-rp-gpio",
+    "pio-programs",
+    "dep:fixed",
+    "embassy-rp/rp2040",
+]
+embassy-rp235x = [
+    "embassy-rp-gpio",
+    "pio-programs",
+    "dep:fixed",
+    "embassy-rp/rp235xa",
+]
 usb-supervision = [
     "dep:embassy-executor",
     "dep:embassy-sync",

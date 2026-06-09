@@ -4002,7 +4002,7 @@ mod tests {
         use super::*;
         use sdi12_bus::{
             BREAK_MIN, FrameMode, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
-            MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX, SetFrameMode,
+            SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX, SetFrameMode,
             fake::{FakeBus, ReadOp, WriteOp},
         };
 
@@ -4476,7 +4476,10 @@ mod tests {
                 bus.writes()
                     .contains(&WriteOp::Drive(sdi12_bus::LineState::Marking))
             );
-            assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE))
+            );
             assert!(bus.writes().contains(&WriteOp::Release));
         }
 
@@ -4646,7 +4649,10 @@ mod tests {
                 bus.writes()
                     .contains(&WriteOp::Drive(sdi12_bus::LineState::Marking))
             );
-            assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE))
+            );
             assert!(bus.writes().contains(&WriteOp::Release));
         }
 

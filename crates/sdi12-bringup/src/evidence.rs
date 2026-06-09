@@ -76,6 +76,7 @@ pub enum Counterpart<'a> {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum BackendDetail<'a> {
     RpPio { pio: &'a str },
+    RpTimerGpioBitbang { timer: &'a str },
     Stm32UsartGpioTimer { uart: &'a str, timer: &'a str },
     Stm32PackedUartGpioTimer { uart: &'a str, timer: &'a str },
     Stm32TimerGpioBitbang { timer: &'a str },
@@ -1767,6 +1768,13 @@ fn backend_detail_is_valid_for_profile(profile: &HardwareProfile<'_>) -> bool {
             Some(BackendDetail::RpPio { pio }),
         ) => non_empty(pio) && backend == pio,
         (
+            BoardFamily::RpPico
+            | BoardFamily::RpPicoW
+            | BoardFamily::RpPico2
+            | BoardFamily::RpPico2W,
+            Some(BackendDetail::RpTimerGpioBitbang { timer }),
+        ) => backend == "timer/GPIO bitbang" && non_empty(timer),
+        (
             BoardFamily::Stm32NucleoH7s3l8,
             Some(BackendDetail::Stm32UsartGpioTimer { uart, timer }),
         ) => backend == "USART/GPIO/timer" && non_empty(uart) && non_empty(timer),
@@ -1979,6 +1987,31 @@ mod tests {
         evidence.missing_required_fields(&mut missing);
 
         assert!(missing.contains(&EvidenceField::BackendDetail));
+    }
+
+    #[test]
+    fn rp_gpio_bitbang_backend_detail_is_valid_for_rp_boards() {
+        let evidence = BringupEvidence::new(
+            HardwareProfile::new(
+                "pico gpio recorder",
+                BoardFamily::RpPico,
+                HardwareRole::Recorder,
+                "sdi12-adapter-embassy-rp",
+            )
+            .with_backend("timer/GPIO bitbang")
+            .with_backend_detail(BackendDetail::RpTimerGpioBitbang {
+                timer: "Embassy time",
+            })
+            .with_target_triple("thumbv6m-none-eabi")
+            .with_data_pin("GP16")
+            .with_interface_circuit("bench rev A")
+            .with_counterpart(Counterpart::KnownGoodSensor("bench sensor")),
+        );
+        let mut missing = Vec::<EvidenceField, 32>::new();
+
+        evidence.missing_required_fields(&mut missing);
+
+        assert!(!missing.contains(&EvidenceField::BackendDetail));
     }
 
     #[test]

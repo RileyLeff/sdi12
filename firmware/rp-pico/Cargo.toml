@@ -52,6 +52,14 @@ path = "src/bin/recorder.rs"
 name = "sensor"
 path = "src/bin/sensor.rs"
 
+[[bin]]
+name = "recorder-gpio"
+path = "src/bin/recorder_gpio.rs"
+
+[[bin]]
+name = "sensor-gpio"
+path = "src/bin/sensor_gpio.rs"
+
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m-rt.workspace = true
 defmt.workspace = true

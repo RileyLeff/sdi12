@@ -57,6 +57,14 @@ pub struct RpPioProfile {
     pub role: Role,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RpGpioProfile {
+    pub board: RpBoard,
+    pub data_pin: u8,
+    pub timer: &'static str,
+    pub role: Role,
+}
+
 pub type RpBringupBus<L, T> = GpioBus<L, T>;
 
 impl RpPioProfile {
@@ -75,6 +83,25 @@ impl RpPioProfile {
 
     pub const fn sensor(board: RpBoard, data_pin: u8) -> Self {
         Self::new(board, PioInstance::Pio0, data_pin, Role::Sensor)
+    }
+}
+
+impl RpGpioProfile {
+    pub const fn new(board: RpBoard, data_pin: u8, timer: &'static str, role: Role) -> Self {
+        Self {
+            board,
+            data_pin,
+            timer,
+            role,
+        }
+    }
+
+    pub const fn recorder(board: RpBoard, data_pin: u8, timer: &'static str) -> Self {
+        Self::new(board, data_pin, timer, Role::Recorder)
+    }
+
+    pub const fn sensor(board: RpBoard, data_pin: u8, timer: &'static str) -> Self {
+        Self::new(board, data_pin, timer, Role::Sensor)
     }
 }
 
@@ -111,39 +138,7 @@ impl RpPioProfile {
     }
 
     pub const fn evidence_data_pin(self) -> Option<&'static str> {
-        match self.data_pin {
-            0 => Some("GP0"),
-            1 => Some("GP1"),
-            2 => Some("GP2"),
-            3 => Some("GP3"),
-            4 => Some("GP4"),
-            5 => Some("GP5"),
-            6 => Some("GP6"),
-            7 => Some("GP7"),
-            8 => Some("GP8"),
-            9 => Some("GP9"),
-            10 => Some("GP10"),
-            11 => Some("GP11"),
-            12 => Some("GP12"),
-            13 => Some("GP13"),
-            14 => Some("GP14"),
-            15 => Some("GP15"),
-            16 => Some("GP16"),
-            17 => Some("GP17"),
-            18 => Some("GP18"),
-            19 => Some("GP19"),
-            20 => Some("GP20"),
-            21 => Some("GP21"),
-            22 => Some("GP22"),
-            23 => Some("GP23"),
-            24 => Some("GP24"),
-            25 => Some("GP25"),
-            26 => Some("GP26"),
-            27 => Some("GP27"),
-            28 => Some("GP28"),
-            29 => Some("GP29"),
-            _ => None,
-        }
+        rp_data_pin_label(self.data_pin)
     }
 
     pub const fn evidence_profile(
@@ -199,6 +194,129 @@ impl RpPioProfile {
     }
 }
 
+#[cfg(feature = "evidence")]
+impl RpGpioProfile {
+    pub const fn evidence_board(self) -> sdi12_bringup::evidence::BoardFamily<'static> {
+        match self.board {
+            RpBoard::Pico => sdi12_bringup::evidence::BoardFamily::RpPico,
+            RpBoard::PicoW => sdi12_bringup::evidence::BoardFamily::RpPicoW,
+            RpBoard::Pico2 => sdi12_bringup::evidence::BoardFamily::RpPico2,
+            RpBoard::Pico2W => sdi12_bringup::evidence::BoardFamily::RpPico2W,
+        }
+    }
+
+    pub const fn evidence_role(self) -> sdi12_bringup::evidence::HardwareRole {
+        match self.role {
+            Role::Recorder => sdi12_bringup::evidence::HardwareRole::Recorder,
+            Role::Sensor => sdi12_bringup::evidence::HardwareRole::Sensor,
+        }
+    }
+
+    pub const fn evidence_target_triple(self) -> &'static str {
+        match self.board {
+            RpBoard::Pico | RpBoard::PicoW => "thumbv6m-none-eabi",
+            RpBoard::Pico2 | RpBoard::Pico2W => "thumbv8m.main-none-eabihf",
+        }
+    }
+
+    pub const fn evidence_backend(self) -> &'static str {
+        "timer/GPIO bitbang"
+    }
+
+    pub const fn evidence_data_pin(self) -> Option<&'static str> {
+        rp_data_pin_label(self.data_pin)
+    }
+
+    pub const fn evidence_profile(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+    ) -> sdi12_bringup::evidence::HardwareProfile<'static> {
+        let profile = sdi12_bringup::evidence::HardwareProfile::new(
+            label,
+            self.evidence_board(),
+            self.evidence_role(),
+            "sdi12-adapter-embassy-rp",
+        )
+        .with_backend(self.evidence_backend())
+        .with_backend_detail(sdi12_bringup::evidence::BackendDetail::RpTimerGpioBitbang {
+            timer: self.timer,
+        })
+        .with_target_triple(self.evidence_target_triple())
+        .with_interface_circuit(interface_circuit)
+        .with_counterpart(counterpart);
+
+        match self.evidence_data_pin() {
+            Some(data_pin) => profile.with_data_pin(data_pin),
+            None => profile,
+        }
+    }
+
+    pub const fn recorder_hil_case(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+        options: sdi12_bringup::RecorderSmokeOptions,
+    ) -> sdi12_bringup::evidence::RecorderHilCase<'static> {
+        sdi12_bringup::evidence::RecorderHilCase::new(
+            self.evidence_profile(label, interface_circuit, counterpart),
+            options,
+        )
+    }
+
+    pub const fn demo_sensor_hil_case(
+        self,
+        label: &'static str,
+        interface_circuit: &'static str,
+        counterpart: sdi12_bringup::evidence::Counterpart<'static>,
+    ) -> sdi12_bringup::evidence::SensorHilCase<'static> {
+        sdi12_bringup::evidence::SensorHilCase::new(self.evidence_profile(
+            label,
+            interface_circuit,
+            counterpart,
+        ))
+    }
+}
+
+#[cfg(feature = "evidence")]
+const fn rp_data_pin_label(data_pin: u8) -> Option<&'static str> {
+    match data_pin {
+        0 => Some("GP0"),
+        1 => Some("GP1"),
+        2 => Some("GP2"),
+        3 => Some("GP3"),
+        4 => Some("GP4"),
+        5 => Some("GP5"),
+        6 => Some("GP6"),
+        7 => Some("GP7"),
+        8 => Some("GP8"),
+        9 => Some("GP9"),
+        10 => Some("GP10"),
+        11 => Some("GP11"),
+        12 => Some("GP12"),
+        13 => Some("GP13"),
+        14 => Some("GP14"),
+        15 => Some("GP15"),
+        16 => Some("GP16"),
+        17 => Some("GP17"),
+        18 => Some("GP18"),
+        19 => Some("GP19"),
+        20 => Some("GP20"),
+        21 => Some("GP21"),
+        22 => Some("GP22"),
+        23 => Some("GP23"),
+        24 => Some("GP24"),
+        25 => Some("GP25"),
+        26 => Some("GP26"),
+        27 => Some("GP27"),
+        28 => Some("GP28"),
+        29 => Some("GP29"),
+        _ => None,
+    }
+}
+
 pub const VALIDATION_STEPS: &[&str] = &[
     "capture recorder break duration and release timing",
     "capture 1200-baud ASCII 7E1 bit timing",
@@ -217,6 +335,152 @@ pub const VALIDATION_STEPS: &[&str] = &[
 #[cfg(feature = "pio-programs")]
 pub const RP_PIO_DETECTOR_REPORTS_RECOGNITION_THRESHOLD_ONLY: bool = true;
 
+#[cfg(all(target_arch = "arm", feature = "embassy-rp-gpio"))]
+pub mod embassy_gpio {
+    use core::convert::Infallible;
+
+    use embassy_rp::{
+        Peri,
+        gpio::{Flex, Level, Pin, Pull},
+    };
+    use embassy_time::{Instant, block_for};
+    use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
+    use sdi12_bus::{Duration, LineState};
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    pub enum ReleaseMode {
+        Input { pull: Pull },
+        DriveMarking,
+    }
+
+    impl ReleaseMode {
+        pub const fn input_floating() -> Self {
+            Self::Input { pull: Pull::None }
+        }
+    }
+
+    pub struct EmbassyRpLine<'d> {
+        pin: Flex<'d>,
+        mapping: LevelMapping,
+        active_level: Level,
+        release_mode: ReleaseMode,
+    }
+
+    impl<'d> EmbassyRpLine<'d> {
+        pub fn new(
+            pin: Peri<'d, impl Pin>,
+            mapping: LevelMapping,
+            active_level: Level,
+            release_mode: ReleaseMode,
+        ) -> Self {
+            let mut line = Self {
+                pin: Flex::new(pin),
+                mapping,
+                active_level,
+                release_mode,
+            };
+            let _ = line.release();
+            line
+        }
+
+        pub fn input_release_active_high(pin: Peri<'d, impl Pin>, mapping: LevelMapping) -> Self {
+            Self::new(pin, mapping, Level::High, ReleaseMode::input_floating())
+        }
+
+        pub fn into_inner(self) -> Flex<'d> {
+            self.pin
+        }
+
+        pub const fn mapping(&self) -> LevelMapping {
+            self.mapping
+        }
+
+        pub const fn active_level(&self) -> Level {
+            self.active_level
+        }
+
+        pub const fn release_mode(&self) -> ReleaseMode {
+            self.release_mode
+        }
+
+        fn output_level(&self, level: GpioLevel) -> Level {
+            match (level, self.active_level) {
+                (GpioLevel::Active, Level::High) | (GpioLevel::Inactive, Level::Low) => Level::High,
+                (GpioLevel::Active, Level::Low) | (GpioLevel::Inactive, Level::High) => Level::Low,
+            }
+        }
+
+        fn sampled_level(&self) -> GpioLevel {
+            let high = self.pin.is_high();
+            match (high, self.active_level) {
+                (true, Level::High) | (false, Level::Low) => GpioLevel::Active,
+                (true, Level::Low) | (false, Level::High) => GpioLevel::Inactive,
+            }
+        }
+    }
+
+    impl SemanticLine for EmbassyRpLine<'_> {
+        type Error = Infallible;
+
+        fn drive(&mut self, state: LineState) -> Result<(), Self::Error> {
+            let level = self.output_level(self.mapping.level_for_state(state));
+            self.pin.set_level(level);
+            self.pin.set_as_output();
+            Ok(())
+        }
+
+        fn release(&mut self) -> Result<(), Self::Error> {
+            match self.release_mode {
+                ReleaseMode::Input { pull } => {
+                    self.pin.set_pull(pull);
+                    self.pin.set_as_input();
+                }
+                ReleaseMode::DriveMarking => {
+                    let level = self.output_level(self.mapping.level_for_state(LineState::Marking));
+                    self.pin.set_level(level);
+                    self.pin.set_as_output();
+                }
+            }
+            Ok(())
+        }
+
+        fn sample(&mut self) -> Result<LineState, Self::Error> {
+            Ok(self.mapping.state_for_level(self.sampled_level()))
+        }
+    }
+
+    #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+    pub struct EmbassyTimeTimer;
+
+    impl Timer for EmbassyTimeTimer {
+        fn delay(&mut self, duration: Duration) {
+            block_for(embassy_duration(duration));
+        }
+
+        fn now(&mut self) -> Duration {
+            Duration::from_micros(Instant::now().as_micros())
+        }
+    }
+
+    pub type EmbassyRpGpioBus<'d> = GpioBus<EmbassyRpLine<'d>, EmbassyTimeTimer>;
+
+    pub fn gpio_bitbang_bus<'d>(
+        pin: Peri<'d, impl Pin>,
+        mapping: LevelMapping,
+        active_level: Level,
+        release_mode: ReleaseMode,
+    ) -> EmbassyRpGpioBus<'d> {
+        GpioBus::with_timer(
+            EmbassyRpLine::new(pin, mapping, active_level, release_mode),
+            EmbassyTimeTimer,
+        )
+    }
+
+    fn embassy_duration(duration: Duration) -> embassy_time::Duration {
+        embassy_time::Duration::from_micros(duration.as_micros())
+    }
+}
+
 #[cfg(feature = "pio-programs")]
 pub mod pio_programs {
     //! Compile-time assembled RP PIO building blocks for SDI-12 bring-up.
@@ -234,10 +498,10 @@ pub mod pio_programs {
     pub const SPACE_PIN_LEVEL: u8 = 1;
     pub const SERIAL_PROGRAM_HZ: u32 = BAUD_RATE * CYCLES_PER_BIT;
     pub const RUN_DETECTOR_CYCLES_PER_LOOP: u32 = 2;
-    pub const TX_SERIAL_PROGRAM_WORDS: usize = 6;
-    pub const RX_SERIAL_PROGRAM_WORDS: usize = 5;
-    pub const RX_SERIAL_WITH_STOP_PROGRAM_WORDS: usize = 5;
-    pub const LINE_CONTROL_PROGRAM_WORDS: usize = 8;
+    pub const TX_SERIAL_PROGRAM_WORDS: usize = 4;
+    pub const RX_SERIAL_PROGRAM_WORDS: usize = 6;
+    pub const RX_SERIAL_WITH_STOP_PROGRAM_WORDS: usize = 6;
+    pub const LINE_CONTROL_PROGRAM_WORDS: usize = 6;
     pub const SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
     pub const MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
     pub const COMPACT_SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 7;
@@ -514,6 +778,7 @@ pub mod pio_programs {
             line_control_done_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
             mode: sdi12_bus::FrameMode,
             driven_state: Option<sdi12_bus::LineState>,
+            serial_tx_enabled: bool,
         }
 
         impl<'d, PIO: Instance, const TX_SM: usize, const RX_SM: usize, const LINE_SM: usize>
@@ -541,12 +806,14 @@ pub mod pio_programs {
                 tx.clear_fifos();
                 rx.clear_fifos();
                 line.clear_fifos();
+                tx.set_pins(Level::Low, &[&data_pin]);
+                tx.set_pin_dirs(PioDirection::In, &[&data_pin]);
                 line.set_pins(Level::Low, &[&data_pin]);
                 line.set_pin_dirs(PioDirection::In, &[&data_pin]);
 
-                tx.set_enable(true);
+                tx.set_enable(false);
                 rx.set_enable(true);
-                line.set_enable(true);
+                line.set_enable(false);
 
                 Self {
                     tx,
@@ -557,6 +824,7 @@ pub mod pio_programs {
                     line_control_done_irq,
                     mode: sdi12_bus::FrameMode::Ascii7E1,
                     driven_state: None,
+                    serial_tx_enabled: false,
                 }
             }
 
@@ -600,10 +868,16 @@ pub mod pio_programs {
 
             async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
                 let timeout = to_embassy_duration(timeout);
-                embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
+                let raw_word = embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
                     .await
-                    .ok()
-                    .map(|word| word as u16)
+                    .ok();
+                #[cfg(feature = "usb-supervision")]
+                if let Some(word) = raw_word {
+                    let _ = crate::usb_supervision::try_log_line(format_args!(
+                        "rp-pio raw_fifo_word=0x{word:08x}"
+                    ));
+                }
+                raw_word.map(|word| word as u16)
             }
 
             fn reset_rx_capture(&mut self) {
@@ -614,8 +888,32 @@ pub mod pio_programs {
                 self.rx.set_enable(true);
             }
 
+            fn enable_serial_tx(&mut self) {
+                if self.serial_tx_enabled {
+                    return;
+                }
+                self.line.set_enable(false);
+                self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.tx.set_enable(false);
+                self.tx.clear_fifos();
+                self.tx.restart();
+                self.tx.clkdiv_restart();
+                self.tx.set_pins(Level::Low, &[&self.data_pin]);
+                self.tx.set_pin_dirs(PioDirection::Out, &[&self.data_pin]);
+                self.tx.set_enable(true);
+                self.driven_state = None;
+                self.serial_tx_enabled = true;
+            }
+
+            fn disable_serial_tx(&mut self) {
+                self.tx.set_enable(false);
+                self.tx.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.serial_tx_enabled = false;
+            }
+
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
                 self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
+                self.line.set_enable(false);
                 self.line.clear_fifos();
                 self.line.restart();
                 self.line.clkdiv_restart();
@@ -623,6 +921,7 @@ pub mod pio_programs {
                     .tx()
                     .wait_push(line_control_loop_count(duration))
                     .await;
+                self.line.set_enable(true);
                 self.line_control_done_irq.wait().await;
                 self.driven_state = Some(sdi12_bus::LineState::Marking);
             }
@@ -651,6 +950,7 @@ pub mod pio_programs {
             timing: PioTimingPlan,
             mode: sdi12_bus::FrameMode,
             driven_state: Option<sdi12_bus::LineState>,
+            serial_tx_enabled: bool,
         }
 
         impl<
@@ -689,12 +989,14 @@ pub mod pio_programs {
                 rx.clear_fifos();
                 line.clear_fifos();
                 detector.clear_fifos();
+                tx.set_pins(Level::Low, &[&data_pin]);
+                tx.set_pin_dirs(PioDirection::In, &[&data_pin]);
                 line.set_pins(Level::Low, &[&data_pin]);
                 line.set_pin_dirs(PioDirection::In, &[&data_pin]);
 
-                tx.set_enable(true);
+                tx.set_enable(false);
                 rx.set_enable(true);
-                line.set_enable(true);
+                line.set_enable(false);
                 detector.set_enable(false);
 
                 Self {
@@ -709,6 +1011,7 @@ pub mod pio_programs {
                     timing,
                     mode: sdi12_bus::FrameMode::Ascii7E1,
                     driven_state: None,
+                    serial_tx_enabled: false,
                 }
             }
 
@@ -742,10 +1045,16 @@ pub mod pio_programs {
 
             async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
                 let timeout = to_embassy_duration(timeout);
-                embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
+                let raw_word = embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
                     .await
-                    .ok()
-                    .map(|word| word as u16)
+                    .ok();
+                #[cfg(feature = "usb-supervision")]
+                if let Some(word) = raw_word {
+                    let _ = crate::usb_supervision::try_log_line(format_args!(
+                        "rp-pio raw_fifo_word=0x{word:08x}"
+                    ));
+                }
+                raw_word.map(|word| word as u16)
             }
 
             fn reset_rx_capture(&mut self) {
@@ -756,8 +1065,32 @@ pub mod pio_programs {
                 self.rx.set_enable(true);
             }
 
+            fn enable_serial_tx(&mut self) {
+                if self.serial_tx_enabled {
+                    return;
+                }
+                self.line.set_enable(false);
+                self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.tx.set_enable(false);
+                self.tx.clear_fifos();
+                self.tx.restart();
+                self.tx.clkdiv_restart();
+                self.tx.set_pins(Level::Low, &[&self.data_pin]);
+                self.tx.set_pin_dirs(PioDirection::Out, &[&self.data_pin]);
+                self.tx.set_enable(true);
+                self.driven_state = None;
+                self.serial_tx_enabled = true;
+            }
+
+            fn disable_serial_tx(&mut self) {
+                self.tx.set_enable(false);
+                self.tx.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.serial_tx_enabled = false;
+            }
+
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
                 self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
+                self.line.set_enable(false);
                 self.line.clear_fifos();
                 self.line.restart();
                 self.line.clkdiv_restart();
@@ -765,6 +1098,7 @@ pub mod pio_programs {
                     .tx()
                     .wait_push(line_control_loop_count(duration))
                     .await;
+                self.line.set_enable(true);
                 self.event_irq.wait().await;
                 self.driven_state = Some(sdi12_bus::LineState::Marking);
             }
@@ -808,10 +1142,29 @@ pub mod pio_programs {
                     self.detector.set_enable(false);
                     self.detector.set_config(&config);
                 }
-                self.wait_for_configured_run(
-                    line_run_detector_loop_count(threshold),
+                let rx_arm_threshold = core::cmp::min(
                     threshold,
+                    sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US),
+                );
+                self.wait_for_configured_run(
+                    line_run_detector_loop_count(rx_arm_threshold),
+                    rx_arm_threshold,
                     threshold
+                        .saturating_add(sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US)),
+                )
+                .await?;
+
+                self.reset_rx_capture();
+
+                let remaining = threshold.saturating_sub(rx_arm_threshold);
+                if remaining == sdi12_bus::Duration::zero() {
+                    return Some(threshold);
+                }
+
+                self.wait_for_configured_run(
+                    line_run_detector_loop_count(remaining),
+                    threshold,
+                    remaining
                         .saturating_add(sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US)),
                 )
                 .await
@@ -867,6 +1220,7 @@ pub mod pio_programs {
                     sdi12_bus::LineState::Marking => Level::Low,
                     sdi12_bus::LineState::Spacing => Level::High,
                 };
+                self.disable_serial_tx();
                 self.line.set_pins(level, &[&self.data_pin]);
                 self.line.set_pin_dirs(PioDirection::Out, &[&self.data_pin]);
                 self.driven_state = Some(state);
@@ -879,6 +1233,7 @@ pub mod pio_programs {
         {
             async fn release_line(&mut self) -> Result<(), Self::Error> {
                 self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.disable_serial_tx();
                 self.driven_state = None;
                 Ok(())
             }
@@ -902,6 +1257,7 @@ pub mod pio_programs {
         {
             async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
                 let encoded = Self::encode_byte_for_mode(self.mode, byte)?;
+                self.enable_serial_tx();
                 self.tx.tx().wait_push(u32::from(encoded)).await;
                 Ok(())
             }
@@ -915,6 +1271,7 @@ pub mod pio_programs {
                     embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 }
                 self.byte_time_delay().await;
+                self.disable_serial_tx();
                 self.reset_rx_capture();
                 Ok(())
             }
@@ -1005,6 +1362,7 @@ pub mod pio_programs {
                     sdi12_bus::LineState::Marking => Level::Low,
                     sdi12_bus::LineState::Spacing => Level::High,
                 };
+                self.disable_serial_tx();
                 self.line.set_pins(level, &[&self.data_pin]);
                 self.line.set_pin_dirs(PioDirection::Out, &[&self.data_pin]);
                 self.driven_state = Some(state);
@@ -1023,6 +1381,7 @@ pub mod pio_programs {
         {
             async fn release_line(&mut self) -> Result<(), Self::Error> {
                 self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
+                self.disable_serial_tx();
                 self.driven_state = None;
                 Ok(())
             }
@@ -1058,6 +1417,7 @@ pub mod pio_programs {
         {
             async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
                 let encoded = encode_byte_for_mode(self.mode, byte)?;
+                self.enable_serial_tx();
                 self.tx.tx().wait_push(u32::from(encoded)).await;
                 Ok(())
             }
@@ -1077,6 +1437,7 @@ pub mod pio_programs {
                     embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 }
                 self.byte_time_delay().await;
+                self.disable_serial_tx();
                 self.reset_rx_capture();
                 Ok(())
             }
@@ -1204,7 +1565,9 @@ pub mod pio_programs {
             data_pin: &Pin<'d, PIO>,
             timing: PioTimingPlan,
         ) -> Config<'d, PIO> {
-            let mut config = base_config(program, timing);
+            let mut config = Config::default();
+            config.use_program(program, &[data_pin]);
+            config.clock_divider = clock_divider(timing);
             config.set_set_pins(&[data_pin]);
             config.set_out_pins(&[data_pin]);
             config.shift_out.direction = ShiftDirection::Right;
@@ -1362,14 +1725,13 @@ pub mod pio_programs {
 
     pub fn tx_serial_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
         pio::pio_asm!(
+            ".side_set 1 opt",
             ".wrap_target",
-            "pull block",
-            "set pins, 1 [6]",
-            "set x, 7",
+            "pull block side 0 [7]",
+            "set x, 7 side 1 [7]",
             "bitloop:",
-            "out pins, 1 [6]",
-            "jmp x-- bitloop",
-            "set pins, 0 [7]",
+            "out pins, 1",
+            "jmp x-- bitloop [6]",
             ".wrap",
             options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
         )
@@ -1390,6 +1752,7 @@ pub mod pio_programs {
             "bitloop:",
             "in pins, 1 [6]",
             "jmp x-- bitloop",
+            "in null, 24",
             "push block",
             ".wrap",
             options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
@@ -1414,6 +1777,7 @@ pub mod pio_programs {
             "bitloop:",
             "in pins, 1 [6]",
             "jmp x-- bitloop",
+            "in null, 23",
             "push block",
             ".wrap",
             options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
@@ -1424,9 +1788,10 @@ pub mod pio_programs {
     /// PIO program for timed spacing drive followed by active marking.
     ///
     /// Push [`line_control_loop_count`] into the TX FIFO before starting the
-    /// state machine. The program drives the configured pin to spacing, waits
-    /// for the requested loop count, drives marking, keeps the pin direction as
-    /// output, and raises [`LINE_CONTROL_DONE_IRQ`].
+    /// state machine. The caller must configure the data pin as an output
+    /// before pushing the loop count. The program drives the configured pin to
+    /// spacing, waits for the requested loop count, drives marking, and raises
+    /// [`LINE_CONTROL_DONE_IRQ`].
     /// The final hardware timing must still be measured with the selected
     /// state-machine configuration and external SDI-12 interface circuit.
     pub fn line_control_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
@@ -1435,11 +1800,9 @@ pub mod pio_programs {
             "pull block",
             "mov x, osr",
             "set pins, 1",
-            "set pindirs, 1",
             "drive_loop:",
             "jmp x-- drive_loop",
             "set pins, 0",
-            "set pindirs, 1",
             "irq 0",
             ".wrap",
             options(max_program_size = pio::RP2040_MAX_PROGRAM_SIZE)
@@ -1718,6 +2081,7 @@ mod tests {
     #[test]
     fn pio_clock_divider_targets_1200_baud_with_eight_cycles_per_bit() {
         assert_eq!(pio_programs::clock_divider_16_8(125_000_000), (13_020, 213));
+        assert_eq!(pio_programs::clock_divider_16_8(150_000_000), (15_625, 0));
         assert_eq!(pio_programs::SERIAL_PROGRAM_HZ, 9_600);
     }
 
@@ -1859,10 +2223,10 @@ mod tests {
 
         assert!(recorder_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert!(detector_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
-        assert!(all_program_words > pio::RP2040_MAX_PROGRAM_SIZE);
+        assert!(all_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert_eq!(
             compact_responder_program_words,
-            pio::RP2040_MAX_PROGRAM_SIZE
+            pio::RP2040_MAX_PROGRAM_SIZE - 3
         );
     }
 
@@ -1873,13 +2237,13 @@ mod tests {
         let responder = pio_programs::PioProgramAllocation::responder_full();
         let compact_responder = pio_programs::PioProgramAllocation::responder_full_compact();
 
-        assert_eq!(recorder.instruction_words(), 19);
-        assert_eq!(detector.instruction_words(), 21);
-        assert_eq!(responder.instruction_words(), 35);
-        assert_eq!(compact_responder.instruction_words(), 32);
+        assert_eq!(recorder.instruction_words(), 16);
+        assert_eq!(detector.instruction_words(), 22);
+        assert_eq!(responder.instruction_words(), 32);
+        assert_eq!(compact_responder.instruction_words(), 29);
         assert!(recorder.fits_in_one_pio_block());
         assert!(detector.fits_in_one_pio_block());
-        assert!(!responder.fits_in_one_pio_block());
+        assert!(responder.fits_in_one_pio_block());
         assert!(compact_responder.fits_in_one_pio_block());
     }
 
@@ -1919,6 +2283,29 @@ mod evidence_tests {
             Some(sdi12_bringup::evidence::BackendDetail::RpPio { pio: "PIO0" })
         );
         assert_eq!(profile.target_triple, Some("thumbv8m.main-none-eabihf"));
+        assert_eq!(profile.data_pin, Some("GP16"));
+        assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+    }
+
+    #[test]
+    fn rp_gpio_profile_maps_to_shared_hardware_evidence_profile() {
+        let profile = RpGpioProfile::sensor(RpBoard::PicoW, 16, "Embassy time").evidence_profile(
+            "pico w gpio sensor",
+            "bench interface rev A",
+            Counterpart::KnownGoodRecorder("bench recorder"),
+        );
+
+        assert_eq!(profile.board, BoardFamily::RpPicoW);
+        assert_eq!(profile.role, HardwareRole::Sensor);
+        assert_eq!(profile.adapter_crate, "sdi12-adapter-embassy-rp");
+        assert_eq!(profile.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(
+            profile.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::RpTimerGpioBitbang {
+                timer: "Embassy time",
+            },)
+        );
+        assert_eq!(profile.target_triple, Some("thumbv6m-none-eabi"));
         assert_eq!(profile.data_pin, Some("GP16"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
     }
