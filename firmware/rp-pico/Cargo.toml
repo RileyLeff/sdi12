@@ -41,6 +41,10 @@ name = "blink-smoke"
 path = "src/bin/blink_smoke.rs"
 
 [[bin]]
+name = "line-smoke"
+path = "src/bin/line_smoke.rs"
+
+[[bin]]
 name = "recorder"
 path = "src/bin/recorder.rs"
 
