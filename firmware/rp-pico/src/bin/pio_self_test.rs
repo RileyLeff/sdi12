@@ -18,7 +18,7 @@ mod firmware {
         peripherals,
         pio::{Direction as PioDirection, Instance, InterruptHandler, Pin, Pio, StateMachine},
     };
-    use embassy_time::{Duration as EmbassyDuration, Timer, with_timeout};
+    use embassy_time::{Duration as EmbassyDuration, Instant, Timer, with_timeout};
     use panic_probe as _;
     use sdi12_adapter_embassy_rp::{
         pio_programs::{
@@ -230,6 +230,7 @@ mod firmware {
                 DETECTOR_DRIVE_MS,
             )))
             .await;
+        let started_at = Instant::now();
         line.set_enable(true);
 
         let detected = with_timeout(
@@ -238,15 +239,16 @@ mod firmware {
         )
         .await
         .is_ok();
+        let elapsed_us = started_at.elapsed().as_micros();
         if detected {
             log(format_args!(
-                "spacing detector ok threshold_us={}",
-                sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros()
+                "spacing detector ok threshold_us={} line_elapsed_us={elapsed_us}",
+                sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros(),
             ));
         } else {
             log(format_args!(
-                "spacing detector timeout threshold_us={}",
-                sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros()
+                "spacing detector timeout threshold_us={} line_elapsed_us={elapsed_us}",
+                sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros(),
             ));
         }
 
