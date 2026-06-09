@@ -774,6 +774,9 @@ pub mod pio_programs {
             rx: StateMachine<'d, PIO, RX_SM>,
             line: StateMachine<'d, PIO, LINE_SM>,
             data_pin: Pin<'d, PIO>,
+            tx_config: Config<'d, PIO>,
+            rx_config: Config<'d, PIO>,
+            line_config: Config<'d, PIO>,
             irq_flags: IrqFlags<'d, PIO>,
             line_control_done_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
             mode: sdi12_bus::FrameMode,
@@ -808,6 +811,7 @@ pub mod pio_programs {
                 line.clear_fifos();
                 tx.set_pins(Level::Low, &[&data_pin]);
                 tx.set_pin_dirs(PioDirection::In, &[&data_pin]);
+                rx.set_pin_dirs(PioDirection::In, &[&data_pin]);
                 line.set_pins(Level::Low, &[&data_pin]);
                 line.set_pin_dirs(PioDirection::In, &[&data_pin]);
 
@@ -820,6 +824,9 @@ pub mod pio_programs {
                     rx,
                     line,
                     data_pin,
+                    tx_config,
+                    rx_config,
+                    line_config,
                     irq_flags,
                     line_control_done_irq,
                     mode: sdi12_bus::FrameMode::Ascii7E1,
@@ -882,9 +889,11 @@ pub mod pio_programs {
 
             fn reset_rx_capture(&mut self) {
                 self.rx.set_enable(false);
+                self.rx.set_config(&self.rx_config);
                 self.rx.clear_fifos();
                 self.rx.restart();
                 self.rx.clkdiv_restart();
+                self.rx.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.rx.set_enable(true);
             }
 
@@ -892,6 +901,10 @@ pub mod pio_programs {
                 if self.serial_tx_enabled {
                     return;
                 }
+                self.rx.set_enable(false);
+                self.rx.clear_fifos();
+                self.rx.restart();
+                self.tx.set_config(&self.tx_config);
                 self.line.set_enable(false);
                 self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.tx.set_enable(false);
@@ -914,6 +927,7 @@ pub mod pio_programs {
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
                 self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
                 self.line.set_enable(false);
+                self.line.set_config(&self.line_config);
                 self.line.clear_fifos();
                 self.line.restart();
                 self.line.clkdiv_restart();
@@ -944,6 +958,9 @@ pub mod pio_programs {
             line: StateMachine<'d, PIO, LINE_SM>,
             detector: StateMachine<'d, PIO, DETECT_SM>,
             data_pin: Pin<'d, PIO>,
+            tx_config: Config<'d, PIO>,
+            rx_config: Config<'d, PIO>,
+            line_config: Config<'d, PIO>,
             irq_flags: IrqFlags<'d, PIO>,
             event_irq: Irq<'d, PIO, { LINE_CONTROL_DONE_IRQ as usize }>,
             programs: RpPioResponderPrograms<'d, PIO>,
@@ -991,8 +1008,10 @@ pub mod pio_programs {
                 detector.clear_fifos();
                 tx.set_pins(Level::Low, &[&data_pin]);
                 tx.set_pin_dirs(PioDirection::In, &[&data_pin]);
+                rx.set_pin_dirs(PioDirection::In, &[&data_pin]);
                 line.set_pins(Level::Low, &[&data_pin]);
                 line.set_pin_dirs(PioDirection::In, &[&data_pin]);
+                detector.set_pin_dirs(PioDirection::In, &[&data_pin]);
 
                 tx.set_enable(false);
                 rx.set_enable(true);
@@ -1005,6 +1024,9 @@ pub mod pio_programs {
                     line,
                     detector,
                     data_pin,
+                    tx_config,
+                    rx_config,
+                    line_config,
                     irq_flags,
                     event_irq,
                     programs,
@@ -1059,9 +1081,11 @@ pub mod pio_programs {
 
             fn reset_rx_capture(&mut self) {
                 self.rx.set_enable(false);
+                self.rx.set_config(&self.rx_config);
                 self.rx.clear_fifos();
                 self.rx.restart();
                 self.rx.clkdiv_restart();
+                self.rx.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.rx.set_enable(true);
             }
 
@@ -1069,6 +1093,10 @@ pub mod pio_programs {
                 if self.serial_tx_enabled {
                     return;
                 }
+                self.rx.set_enable(false);
+                self.rx.clear_fifos();
+                self.rx.restart();
+                self.tx.set_config(&self.tx_config);
                 self.line.set_enable(false);
                 self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.tx.set_enable(false);
@@ -1091,6 +1119,7 @@ pub mod pio_programs {
             async fn pio_spacing_delay(&mut self, duration: sdi12_bus::Duration) {
                 self.irq_flags.clear(LINE_CONTROL_DONE_IRQ as usize);
                 self.line.set_enable(false);
+                self.line.set_config(&self.line_config);
                 self.line.clear_fifos();
                 self.line.restart();
                 self.line.clkdiv_restart();
@@ -1180,6 +1209,8 @@ pub mod pio_programs {
                 self.detector.clear_fifos();
                 self.detector.restart();
                 self.detector.clkdiv_restart();
+                self.detector
+                    .set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.detector.tx().wait_push(loop_count).await;
                 self.detector.set_enable(true);
 
@@ -1234,6 +1265,7 @@ pub mod pio_programs {
             async fn release_line(&mut self) -> Result<(), Self::Error> {
                 self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.disable_serial_tx();
+                self.reset_rx_capture();
                 self.driven_state = None;
                 Ok(())
             }
@@ -1272,7 +1304,6 @@ pub mod pio_programs {
                 }
                 self.byte_time_delay().await;
                 self.disable_serial_tx();
-                self.reset_rx_capture();
                 Ok(())
             }
         }
@@ -1382,6 +1413,7 @@ pub mod pio_programs {
             async fn release_line(&mut self) -> Result<(), Self::Error> {
                 self.line.set_pin_dirs(PioDirection::In, &[&self.data_pin]);
                 self.disable_serial_tx();
+                self.reset_rx_capture();
                 self.driven_state = None;
                 Ok(())
             }
@@ -1438,7 +1470,6 @@ pub mod pio_programs {
                 }
                 self.byte_time_delay().await;
                 self.disable_serial_tx();
-                self.reset_rx_capture();
                 Ok(())
             }
         }
@@ -1583,6 +1614,7 @@ pub mod pio_programs {
         ) -> Config<'d, PIO> {
             let mut config = base_config(program, timing);
             config.set_in_pins(&[data_pin]);
+            config.set_jmp_pin(data_pin);
             config.shift_in.direction = ShiftDirection::Right;
             config.shift_in.auto_fill = false;
             config.fifo_join = FifoJoin::RxOnly;

@@ -45,6 +45,10 @@ name = "line-smoke"
 path = "src/bin/line_smoke.rs"
 
 [[bin]]
+name = "pio-self-test"
+path = "src/bin/pio_self_test.rs"
+
+[[bin]]
 name = "recorder"
 path = "src/bin/recorder.rs"
 
