@@ -33,6 +33,14 @@ name = "waveform"
 path = "src/bin/waveform.rs"
 
 [[bin]]
+name = "usb-smoke"
+path = "src/bin/usb_smoke.rs"
+
+[[bin]]
+name = "blink-smoke"
+path = "src/bin/blink_smoke.rs"
+
+[[bin]]
 name = "recorder"
 path = "src/bin/recorder.rs"
 
@@ -50,6 +58,7 @@ embassy-executor = { workspace = true, features = [
 ] }
 embassy-rp = { workspace = true, features = [
     "critical-section-impl",
+    "rt",
     "time-driver",
 ] }
 embassy-sync = { workspace = true, optional = true }
