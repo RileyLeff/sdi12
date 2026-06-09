@@ -2489,7 +2489,7 @@ pub mod scaffold {
     macro_rules! delegate_static_sensor {
         ($ty:ty, $field:ident) => {
             impl AsyncSensorHandler for $ty {
-                type Error = Infallible;
+                type Error = SimError;
 
                 fn address(&self) -> Address {
                     self.$field.address()
@@ -2610,7 +2610,7 @@ pub mod scaffold {
     }
 
     impl AsyncSensorHandler for StaticSensor {
-        type Error = Infallible;
+        type Error = SimError;
 
         fn address(&self) -> Address {
             self.address
@@ -2643,10 +2643,9 @@ pub mod scaffold {
                     MeasurementPlan::unavailable()
                 }
                 _ if self.ascii_values.is_empty() => MeasurementPlan::unavailable(),
-                _ => MeasurementPlan {
-                    seconds: self.measurement_seconds,
-                    count: self.ascii_values.len() as u16,
-                },
+                _ => {
+                    MeasurementPlan::after(self.measurement_seconds, self.ascii_values.len() as u16)
+                }
             })
         }
 
@@ -2665,7 +2664,8 @@ pub mod scaffold {
             out.clear();
             if request.index == 0 {
                 for value in &self.ascii_values {
-                    out.push(value.clone()).ok();
+                    out.push(value.clone())
+                        .map_err(|_| SimError::SensorTooLong)?;
                 }
             }
             Ok(())
@@ -2736,7 +2736,7 @@ pub mod scaffold {
     }
 
     impl AsyncSensorHandler for WeatherStation {
-        type Error = Infallible;
+        type Error = SimError;
 
         fn address(&self) -> Address {
             self.inner.address()
@@ -2782,17 +2782,20 @@ pub mod scaffold {
             out: &mut HVec<&'a str, N>,
         ) -> core::result::Result<(), Self::Error> {
             if parameter == 1 {
-                out.push("TA").ok();
-                out.push("C").ok();
-                out.push("air temperature").ok();
+                out.push("TA").map_err(|_| SimError::SensorTooLong)?;
+                out.push("C").map_err(|_| SimError::SensorTooLong)?;
+                out.push("air temperature")
+                    .map_err(|_| SimError::SensorTooLong)?;
             } else if parameter == 2 {
-                out.push("RH").ok();
-                out.push("%").ok();
-                out.push("relative humidity").ok();
+                out.push("RH").map_err(|_| SimError::SensorTooLong)?;
+                out.push("%").map_err(|_| SimError::SensorTooLong)?;
+                out.push("relative humidity")
+                    .map_err(|_| SimError::SensorTooLong)?;
             } else if parameter == 3 {
-                out.push("BP").ok();
-                out.push("kPa").ok();
-                out.push("barometric pressure").ok();
+                out.push("BP").map_err(|_| SimError::SensorTooLong)?;
+                out.push("kPa").map_err(|_| SimError::SensorTooLong)?;
+                out.push("barometric pressure")
+                    .map_err(|_| SimError::SensorTooLong)?;
             }
             Ok(())
         }
@@ -2819,7 +2822,7 @@ pub mod scaffold {
     }
 
     impl AsyncSensorHandler for HighVolumeSensor {
-        type Error = Infallible;
+        type Error = SimError;
 
         fn address(&self) -> Address {
             self.address
@@ -2873,7 +2876,8 @@ pub mod scaffold {
             out.clear();
             if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
                 for value in &self.ascii_values {
-                    out.push(value.clone()).ok();
+                    out.push(value.clone())
+                        .map_err(|_| SimError::SensorTooLong)?;
                 }
             }
             Ok(())
@@ -2887,7 +2891,8 @@ pub mod scaffold {
             out.clear();
             if matches!(request.kind, Some(MeasurementKind::HighVolumeAscii)) {
                 for value in &self.ascii_values {
-                    out.push(value.clone()).ok();
+                    out.push(value.clone())
+                        .map_err(|_| SimError::SensorTooLong)?;
                 }
                 Ok(true)
             } else {
@@ -2903,7 +2908,8 @@ pub mod scaffold {
             out.clear();
             if matches!(request.kind, Some(MeasurementKind::HighVolumeBinary)) {
                 for value in &self.binary_values {
-                    out.extend_from_slice(&value.to_le_bytes()).ok();
+                    out.extend_from_slice(&value.to_le_bytes())
+                        .map_err(|_| SimError::SensorTooLong)?;
                 }
                 Ok(BinaryDataInfo {
                     data_type: BinaryDataType::I16,
@@ -2935,7 +2941,7 @@ pub mod scaffold {
     }
 
     impl AsyncSensorHandler for FlakySensor {
-        type Error = Infallible;
+        type Error = SimError;
 
         fn address(&self) -> Address {
             self.inner.address()

@@ -1353,6 +1353,28 @@ fn public_scaffold_slow_sensor_collects_after_service_request() {
 }
 
 #[test]
+fn public_scaffold_static_sensor_reports_value_capacity_errors() {
+    let address = Address::zero();
+    let sensor = StaticSensor::minimal(address)
+        .with_ascii_values(["+1"; sdi12_sensor::DEFAULT_RETAINED_ASCII_VALUES + 1])
+        .unwrap();
+    let mut buf = heapless::Vec::<u8, 256>::new();
+    let mut sim = Simulation::builder()
+        .sensor(sensor)
+        .trace(Trace::in_memory())
+        .build();
+
+    let result: Result<(), SimError> = sim.run(async |recorder| {
+        recorder
+            .collect_ascii::<64, 64, 256>(address, MeasurementKind::HighVolumeAscii, &mut buf)
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    assert!(matches!(result, Err(SimError::SensorTooLong)));
+}
+
+#[test]
 fn public_scaffold_continuous_sensor_reads_values() {
     let address = Address::zero();
     let mut buf = heapless::Vec::<u8, 96>::new();

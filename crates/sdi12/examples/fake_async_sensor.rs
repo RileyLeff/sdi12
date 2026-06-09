@@ -49,7 +49,8 @@ impl SensorHandler for DemoSensor {
         _request: DataRequest,
         out: &mut Vec<AsciiValue, N>,
     ) -> Result<(), Self::Error> {
-        out.push(AsciiValue::new("+9.9").unwrap()).ok();
+        out.push(AsciiValue::new("+9.9").unwrap())
+            .expect("demo output buffer holds one value");
         Ok(())
     }
 
