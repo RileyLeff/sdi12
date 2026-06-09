@@ -16,14 +16,17 @@ mod firmware {
     use embassy_executor::Spawner;
     use embassy_stm32::gpio::{Level, Pull, Speed};
     use embassy_time::Timer;
-    use heapless::String;
+    use heapless::{String, Vec};
     use sdi12_adapter_embassy_stm32::{
         LevelMapping, Stm32Profile,
         embassy_gpio::{ReleaseMode, gpio_bitbang_bus},
     };
     use sdi12_bringup::{
         BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
-        evidence::Counterpart,
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, SensorHilCase,
+            TimingLimitIssue, write_evidence_report,
+        },
         sensor::{Responder, ResponseAction, ServeOutcome},
     };
     use sdi12_core::Address;
@@ -31,6 +34,7 @@ mod firmware {
     const DATA_PIN: &str = "PA9";
     const TIMER_LABEL: &str = "Embassy time TIM2";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
     const COMMAND_BUFFER_BYTES: usize = 16;
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
@@ -68,6 +72,8 @@ mod firmware {
             warn!("STM32 GPIO demo sensor command sequence did not fit log buffer");
         }
 
+        log_evidence_report(&sensor_case, address, command_sequence.as_str());
+
         info!(
             "starting STM32 NUCLEO-H7S3L8 GPIO demo sensor on {=str}; active-high spacing, input release",
             DATA_PIN
@@ -89,6 +95,39 @@ mod firmware {
                 }
             }
             Timer::after_millis(1).await;
+        }
+    }
+
+    fn log_evidence_report(
+        sensor_case: &SensorHilCase<'static>,
+        address: Address,
+        command_sequence: &str,
+    ) {
+        let evidence = BringupEvidence::new(sensor_case.profile)
+            .with_firmware_binary("stm32_nucleo_sensor_gpio")
+            .with_hal_or_runtime("embassy-stm32 GPIO + Embassy time")
+            .with_pinout("PA9 SDI-12 data")
+            .with_command_sequence(command_sequence);
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+        let report = sensor_case.check_demo_sensor_evidence_report(
+            address,
+            &evidence,
+            &mut missing,
+            &mut timing,
+            &mut electrical,
+        );
+        let mut report_text = String::<EVIDENCE_REPORT_BYTES>::new();
+
+        if write_evidence_report(&mut report_text, &report).is_ok() {
+            info!(
+                "STM32 GPIO demo sensor evidence report:\n{=str}",
+                report_text.as_str()
+            );
+        } else {
+            warn!("STM32 GPIO demo sensor evidence report did not fit log buffer");
         }
     }
 

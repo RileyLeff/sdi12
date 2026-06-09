@@ -312,7 +312,8 @@ Current confidence:
   `thumbv7em-none-eabihf` behind `firmware-h7s3l8-*-gpio` features. They bind
   PA9 through `gpio_bitbang_bus`, active-high spacing, low-speed GPIO drive, and
   input release, then run the shared recorder smoke workload or
-  `BringupDemoSensor` responder loop.
+  `BringupDemoSensor` responder loop. Both render the shared evidence report so
+  the GPIO bus-binding run records the remaining timing/electrical proof gaps.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
@@ -396,7 +397,8 @@ Current confidence:
   `xtensa-esp32s3-none-elf` behind `firmware-esp32s3-*-gpio` features. They
   bind GPIO4 through `gpio_bitbang_bus`, active-high spacing, 5 mA output drive,
   and input release, then run the shared recorder smoke workload or
-  `BringupDemoSensor` responder loop. Logs use `esp-println` over JTAG serial.
+  `BringupDemoSensor` responder loop. Logs use `esp-println` over JTAG serial
+  and include the shared evidence report.
 - The local ESP toolchain has been updated with
   `espup update --targets esp32s3 --export-file ~/export-esp.sh`. Target checks
   and firmware builds require sourcing that export file, forcing Cargo to use

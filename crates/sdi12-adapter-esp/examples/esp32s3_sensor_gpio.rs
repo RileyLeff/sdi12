@@ -17,14 +17,17 @@ mod firmware {
         time::{Duration, Instant},
     };
     use esp_println::println;
-    use heapless::String;
+    use heapless::{String, Vec};
     use sdi12_adapter_esp::{
         EspProfile, LevelMapping,
         esp_hal_gpio::{ReleaseMode, gpio_bitbang_bus},
     };
     use sdi12_bringup::{
         BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
-        evidence::Counterpart,
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, SensorHilCase,
+            TimingLimitIssue, write_evidence_report,
+        },
         sensor::{Responder, ResponseAction, ServeOutcome},
     };
     use sdi12_core::Address;
@@ -32,6 +35,7 @@ mod firmware {
     const DATA_PIN: &str = "GPIO4";
     const TIMER_LABEL: &str = "esp-hal Delay";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
     const COMMAND_BUFFER_BYTES: usize = 16;
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
@@ -71,6 +75,8 @@ mod firmware {
             println!("ESP32-S3 GPIO demo sensor command sequence did not fit log buffer");
         }
 
+        log_evidence_report(&sensor_case, address, command_sequence.as_str());
+
         println!(
             "starting ESP32-S3 GPIO demo sensor on {}; active-high spacing, input release",
             DATA_PIN
@@ -94,6 +100,39 @@ mod firmware {
 
             let delay_start = Instant::now();
             while delay_start.elapsed() < Duration::from_millis(1) {}
+        }
+    }
+
+    fn log_evidence_report(
+        sensor_case: &SensorHilCase<'static>,
+        address: Address,
+        command_sequence: &str,
+    ) {
+        let evidence = BringupEvidence::new(sensor_case.profile)
+            .with_firmware_binary("esp32s3_sensor_gpio")
+            .with_hal_or_runtime("esp-hal GPIO + Delay")
+            .with_pinout("GPIO4 SDI-12 data")
+            .with_command_sequence(command_sequence);
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+        let report = sensor_case.check_demo_sensor_evidence_report(
+            address,
+            &evidence,
+            &mut missing,
+            &mut timing,
+            &mut electrical,
+        );
+        let mut report_text = String::<EVIDENCE_REPORT_BYTES>::new();
+
+        if write_evidence_report(&mut report_text, &report).is_ok() {
+            println!(
+                "ESP32-S3 GPIO demo sensor evidence report:\n{}",
+                report_text.as_str()
+            );
+        } else {
+            println!("ESP32-S3 GPIO demo sensor evidence report did not fit log buffer");
         }
     }
 

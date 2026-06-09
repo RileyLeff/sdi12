@@ -24,7 +24,13 @@ mod firmware {
     };
     use sdi12_bringup::{
         RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions, RecorderSmokeStep,
-        SmokeSkipReason, evidence::Counterpart, recorder::Recorder, run_recorder_smoke,
+        RecorderSmokeSummary, SmokeSkipReason,
+        evidence::{
+            BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, RecorderHilCase,
+            TimingLimitIssue, write_evidence_report,
+        },
+        recorder::Recorder,
+        run_recorder_smoke,
     };
     use sdi12_core::{
         Address, DataResponse, Identification, MeasurementKind, MeasurementStatus, MetadataResponse,
@@ -33,6 +39,7 @@ mod firmware {
     const DATA_PIN: &str = "GPIO4";
     const TIMER_LABEL: &str = "esp-hal Delay";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
+    const EVIDENCE_REPORT_BYTES: usize = 2048;
     const SMOKE_BUFFER_BYTES: usize = 256;
 
     #[main]
@@ -83,9 +90,11 @@ mod firmware {
                     "ESP32-S3 GPIO recorder smoke passed: attempted={} succeeded={} skipped={}",
                     summary.attempted, summary.succeeded, summary.skipped
                 );
+                log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
             }
             Err(_error) => {
                 println!("ESP32-S3 GPIO recorder smoke failed; correlate with scope capture");
+                log_evidence_report(&recorder_case, command_sequence.as_str(), None);
             }
         }
 
@@ -181,6 +190,41 @@ mod firmware {
                 data.packets,
                 data.data_type.is_some()
             );
+        }
+    }
+
+    fn log_evidence_report(
+        recorder_case: &RecorderHilCase<'static>,
+        command_sequence: &str,
+        summary: Option<RecorderSmokeSummary>,
+    ) {
+        let mut evidence = BringupEvidence::new(recorder_case.profile)
+            .with_firmware_binary("esp32s3_recorder_gpio")
+            .with_hal_or_runtime("esp-hal GPIO + Delay")
+            .with_pinout("GPIO4 SDI-12 data")
+            .with_command_sequence(command_sequence);
+        if let Some(summary) = summary {
+            evidence = evidence.with_recorder_smoke_summary(summary);
+        }
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+        let report = recorder_case.check_evidence_report(
+            &evidence,
+            &mut missing,
+            &mut timing,
+            &mut electrical,
+        );
+        let mut report_text = String::<EVIDENCE_REPORT_BYTES>::new();
+
+        if write_evidence_report(&mut report_text, &report).is_ok() {
+            println!(
+                "ESP32-S3 GPIO recorder evidence report:\n{}",
+                report_text.as_str()
+            );
+        } else {
+            println!("ESP32-S3 GPIO recorder evidence report did not fit log buffer");
         }
     }
 
