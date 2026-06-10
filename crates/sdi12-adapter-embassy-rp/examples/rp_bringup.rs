@@ -2,13 +2,14 @@
 use sdi12_adapter_embassy_rp::pio_programs::{PioProgramAllocation, PioTimingPlan};
 use sdi12_adapter_embassy_rp::{Role, RpBoard, RpPioProfile, VALIDATION_STEPS};
 #[cfg(feature = "evidence")]
+use sdi12_bringup::RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY;
+#[cfg(feature = "evidence")]
 use sdi12_bringup::evidence::{
     BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, TimingLimitIssue,
     write_evidence_report,
 };
 use sdi12_bringup::{
-    BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
-    RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
+    BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor, RecorderSmokeOptions,
 };
 use sdi12_core::Address;
 

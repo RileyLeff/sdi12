@@ -57,8 +57,11 @@ impl Duration {
 pub const BAUD_RATE: u32 = 1200;
 pub const BIT_TIME_US: u64 = 833;
 pub const BYTE_TIME_7E1_US: u64 = 8_333;
+pub const TIMING_TOLERANCE_US: u64 = 400;
 pub const BREAK_MIN: Duration = Duration::from_millis(12);
 pub const BREAK_RECOGNIZE_ALWAYS: Duration = Duration::from_millis(12);
+pub const BREAK_RECOGNIZE_MIN: Duration =
+    Duration::from_micros(BREAK_MIN.as_micros().saturating_sub(TIMING_TOLERANCE_US));
 pub const BREAK_RECOGNIZE_NEVER_BELOW_US: u64 = 6_500;
 pub const MARK_BEFORE_COMMAND: Duration = Duration::from_micros(8_330);
 pub const MARK_BEFORE_RESPONSE: Duration = Duration::from_micros(8_330);
@@ -66,9 +69,19 @@ pub const RECORDER_FLOWCHART_MARK_BEFORE_COMMAND: Duration = Duration::from_mill
 pub const SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE: Duration = Duration::from_millis(9);
 pub const SENSOR_WAKE_MAX: Duration = Duration::from_millis(100);
 pub const RESPONSE_START_MAX: Duration = Duration::from_millis(15);
+pub const RESPONSE_START_RECEIVE_MAX: Duration = Duration::from_micros(
+    RESPONSE_START_MAX
+        .as_micros()
+        .saturating_add(TIMING_TOLERANCE_US),
+);
 pub const RECORDER_RELEASE_MAX: Duration = Duration::from_micros(7_500);
 pub const SENSOR_RELEASE_MAX: Duration = Duration::from_micros(7_500);
 pub const INTER_CHARACTER_MAX: Duration = Duration::from_micros(1_660);
+pub const INTER_CHARACTER_RECEIVE_MAX: Duration = Duration::from_micros(
+    INTER_CHARACTER_MAX
+        .as_micros()
+        .saturating_add(TIMING_TOLERANCE_US),
+);
 pub const IDLE_BEFORE_BREAK_REQUIRED: Duration = Duration::from_millis(87);
 pub const LOW_POWER_IDLE: Duration = Duration::from_millis(100);
 pub const RETRY_RESPONSE_WAIT_MIN: Duration = Duration::from_micros(16_670);

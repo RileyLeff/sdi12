@@ -203,10 +203,10 @@ fn explicit_extended_command_parser_accepts_manufacturer_commands() {
         }
     );
     assert_eq!(
-        sdi12_core::parse_extended_command(b"0M0!").unwrap(),
+        sdi12_core::parse_extended_command(b"0XHELP!").unwrap(),
         Command::Extended {
             target: Target::Address(Address::zero()),
-            body: "M0"
+            body: "XHELP"
         }
     );
     assert_eq!(

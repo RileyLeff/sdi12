@@ -34,7 +34,7 @@ use sdi12_bus::{
 };
 
 const HALF_BIT_US: u64 = BIT_TIME_US / 2;
-const DEFAULT_POLL_US: u64 = BIT_TIME_US / 4;
+const DEFAULT_POLL_US: u64 = BIT_TIME_US / 8;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Error<E> {
@@ -160,6 +160,7 @@ pub struct GpioBus<L, T> {
     timer: T,
     mode: FrameMode,
     poll_interval: Duration,
+    last_stop_sample_at: Option<Duration>,
 }
 
 #[cfg(feature = "std")]
@@ -179,6 +180,7 @@ impl<L, T> GpioBus<L, T> {
             timer,
             mode: FrameMode::Ascii7E1,
             poll_interval: Duration::from_micros(DEFAULT_POLL_US),
+            last_stop_sample_at: None,
         }
     }
 
@@ -377,25 +379,83 @@ where
     }
 
     fn read_8n1(&mut self, timeout: Duration) -> Result<Option<u8>, Error<L::Error>> {
-        if !self.wait_for_state(LineState::Spacing, timeout)? {
+        let Some(start_edge) = self.wait_for_start_edge(timeout)? else {
             return Ok(None);
+        };
+        self.last_stop_sample_at = None;
+        self.delay_until(bit_center(start_edge, 0));
+        if self.line.sample().map_err(Error::Line)? != LineState::Spacing {
+            return Err(Error::Protocol(sdi12_core::Error::FramingError));
         }
 
-        self.timer
-            .delay(Duration::from_micros(BIT_TIME_US + HALF_BIT_US));
-
         let mut raw = 0u8;
-        for bit in 0..8 {
+        for bit in 0u8..8 {
+            self.delay_until(bit_center(start_edge, u64::from(bit) + 1));
             if self.sample_bit()? {
                 raw |= 1 << bit;
             }
-            self.timer.delay(Duration::from_micros(BIT_TIME_US));
         }
 
+        self.delay_until(bit_center(start_edge, 9));
         if !self.sample_bit()? {
             return Err(Error::Protocol(sdi12_core::Error::FramingError));
         }
+        self.last_stop_sample_at = Some(self.timer.now());
         Ok(Some(raw))
+    }
+
+    fn delay_until(&mut self, target: Duration) {
+        let now = self.timer.now();
+        if now < target {
+            self.timer.delay(target.saturating_sub(now));
+        }
+    }
+
+    fn wait_for_start_edge(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<Duration>, Error<L::Error>> {
+        let start = self.timer.now();
+        let deadline = start.saturating_add(timeout);
+        let mut previous_sample_at = start;
+        if self.line.sample().map_err(Error::Line)? == LineState::Spacing {
+            if let Some(expected_edge) = self.expected_back_to_back_start_edge() {
+                return Ok(Some(expected_edge));
+            }
+            return Ok(Some(start));
+        }
+
+        loop {
+            let now = self.timer.now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            self.timer.delay(duration_min(
+                self.poll_interval,
+                deadline.saturating_sub(now),
+            ));
+            let sample_at = self.timer.now();
+            if self.line.sample().map_err(Error::Line)? == LineState::Spacing {
+                let poll_span = sample_at.saturating_sub(previous_sample_at);
+                let estimated_edge = previous_sample_at
+                    .saturating_add(Duration::from_micros(poll_span.as_micros() / 2));
+                return Ok(Some(estimated_edge));
+            }
+            previous_sample_at = sample_at;
+        }
+    }
+
+    fn expected_back_to_back_start_edge(&mut self) -> Option<Duration> {
+        let stop_sample_at = self.last_stop_sample_at?;
+        let expected_edge = stop_sample_at.saturating_add(Duration::from_micros(HALF_BIT_US));
+        let now = self.timer.now();
+        if now >= expected_edge
+            && now.saturating_sub(expected_edge) <= Duration::from_micros(BIT_TIME_US)
+        {
+            Some(expected_edge)
+        } else {
+            None
+        }
     }
 
     fn sample_bit(&mut self) -> Result<bool, Error<L::Error>> {
@@ -403,27 +463,6 @@ where
             LineState::Marking => true,
             LineState::Spacing => false,
         })
-    }
-
-    fn wait_for_state(
-        &mut self,
-        state: LineState,
-        timeout: Duration,
-    ) -> Result<bool, Error<L::Error>> {
-        let deadline = self.timer.now().saturating_add(timeout);
-        loop {
-            if self.line.sample().map_err(Error::Line)? == state {
-                return Ok(true);
-            }
-            let now = self.timer.now();
-            if now >= deadline {
-                return Ok(false);
-            }
-            self.timer.delay(duration_min(
-                self.poll_interval,
-                deadline.saturating_sub(now),
-            ));
-        }
     }
 
     fn wait_for_run(
@@ -465,6 +504,14 @@ where
 
 fn duration_min(a: Duration, b: Duration) -> Duration {
     if a <= b { a } else { b }
+}
+
+fn bit_center(start_edge: Duration, bit_index: u64) -> Duration {
+    start_edge.saturating_add(Duration::from_micros(
+        bit_index
+            .saturating_mul(BIT_TIME_US)
+            .saturating_add(HALF_BIT_US),
+    ))
 }
 
 #[cfg(feature = "std")]
@@ -698,6 +745,7 @@ mod tests {
         let valid_a = [
             LineState::Marking,
             LineState::Spacing,
+            LineState::Spacing,
             LineState::Marking,
             LineState::Spacing,
             LineState::Spacing,
@@ -716,6 +764,7 @@ mod tests {
         );
 
         let bad_parity = [
+            LineState::Spacing,
             LineState::Spacing,
             LineState::Marking,
             LineState::Spacing,
@@ -738,6 +787,7 @@ mod tests {
     #[test]
     fn reports_framing_error_when_stop_bit_is_spacing() {
         let samples = [
+            LineState::Spacing,
             LineState::Spacing,
             LineState::Marking,
             LineState::Spacing,

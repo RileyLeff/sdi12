@@ -187,6 +187,19 @@ impl ServeOutcome {
             _ => false,
         }
     }
+
+    /// Returns true when the responder should remain awake for break-less
+    /// retry/follow-up commands until the SDI-12 idle-before-break interval
+    /// expires.
+    pub const fn keeps_awake_window(self) -> bool {
+        matches!(
+            self,
+            Self::CommandTimeout
+                | Self::InvalidCommand(_)
+                | Self::IgnoredCommand
+                | Self::Responded { .. }
+        )
+    }
 }
 
 pub trait SensorHandler {
@@ -733,7 +746,7 @@ where
         else {
             return Ok(ServeOutcome::NoBreak);
         };
-        if break_duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+        if break_duration < sdi12_bus::BREAK_RECOGNIZE_MIN {
             return Ok(ServeOutcome::IgnoredBreak {
                 duration: break_duration,
             });
@@ -789,6 +802,43 @@ where
             return Ok(ServeOutcome::AddressChangeQuiet { until });
         }
         self.serve_command_after_start::<_, CMD, ASCII, BINARY>(bus, IDLE_BEFORE_BREAK_REQUIRED)
+    }
+
+    pub fn serve_one_with_awake_window<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingResponderBus + MonotonicClock,
+    {
+        let first = self.serve_one::<_, CMD, ASCII, BINARY>(bus)?;
+        if first.keeps_awake_window() {
+            self.serve_awake_window::<_, CMD, ASCII, BINARY>(bus)?;
+        }
+        Ok(first)
+    }
+
+    pub fn serve_awake_window<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingBus + MonotonicClock,
+    {
+        loop {
+            let outcome = self.serve_one_without_break::<_, CMD, ASCII, BINARY>(bus)?;
+            match outcome {
+                ServeOutcome::NoCommand | ServeOutcome::AddressChangeQuiet { .. } => {
+                    return Ok(outcome);
+                }
+                _ => {}
+            }
+        }
     }
 
     fn serve_command_after_start<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
@@ -914,7 +964,7 @@ where
         else {
             return Ok(ServeOutcome::NoBreak);
         };
-        if break_duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+        if break_duration < sdi12_bus::BREAK_RECOGNIZE_MIN {
             return Ok(ServeOutcome::IgnoredBreak {
                 duration: break_duration,
             });
@@ -985,6 +1035,53 @@ where
             IDLE_BEFORE_BREAK_REQUIRED,
         )
         .await
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_one_with_awake_window_async<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let first = self.serve_one_async::<_, CMD, ASCII, BINARY>(bus).await?;
+        if first.keeps_awake_window() {
+            self.serve_awake_window_async::<_, CMD, ASCII, BINARY>(bus)
+                .await?;
+        }
+        Ok(first)
+    }
+
+    #[cfg(feature = "async")]
+    pub async fn serve_awake_window_async<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        loop {
+            let outcome = self
+                .serve_one_without_break_async::<_, CMD, ASCII, BINARY>(bus)
+                .await?;
+            match outcome {
+                ServeOutcome::NoCommand | ServeOutcome::AddressChangeQuiet { .. } => {
+                    return Ok(outcome);
+                }
+                _ => {}
+            }
+        }
     }
 
     #[cfg(feature = "async")]
@@ -1271,14 +1368,16 @@ where
     fn parse_sensor_command<'a>(&self, input: &'a [u8]) -> sdi12_core::Result<Command<'a>> {
         match sdi12_core::parse_command(input) {
             Ok(command) => Ok(command),
-            Err(error) => match sdi12_core::parse_extended_command(input) {
-                Ok(command @ Command::Extended { body, .. })
-                    if self.handler.allow_reserved_extended_command(body) =>
-                {
-                    Ok(command)
+            Err(error) => {
+                match sdi12_core::parse_extended_command_allowing_reserved_prefix(input) {
+                    Ok(command @ Command::Extended { body, .. })
+                        if self.handler.allow_reserved_extended_command(body) =>
+                    {
+                        Ok(command)
+                    }
+                    _ => Err(error),
                 }
-                _ => Err(error),
-            },
+            }
         }
     }
 
@@ -1744,7 +1843,7 @@ where
         else {
             return Ok(ServeOutcome::NoBreak);
         };
-        if break_duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+        if break_duration < sdi12_bus::BREAK_RECOGNIZE_MIN {
             return Ok(ServeOutcome::IgnoredBreak {
                 duration: break_duration,
             });
@@ -1812,6 +1911,46 @@ where
         }
         self.serve_command_after_start::<_, CMD, ASCII, BINARY>(bus, IDLE_BEFORE_BREAK_REQUIRED)
             .await
+    }
+
+    pub async fn serve_one_with_awake_window<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let first = self.serve_one::<_, CMD, ASCII, BINARY>(bus).await?;
+        if first.keeps_awake_window() {
+            self.serve_awake_window::<_, CMD, ASCII, BINARY>(bus)
+                .await?;
+        }
+        Ok(first)
+    }
+
+    pub async fn serve_awake_window<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        loop {
+            let outcome = self
+                .serve_one_without_break::<_, CMD, ASCII, BINARY>(bus)
+                .await?;
+            match outcome {
+                ServeOutcome::NoCommand | ServeOutcome::AddressChangeQuiet { .. } => {
+                    return Ok(outcome);
+                }
+                _ => {}
+            }
+        }
     }
 
     async fn serve_command_after_start<
@@ -2096,14 +2235,16 @@ where
     fn parse_sensor_command<'a>(&self, input: &'a [u8]) -> sdi12_core::Result<Command<'a>> {
         match sdi12_core::parse_command(input) {
             Ok(command) => Ok(command),
-            Err(error) => match sdi12_core::parse_extended_command(input) {
-                Ok(command @ Command::Extended { body, .. })
-                    if self.inner.handler.allow_reserved_extended_command(body) =>
-                {
-                    Ok(command)
+            Err(error) => {
+                match sdi12_core::parse_extended_command_allowing_reserved_prefix(input) {
+                    Ok(command @ Command::Extended { body, .. })
+                        if self.inner.handler.allow_reserved_extended_command(body) =>
+                    {
+                        Ok(command)
+                    }
+                    _ => Err(error),
                 }
-                _ => Err(error),
-            },
+            }
         }
     }
 
@@ -2456,6 +2597,7 @@ mod tests {
             }
         }
 
+        #[allow(dead_code)]
         fn quiet_after_address_change() -> Self {
             Self {
                 address: Address::zero(),
@@ -2505,6 +2647,14 @@ mod tests {
             .opens_no_break_data_window()
         );
         assert!(!ServeOutcome::NoCommand.opens_no_break_data_window());
+        assert!(
+            ServeOutcome::Responded {
+                action: ResponseAction::Responded
+            }
+            .keeps_awake_window()
+        );
+        assert!(ServeOutcome::InvalidCommand(ProtocolError::FramingError).keeps_awake_window());
+        assert!(!ServeOutcome::NoBreak.keeps_awake_window());
     }
 
     impl SensorHandler for MockSensor {
@@ -4352,6 +4502,25 @@ mod tests {
         }
 
         #[test]
+        fn serve_one_accepts_minimum_break_with_spec_tolerance() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(sdi12_bus::BREAK_RECOGNIZE_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n");
+        }
+
+        #[test]
         fn serve_one_requires_mark_before_command() {
             let mut responder = Responder::new(MockSensor::new());
             let mut bus = FakeBus::new();
@@ -4532,6 +4701,32 @@ mod tests {
         }
 
         #[test]
+        fn serve_one_with_awake_window_accepts_breakless_retries_after_any_response() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+            bus.push_bytes(b"0!");
+
+            let outcome = responder
+                .serve_one_with_awake_window::<_, 8, 64, 64>(&mut bus)
+                .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n0\r\n");
+            assert!(
+                bus.writes()
+                    .contains(&WriteOp::Read(IDLE_BEFORE_BREAK_REQUIRED))
+            );
+        }
+
+        #[test]
         fn serve_one_without_break_reads_d0_after_service_request() {
             let mut responder = Responder::new(MockSensor::delayed());
             let mut bus = FakeBus::new();
@@ -4700,6 +4895,29 @@ mod tests {
                 }
             );
             assert_eq!(bus.written_bytes(), b"00001\r\n0+3.14\r\n");
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn serve_one_with_awake_window_async_accepts_breakless_retries() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+            bus.push_bytes(b"0!");
+
+            let outcome =
+                block_on(responder.serve_one_with_awake_window_async::<_, 8, 64, 64>(&mut bus))
+                    .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n0\r\n");
         }
 
         #[cfg(feature = "async")]
@@ -5030,6 +5248,28 @@ mod tests {
                 }
             );
             assert_eq!(bus.written_bytes(), b"00001\r\n0+42\r\n");
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_serve_one_with_awake_window_accepts_breakless_retries() {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+            bus.push_bytes(b"0!");
+
+            let outcome =
+                block_on(responder.serve_one_with_awake_window::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n0\r\n");
         }
 
         #[test]

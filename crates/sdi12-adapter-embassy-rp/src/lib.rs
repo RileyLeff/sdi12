@@ -500,7 +500,7 @@ pub mod pio_programs {
     pub const RUN_DETECTOR_CYCLES_PER_LOOP: u32 = 2;
     pub const TX_SERIAL_PROGRAM_WORDS: usize = 4;
     pub const RX_SERIAL_PROGRAM_WORDS: usize = 6;
-    pub const RX_SERIAL_WITH_STOP_PROGRAM_WORDS: usize = 6;
+    pub const RX_SERIAL_WITH_STOP_PROGRAM_WORDS: usize = 7;
     pub const LINE_CONTROL_PROGRAM_WORDS: usize = 6;
     pub const SPACING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
     pub const MARKING_RUN_DETECTOR_PROGRAM_WORDS: usize = 8;
@@ -645,7 +645,7 @@ pub mod pio_programs {
                     sdi12_bus::RECORDER_FLOWCHART_BREAK,
                 ),
                 break_detector_loop_count: line_run_detector_loop_count(
-                    sdi12_bus::BREAK_RECOGNIZE_ALWAYS,
+                    sdi12_bus::BREAK_RECOGNIZE_MIN,
                 ),
                 mark_detector_loop_count: line_run_detector_loop_count(
                     sdi12_bus::MARK_BEFORE_COMMAND,
@@ -680,9 +680,10 @@ pub mod pio_programs {
         use super::{
             LINE_CONTROL_DONE_IRQ, PioTimingPlan, RUN_DETECTED_IRQ, SERIAL_PROGRAM_HZ,
             compact_marking_run_detector_program, compact_spacing_run_detector_program,
-            decode_ascii_frame_bits, decode_binary_frame_bits, encode_ascii_data_bits,
-            encode_binary_data_bits, line_control_loop_count, line_control_program,
-            line_run_detector_loop_count, rx_serial_with_stop_program, tx_serial_program,
+            complete_frame_timeout, decode_ascii_frame_bits, decode_binary_frame_bits,
+            encode_ascii_data_bits, encode_binary_data_bits, line_control_loop_count,
+            line_control_program, line_run_detector_loop_count, rx_serial_with_stop_program,
+            tx_serial_program,
         };
 
         pub type EmbassyClockDivider = FixedU32<U8>;
@@ -874,16 +875,10 @@ pub mod pio_programs {
             }
 
             async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
-                let timeout = to_embassy_duration(timeout);
+                let timeout = to_embassy_duration(complete_frame_timeout(timeout));
                 let raw_word = embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
                     .await
                     .ok();
-                #[cfg(feature = "usb-supervision")]
-                if let Some(word) = raw_word {
-                    let _ = crate::usb_supervision::try_log_line(format_args!(
-                        "rp-pio raw_fifo_word=0x{word:08x}"
-                    ));
-                }
                 raw_word.map(|word| word as u16)
             }
 
@@ -1066,16 +1061,10 @@ pub mod pio_programs {
             }
 
             async fn read_frame_word(&mut self, timeout: sdi12_bus::Duration) -> Option<u16> {
-                let timeout = to_embassy_duration(timeout);
+                let timeout = to_embassy_duration(complete_frame_timeout(timeout));
                 let raw_word = embassy_time::with_timeout(timeout, self.rx.rx().wait_pull())
                     .await
                     .ok();
-                #[cfg(feature = "usb-supervision")]
-                if let Some(word) = raw_word {
-                    let _ = crate::usb_supervision::try_log_line(format_args!(
-                        "rp-pio raw_fifo_word=0x{word:08x}"
-                    ));
-                }
                 raw_word.map(|word| word as u16)
             }
 
@@ -1136,20 +1125,32 @@ pub mod pio_programs {
                 embassy_time::Timer::after_micros(sdi12_bus::BYTE_TIME_7E1_US).await;
             }
 
+            fn configure_spacing_detector(&mut self) {
+                let config = run_detector_config(
+                    &self.programs.compact_spacing_run_detector,
+                    &self.data_pin,
+                    self.timing,
+                );
+                self.detector.set_enable(false);
+                self.detector.set_config(&config);
+            }
+
+            fn configure_marking_detector(&mut self) {
+                let config = run_detector_config(
+                    &self.programs.compact_marking_run_detector,
+                    &self.data_pin,
+                    self.timing,
+                );
+                self.detector.set_enable(false);
+                self.detector.set_config(&config);
+            }
+
             async fn wait_for_spacing_run(
                 &mut self,
                 timeout: sdi12_bus::Duration,
             ) -> Option<sdi12_bus::Duration> {
-                {
-                    let config = run_detector_config(
-                        &self.programs.compact_spacing_run_detector,
-                        &self.data_pin,
-                        self.timing,
-                    );
-                    self.detector.set_enable(false);
-                    self.detector.set_config(&config);
-                }
-                let threshold = sdi12_bus::BREAK_RECOGNIZE_ALWAYS;
+                self.configure_spacing_detector();
+                let threshold = sdi12_bus::BREAK_RECOGNIZE_MIN;
                 self.wait_for_configured_run(
                     self.timing.break_detector_loop_count,
                     threshold,
@@ -1162,15 +1163,7 @@ pub mod pio_programs {
                 &mut self,
                 threshold: sdi12_bus::Duration,
             ) -> Option<sdi12_bus::Duration> {
-                {
-                    let config = run_detector_config(
-                        &self.programs.compact_marking_run_detector,
-                        &self.data_pin,
-                        self.timing,
-                    );
-                    self.detector.set_enable(false);
-                    self.detector.set_config(&config);
-                }
+                self.configure_marking_detector();
                 let rx_arm_threshold = core::cmp::min(
                     threshold,
                     sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US),
@@ -1190,6 +1183,7 @@ pub mod pio_programs {
                     return Some(threshold);
                 }
 
+                self.configure_marking_detector();
                 self.wait_for_configured_run(
                     line_run_detector_loop_count(remaining),
                     threshold,
@@ -1302,7 +1296,11 @@ pub mod pio_programs {
                 while !self.tx.tx().empty() {
                     embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 }
+                // FIFO-empty does not prove the last stop bit has fully left
+                // the shifter. Hold active TX through a byte plus one bit; then
+                // release to the external marking bias expected by SDI-12.
                 self.byte_time_delay().await;
+                embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 self.disable_serial_tx();
                 Ok(())
             }
@@ -1468,7 +1466,11 @@ pub mod pio_programs {
                 while !self.tx.tx().empty() {
                     embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 }
+                // FIFO-empty does not prove the last stop bit has fully left
+                // the shifter. Hold active TX through a byte plus one bit; then
+                // release to the external marking bias expected by SDI-12.
                 self.byte_time_delay().await;
+                embassy_time::Timer::after_micros(sdi12_bus::BIT_TIME_US).await;
                 self.disable_serial_tx();
                 Ok(())
             }
@@ -1690,16 +1692,34 @@ pub mod pio_programs {
     /// Returns the loop counter value consumed by the run-detector programs.
     ///
     /// The detector loops below spend two PIO cycles per sampled line-state
-    /// iteration. This rounds up and then subtracts one for the `jmp x--`
-    /// fall-through behavior. Board firmware should preload this value before
+    /// iteration. This rounds down and then subtracts one for the `jmp x--`
+    /// fall-through behavior. Recognition thresholds are biased early so
+    /// quantization does not make a spec-minimum run unrecognizable; generation
+    /// helpers round up instead. Board firmware should preload this value before
     /// starting the detector state machine and run the state machine at
     /// [`SERIAL_PROGRAM_HZ`]. The observed IRQ margin also depends on when the
     /// state machine is armed, the `wait` sample alignment, pin mapping, and
     /// hardware-specific IRQ latency.
     pub const fn line_run_detector_loop_count(duration: Duration) -> u32 {
-        duration_to_serial_cycles(duration)
-            .div_ceil(RUN_DETECTOR_CYCLES_PER_LOOP)
-            .saturating_sub(1)
+        (duration_to_serial_cycles_floor(duration) / RUN_DETECTOR_CYCLES_PER_LOOP).saturating_sub(1)
+    }
+
+    const fn duration_to_serial_cycles_floor(duration: Duration) -> u32 {
+        let numerator = duration
+            .as_micros()
+            .saturating_mul(SERIAL_PROGRAM_HZ as u64);
+        (numerator / 1_000_000) as u32
+    }
+
+    /// Converts the bus trait's byte-start availability deadline into a
+    /// complete-frame deadline for FIFO-backed receivers.
+    ///
+    /// SDI-12 read timeouts are expressed as the time allowed for the next byte
+    /// to start. The PIO RX program pushes to the FIFO only after sampling the
+    /// stop bit, so callers waiting on that FIFO need one full physical
+    /// character time of extra allowance.
+    pub const fn complete_frame_timeout(timeout: Duration) -> Duration {
+        timeout.saturating_add(Duration::from_micros(sdi12_bus::BYTE_TIME_7E1_US))
     }
 
     /// Encodes an ASCII byte as the eight physical data/parity bits consumed by
@@ -1795,7 +1815,9 @@ pub mod pio_programs {
     /// PIO program for capturing data/parity bits plus the physical stop bit.
     ///
     /// The pushed word has data/parity in the low eight bits and the stop-bit
-    /// sample in bit 8. Board firmware can pass that value to
+    /// sample in bit 8. The stop bit is sampled outside the data/parity loop so
+    /// the state machine can return to `wait 1 pin 0` before the next start bit
+    /// in a back-to-back byte stream. Board firmware can pass that value to
     /// [`decode_ascii_frame_bits`] or [`decode_binary_frame_bits`]. The helper
     /// can classify a spacing stop bit as a framing error; the exact sample
     /// margin still needs a hardware timing capture for the selected state
@@ -1805,10 +1827,11 @@ pub mod pio_programs {
             ".wrap_target",
             "wait 1 pin 0",
             // Wait cycle + set delay + first in cycle centers the first data-bit sample.
-            "set x, 8 [10]",
+            "set x, 7 [10]",
             "bitloop:",
             "in pins, 1 [6]",
             "jmp x-- bitloop",
+            "in pins, 1",
             "in null, 23",
             "push block",
             ".wrap",
@@ -2130,18 +2153,32 @@ mod tests {
     }
 
     #[test]
-    fn pio_run_detector_counts_round_up_to_two_cycle_loops() {
+    fn pio_run_detector_counts_round_down_to_two_cycle_loops() {
         assert_eq!(
             pio_programs::duration_to_serial_cycles(sdi12_bus::BREAK_RECOGNIZE_ALWAYS),
             116
         );
         assert_eq!(
             pio_programs::line_run_detector_loop_count(sdi12_bus::BREAK_RECOGNIZE_ALWAYS),
-            57
+            56
+        );
+        assert_eq!(
+            pio_programs::line_run_detector_loop_count(sdi12_bus::BREAK_RECOGNIZE_MIN),
+            54
         );
         assert_eq!(
             pio_programs::line_run_detector_loop_count(sdi12_bus::MARK_BEFORE_COMMAND),
-            39
+            38
+        );
+    }
+
+    #[test]
+    fn pio_complete_frame_timeout_adds_one_character_time() {
+        assert_eq!(
+            pio_programs::complete_frame_timeout(sdi12_bus::INTER_CHARACTER_MAX),
+            sdi12_bus::Duration::from_micros(
+                sdi12_bus::INTER_CHARACTER_MAX.as_micros() + sdi12_bus::BYTE_TIME_7E1_US
+            )
         );
     }
 
@@ -2255,10 +2292,10 @@ mod tests {
 
         assert!(recorder_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
         assert!(detector_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
-        assert!(all_program_words <= pio::RP2040_MAX_PROGRAM_SIZE);
+        assert!(all_program_words > pio::RP2040_MAX_PROGRAM_SIZE);
         assert_eq!(
             compact_responder_program_words,
-            pio::RP2040_MAX_PROGRAM_SIZE - 3
+            pio::RP2040_MAX_PROGRAM_SIZE - 2
         );
     }
 
@@ -2269,13 +2306,13 @@ mod tests {
         let responder = pio_programs::PioProgramAllocation::responder_full();
         let compact_responder = pio_programs::PioProgramAllocation::responder_full_compact();
 
-        assert_eq!(recorder.instruction_words(), 16);
-        assert_eq!(detector.instruction_words(), 22);
-        assert_eq!(responder.instruction_words(), 32);
-        assert_eq!(compact_responder.instruction_words(), 29);
+        assert_eq!(recorder.instruction_words(), 17);
+        assert_eq!(detector.instruction_words(), 23);
+        assert_eq!(responder.instruction_words(), 33);
+        assert_eq!(compact_responder.instruction_words(), 30);
         assert!(recorder.fits_in_one_pio_block());
         assert!(detector.fits_in_one_pio_block());
-        assert!(responder.fits_in_one_pio_block());
+        assert!(!responder.fits_in_one_pio_block());
         assert!(compact_responder.fits_in_one_pio_block());
     }
 
@@ -2285,8 +2322,8 @@ mod tests {
 
         assert_eq!(plan.clock_divider_16_8(), (13_020, 213));
         assert_eq!(plan.recorder_break_loop_count, 119);
-        assert_eq!(plan.break_detector_loop_count, 57);
-        assert_eq!(plan.mark_detector_loop_count, 39);
+        assert_eq!(plan.break_detector_loop_count, 54);
+        assert_eq!(plan.mark_detector_loop_count, 38);
     }
 }
 

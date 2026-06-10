@@ -19,8 +19,8 @@ use core::fmt;
 use heapless::{String, Vec};
 use sdi12_bus::{
     BYTE_TIME_7E1_US, BlockingRecorderBus, BusEvent, Duration, EXTENDED_TEXT_INTERLINE_MAX,
-    FrameMode, IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW,
-    RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN,
+    FrameMode, IDLE_BEFORE_BREAK_REQUIRED, INTER_CHARACTER_RECEIVE_MAX,
+    RECORDER_FLOWCHART_RETRY_WINDOW, RESPONSE_START_RECEIVE_MAX, RETRY_RESPONSE_WAIT_MIN,
 };
 use sdi12_core::{
     Address, AsciiValue, BinaryDataType, BinaryPacket, BinaryValue, Command, DataResponse,
@@ -117,6 +117,10 @@ fn ascii_wire_time(bytes_len: usize) -> Duration {
 
 fn min_duration(left: Duration, right: Duration) -> Duration {
     if left <= right { left } else { right }
+}
+
+fn max_duration(left: Duration, right: Duration) -> Duration {
+    if left >= right { left } else { right }
 }
 
 fn service_request_byte_start_timeout(
@@ -1162,8 +1166,10 @@ where
     }
 
     fn wait_until_retry_allowed(&mut self, command_stop: Duration) -> Result<(), B::Error> {
-        let earliest_retry = command_stop.saturating_add(RETRY_RESPONSE_WAIT_MIN);
+        let protocol_retry = command_stop.saturating_add(RETRY_RESPONSE_WAIT_MIN);
         let now = self.bus.now().map_err(Error::Bus)?;
+        let bus_quiescent_retry = now.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
+        let earliest_retry = max_duration(protocol_retry, bus_quiescent_retry);
         if now < earliest_retry {
             self.bus
                 .delay(earliest_retry.saturating_sub(now))
@@ -1189,7 +1195,7 @@ where
 
     fn read_line<const BUF: usize>(&mut self, buf: &mut Vec<u8, BUF>) -> Result<(), B::Error> {
         buf.clear();
-        self.read_line_append(buf, RESPONSE_START_MAX)
+        self.read_line_append(buf, RESPONSE_START_RECEIVE_MAX)
     }
 
     fn read_line_append<const BUF: usize>(
@@ -1212,7 +1218,7 @@ where
             {
                 return Ok(());
             }
-            timeout = INTER_CHARACTER_MAX;
+            timeout = INTER_CHARACTER_RECEIVE_MAX;
         }
     }
 
@@ -1221,7 +1227,7 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<(), B::Error> {
         buf.clear();
-        self.read_line_append(buf, RESPONSE_START_MAX)?;
+        self.read_line_append(buf, RESPONSE_START_RECEIVE_MAX)?;
         if buf.len() < 4 || buf.get(1) != Some(&sdi12_core::STX) {
             return Err(Error::Protocol(ProtocolError::MissingStx));
         }
@@ -1237,7 +1243,7 @@ where
             if byte == sdi12_core::ETX {
                 return Ok(());
             }
-            self.read_line_append(buf, INTER_CHARACTER_MAX)?;
+            self.read_line_append(buf, INTER_CHARACTER_RECEIVE_MAX)?;
         }
     }
 
@@ -1248,9 +1254,9 @@ where
         buf.clear();
         for index in 0..4 {
             let timeout = if index == 0 {
-                RESPONSE_START_MAX
+                RESPONSE_START_RECEIVE_MAX
             } else {
-                INTER_CHARACTER_MAX
+                INTER_CHARACTER_RECEIVE_MAX
             };
             let byte = match self.read_response_byte(timeout) {
                 Ok(byte) => byte,
@@ -1267,7 +1273,7 @@ where
         }
         let remaining = packet_size + 2;
         for _ in 0..remaining {
-            let byte = match self.read_response_byte(INTER_CHARACTER_MAX) {
+            let byte = match self.read_response_byte(INTER_CHARACTER_RECEIVE_MAX) {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(Error::NoResponse),
                 Err(error) => return Err(error),
@@ -1321,7 +1327,7 @@ where
             else {
                 return Err(Error::NoResponse);
             };
-            let timeout = min_duration(INTER_CHARACTER_MAX, deadline_timeout);
+            let timeout = min_duration(INTER_CHARACTER_RECEIVE_MAX, deadline_timeout);
             let byte = match self.read_response_byte(timeout) {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(Error::NoResponse),
@@ -2184,8 +2190,10 @@ where
         retry_deadline: Option<Duration>,
         command_stop: Duration,
     ) -> Result<bool, B::Error> {
-        let earliest_retry = command_stop.saturating_add(RETRY_RESPONSE_WAIT_MIN);
+        let protocol_retry = command_stop.saturating_add(RETRY_RESPONSE_WAIT_MIN);
         let now = self.now().await?;
+        let bus_quiescent_retry = now.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US));
+        let earliest_retry = max_duration(protocol_retry, bus_quiescent_retry);
         if now < earliest_retry {
             sdi12_bus::AsyncDelay::delay(&mut self.bus, earliest_retry.saturating_sub(now))
                 .await
@@ -2214,7 +2222,7 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<(), B::Error> {
         buf.clear();
-        self.read_line_append(buf, RESPONSE_START_MAX).await
+        self.read_line_append(buf, RESPONSE_START_RECEIVE_MAX).await
     }
 
     async fn read_line_append<const BUF: usize>(
@@ -2237,7 +2245,7 @@ where
             {
                 return Ok(());
             }
-            timeout = INTER_CHARACTER_MAX;
+            timeout = INTER_CHARACTER_RECEIVE_MAX;
         }
     }
 
@@ -2246,7 +2254,8 @@ where
         buf: &mut Vec<u8, BUF>,
     ) -> Result<(), B::Error> {
         buf.clear();
-        self.read_line_append(buf, RESPONSE_START_MAX).await?;
+        self.read_line_append(buf, RESPONSE_START_RECEIVE_MAX)
+            .await?;
         if buf.len() < 4 || buf.get(1) != Some(&sdi12_core::STX) {
             return Err(Error::Protocol(ProtocolError::MissingStx));
         }
@@ -2262,7 +2271,8 @@ where
             if byte == sdi12_core::ETX {
                 return Ok(());
             }
-            self.read_line_append(buf, INTER_CHARACTER_MAX).await?;
+            self.read_line_append(buf, INTER_CHARACTER_RECEIVE_MAX)
+                .await?;
         }
     }
 
@@ -2273,9 +2283,9 @@ where
         buf.clear();
         for index in 0..4 {
             let timeout = if index == 0 {
-                RESPONSE_START_MAX
+                RESPONSE_START_RECEIVE_MAX
             } else {
-                INTER_CHARACTER_MAX
+                INTER_CHARACTER_RECEIVE_MAX
             };
             let byte = match self.read_response_byte(timeout).await {
                 Ok(byte) => byte,
@@ -2292,7 +2302,7 @@ where
         }
         let remaining = packet_size + 2;
         for _ in 0..remaining {
-            let byte = match self.read_response_byte(INTER_CHARACTER_MAX).await {
+            let byte = match self.read_response_byte(INTER_CHARACTER_RECEIVE_MAX).await {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(Error::NoResponse),
                 Err(error) => return Err(error),
@@ -2346,7 +2356,7 @@ where
             else {
                 return Err(Error::NoResponse);
             };
-            let timeout = min_duration(INTER_CHARACTER_MAX, deadline_timeout);
+            let timeout = min_duration(INTER_CHARACTER_RECEIVE_MAX, deadline_timeout);
             let byte = match self.read_response_byte(timeout).await {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(Error::NoResponse),

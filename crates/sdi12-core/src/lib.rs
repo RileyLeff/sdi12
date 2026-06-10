@@ -574,7 +574,7 @@ pub fn parse_command(input: &[u8]) -> Result<Command<'_>> {
     let parts = split_command(input)?;
     match parse_basic_command_parts(parts) {
         Ok(command) => Ok(command),
-        Err(Error::UnsupportedCommand) => parse_extended_command_parts(parts),
+        Err(Error::UnsupportedCommand) => parse_extended_command_parts(parts, false),
         Err(error) => Err(error),
     }
 }
@@ -586,7 +586,12 @@ pub fn parse_basic_command(input: &[u8]) -> Result<Command<'_>> {
 
 pub fn parse_extended_command(input: &[u8]) -> Result<Command<'_>> {
     let parts = split_command(input)?;
-    parse_extended_command_parts(parts)
+    parse_extended_command_parts(parts, false)
+}
+
+pub fn parse_extended_command_allowing_reserved_prefix(input: &[u8]) -> Result<Command<'_>> {
+    let parts = split_command(input)?;
+    parse_extended_command_parts(parts, true)
 }
 
 fn split_command(input: &[u8]) -> Result<CommandParts<'_>> {
@@ -708,11 +713,17 @@ fn parse_basic_command_parts<'a>(parts: CommandParts<'a>) -> Result<Command<'a>>
     }
 }
 
-fn parse_extended_command_parts(parts: CommandParts<'_>) -> Result<Command<'_>> {
+fn parse_extended_command_parts(
+    parts: CommandParts<'_>,
+    allow_reserved: bool,
+) -> Result<Command<'_>> {
     if parts.target.address().is_none() {
         return Err(Error::InvalidCommand);
     }
     if parts.body.is_empty() {
+        return Err(Error::InvalidCommand);
+    }
+    if !allow_reserved && is_reserved_command_body(parts.body) {
         return Err(Error::InvalidCommand);
     }
     if parts.body.as_bytes().contains(&b'!') {
@@ -2092,10 +2103,17 @@ mod tests {
             Error::UnsupportedCommand
         );
         assert_eq!(
-            parse_extended_command(b"0M0!").unwrap(),
+            parse_extended_command(b"0XHELP!").unwrap(),
             Command::Extended {
                 target: Target::Address(Address::zero()),
-                body: "M0"
+                body: "XHELP"
+            }
+        );
+        assert_eq!(
+            parse_extended_command_allowing_reserved_prefix(b"0MRESERVED!").unwrap(),
+            Command::Extended {
+                target: Target::Address(Address::zero()),
+                body: "MRESERVED"
             }
         );
     }
@@ -2116,6 +2134,8 @@ mod tests {
             b"0ABC!".as_slice(),
             b"0IM0!".as_slice(),
             b"0IR0!".as_slice(),
+            b"0IZ!".as_slice(),
+            b"0IABC!".as_slice(),
         ];
 
         for command in invalid {
@@ -2313,6 +2333,7 @@ mod tests {
         assert!(parse_command(b"0IM_1000!").is_err());
         assert_eq!(parse_command(b"0X!Y!"), Err(Error::InvalidCommand));
         assert_eq!(parse_extended_command(b"0X!Y!"), Err(Error::InvalidCommand));
+        assert_eq!(parse_extended_command(b"0IZ!"), Err(Error::InvalidCommand));
     }
 
     #[test]

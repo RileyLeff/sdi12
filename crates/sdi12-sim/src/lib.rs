@@ -1191,6 +1191,15 @@ impl Inner {
             LineState::Marking => Ok(()),
         }
     }
+
+    fn active_line_run_for(&self, endpoint: usize, state: LineState) -> Option<LineDrive> {
+        self.endpoints
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != endpoint || self.self_echo == SelfEchoMode::Echo)
+            .filter_map(|(_, endpoint)| endpoint.drive)
+            .find(|drive| drive.state == state)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1239,6 +1248,21 @@ impl SimEndpoint {
                     }
                 } else if event.started_at <= deadline_value {
                     inner.register_deadline(event.completed_at);
+                    return Poll::Pending;
+                }
+            }
+            let wanted_state = if want_break {
+                LineState::Spacing
+            } else {
+                LineState::Marking
+            };
+            if let Some(run) = inner.active_line_run_for(endpoint, wanted_state) {
+                let threshold_at = run.started_at.saturating_add(timeout);
+                if now >= threshold_at {
+                    return Poll::Ready(Ok(Some(now.saturating_sub(run.started_at))));
+                }
+                if threshold_at <= deadline_value {
+                    inner.register_deadline(threshold_at);
                     return Poll::Pending;
                 }
             }

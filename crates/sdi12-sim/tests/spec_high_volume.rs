@@ -1,6 +1,6 @@
 mod support;
 
-use sdi12_bus::{FrameMode, INTER_CHARACTER_MAX};
+use sdi12_bus::{FrameMode, INTER_CHARACTER_RECEIVE_MAX};
 use sdi12_core::{Address, BinaryDataType, BinaryValue, MeasurementKind, ValuesFieldLimit};
 use sdi12_sim::scaffold::{HighVolumeSensor, StaticSensor};
 use sdi12_sim::{
@@ -510,7 +510,7 @@ fn spec_5_2_high_volume_binary_retries_oversized_header_corruption() {
 
 #[test]
 fn spec_5_2_high_volume_binary_retries_misaligned_payload_byte() {
-    let delay = INTER_CHARACTER_MAX.as_micros() + 1;
+    let delay = INTER_CHARACTER_RECEIVE_MAX.as_micros() + 1;
     let (values, trace) = collect_high_volume_binary_with_faults(
         FaultPlan::new().on_byte_value_from(1, 0x02, Fault::DelayByte { micros: delay }),
     );
