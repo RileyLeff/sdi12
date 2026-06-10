@@ -415,6 +415,18 @@ Current confidence:
   and input release, then run the shared recorder smoke workload or
   `BringupDemoSensor` responder loop. Logs use `esp-println` over JTAG serial
   and include the shared evidence report.
+- A logic-level owned-board bench run on June 10, 2026 used two ESP32-S3-WROOM-1
+  boards over GPIO4. Each GPIO4 connected through 1 kOhm series resistance to a
+  shared data node with a 4.7 kOhm pulldown and common ground. The recorder
+  smoke passed two full rounds with `attempted=9 succeeded=9 skipped=0`,
+  covering address query, acknowledge active, identify, ordinary and CRC
+  measurement collection, continuous data, metadata, high-volume ASCII, and
+  high-volume binary frame switching. This proves the ESP GPIO protocol path on
+  the owned 3.3 V harness; it does not prove 12 V SDI-12 electrical compliance.
+- For the YEJMKJ ESP32-S3-WROOM-1 dev boards used in that run, the native
+  USB/JTAG `USB` connector reliably flashed and logged firmware. The `COM`
+  connector enumerated through a CH34x-style path but failed app flash writes in
+  this setup.
 - The local ESP toolchain has been updated with
   `espup update --targets esp32s3 --export-file ~/export-esp.sh`. Target checks
   and firmware builds require sourcing that export file, forcing Cargo to use
@@ -454,9 +466,7 @@ Resume criteria:
 
 - Use ESP32-S3-WROOM-1 as the first reference target unless hardware findings
   force a different board.
-- Build and flash `recorder-gpio` and `sensor-gpio` on two owned boards after
-  confirming GPIO4 or the selected replacement data pin, the interface circuit,
-  and the JTAG serial/flashing workflow.
 - Capture break, bit-period, idle, release, and responder-latency measurements
-  for the GPIO path before deciding whether to keep GPIO bitbang or move byte
-  transport and edge timing to UART/RMT.
+  for the GPIO path before upgrading the owned-board smoke from protocol pass to
+  hardware-complete evidence.
+- Implement and bench the RMT-assisted path against the passing GPIO baseline.

@@ -96,7 +96,11 @@ fn main() {
                     .missing_required_fields
                     .contains(&EvidenceField::DataLineSpacingVoltage)
             );
-            assert!(report_text.as_str().contains("hardware evidence: FAIL"));
+            assert!(
+                report_text
+                    .as_str()
+                    .contains("hardware evidence: INCOMPLETE")
+            );
         }
 
         let sensor_evidence = BringupEvidence::new(sensor_case.profile);
@@ -137,7 +141,11 @@ fn main() {
                     .missing_required_fields
                     .contains(&EvidenceField::ResponseStartLatency)
             );
-            assert!(report_text.as_str().contains("hardware evidence: FAIL"));
+            assert!(
+                report_text
+                    .as_str()
+                    .contains("hardware evidence: INCOMPLETE")
+            );
         }
     }
 

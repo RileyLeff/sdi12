@@ -788,6 +788,16 @@ impl EvidenceCheckSummary {
             && self.electrical_limit_issues == 0
     }
 
+    pub const fn evidence_status(self) -> &'static str {
+        if self.passed() {
+            "COMPLETE"
+        } else if self.timing_limit_issues > 0 || self.electrical_limit_issues > 0 {
+            "OUT_OF_LIMITS"
+        } else {
+            "INCOMPLETE"
+        }
+    }
+
     pub const fn total_issues(self) -> usize {
         self.missing_required_fields + self.timing_limit_issues + self.electrical_limit_issues
     }
@@ -1451,7 +1461,7 @@ pub fn write_evidence_report<W: fmt::Write>(
     out: &mut W,
     report: &EvidenceReport<'_>,
 ) -> fmt::Result {
-    let status = if report.passed() { "PASS" } else { "FAIL" };
+    let status = report.summary.evidence_status();
     writeln!(out, "hardware evidence: {status}")?;
     writeln!(out, "total issues: {}", report.summary.total_issues())?;
 
@@ -2283,7 +2293,7 @@ mod tests {
         let mut text = String::<1024>::new();
         write_evidence_report(&mut text, &report).unwrap();
 
-        assert!(text.as_str().contains("hardware evidence: FAIL"));
+        assert!(text.as_str().contains("hardware evidence: OUT_OF_LIMITS"));
         assert!(text.as_str().contains("total issues: 3"));
         assert!(text.as_str().contains("  - binary bit period"));
         assert!(
@@ -2316,7 +2326,7 @@ mod tests {
         let mut text = String::<256>::new();
         write_evidence_report(&mut text, &report).unwrap();
 
-        assert!(text.as_str().contains("hardware evidence: FAIL"));
+        assert!(text.as_str().contains("hardware evidence: INCOMPLETE"));
         assert!(text.as_str().contains("missing required fields:"));
         assert!(
             text.as_str()
