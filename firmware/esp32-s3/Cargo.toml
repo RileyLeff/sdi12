@@ -32,6 +32,10 @@ name = "recorder-rmt-tx"
 path = "src/bin/recorder-rmt-tx.rs"
 
 [[bin]]
+name = "recorder-rmt-uart-rx"
+path = "src/bin/recorder-rmt-uart-rx.rs"
+
+[[bin]]
 name = "sensor-rmt-tx"
 path = "src/bin/sensor-rmt-tx.rs"
 

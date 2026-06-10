@@ -96,7 +96,7 @@ pub mod esp_hal_gpio {
     use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
     use sdi12_bus::{Duration, LineState};
 
-    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
     pub enum ReleaseMode {
         Input { pull: Pull },
         DriveMarking,
@@ -664,7 +664,21 @@ pub fn encode_sensor_response_symbols(
 ))]
 pub mod esp_hal_uart {
     use super::EspUartFrameMode;
-    use esp_hal::uart::{Config, DataBits, Parity, StopBits};
+    use esp_hal::{
+        Blocking,
+        uart::{Config, ConfigError, DataBits, Parity, RxError, StopBits, UartRx},
+    };
+    use sdi12_adapter_gpio::Timer;
+    use sdi12_bus::{
+        BusEvent, Delay, Duration, ErrorType, Flush, FrameMode, MonotonicClock, ReadByte,
+        ReleaseLine, SetFrameMode, WaitForEvent,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum EspUartRxBusError {
+        Config(ConfigError),
+        Rx(RxError),
+    }
 
     pub fn config_for_frame_mode(mode: EspUartFrameMode) -> Config {
         let config = Config::default()
@@ -687,6 +701,168 @@ pub mod esp_hal_uart {
 
     pub fn binary_8n1_config() -> Config {
         config_for_frame_mode(EspUartFrameMode::Binary8N1)
+    }
+
+    pub fn hardware_frame_mode(mode: FrameMode) -> EspUartFrameMode {
+        match mode {
+            FrameMode::Ascii7E1 => EspUartFrameMode::Ascii7E1,
+            FrameMode::PackedAscii7E1Over8N1 | FrameMode::Binary8N1 => EspUartFrameMode::Binary8N1,
+        }
+    }
+
+    pub fn config_for_bus_frame_mode(mode: FrameMode) -> Config {
+        config_for_frame_mode(hardware_frame_mode(mode))
+    }
+
+    pub struct EspUartRxBus<'d, T> {
+        rx: UartRx<'d, Blocking>,
+        timer: T,
+        mode: FrameMode,
+        poll_interval: Duration,
+    }
+
+    impl<'d, T> EspUartRxBus<'d, T> {
+        pub fn new(rx: UartRx<'d, Blocking>, timer: T) -> Self {
+            Self {
+                rx,
+                timer,
+                mode: FrameMode::Ascii7E1,
+                poll_interval: Duration::from_micros(sdi12_bus::BIT_TIME_US / 16),
+            }
+        }
+
+        pub fn into_parts(self) -> (UartRx<'d, Blocking>, T) {
+            (self.rx, self.timer)
+        }
+
+        pub const fn frame_mode(&self) -> FrameMode {
+            self.mode
+        }
+
+        pub const fn poll_interval(&self) -> Duration {
+            self.poll_interval
+        }
+
+        pub fn set_poll_interval(&mut self, poll_interval: Duration) {
+            self.poll_interval = poll_interval;
+        }
+
+        fn rx_error_event(error: RxError) -> BusEvent {
+            match error {
+                RxError::ParityMismatch => BusEvent::ParityError,
+                RxError::FrameFormatViolated
+                | RxError::GlitchOccurred
+                | RxError::FifoOverflowed => BusEvent::FramingError,
+                _ => BusEvent::FramingError,
+            }
+        }
+    }
+
+    impl<T> ErrorType for EspUartRxBus<'_, T> {
+        type Error = EspUartRxBusError;
+    }
+
+    impl<T> SetFrameMode for EspUartRxBus<'_, T> {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            self.rx
+                .apply_config(&config_for_bus_frame_mode(mode))
+                .map_err(EspUartRxBusError::Config)?;
+            self.mode = mode;
+            Ok(())
+        }
+    }
+
+    impl<T> ReleaseLine for EspUartRxBus<'_, T> {
+        fn release_line(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    impl<T> Delay for EspUartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.timer.delay(duration);
+            Ok(())
+        }
+    }
+
+    impl<T> MonotonicClock for EspUartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn now(&mut self) -> Result<Duration, Self::Error> {
+            Ok(self.timer.now())
+        }
+    }
+
+    impl<T> ReadByte for EspUartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            let deadline = self.timer.now().saturating_add(timeout);
+            let mut buf = [0u8; 1];
+
+            loop {
+                self.rx.check_for_errors().map_err(EspUartRxBusError::Rx)?;
+                if self.rx.read_ready() {
+                    match self.rx.read_buffered(&mut buf) {
+                        Ok(0) => {}
+                        Ok(_) => return Ok(Some(buf[0])),
+                        Err(error) => return Err(EspUartRxBusError::Rx(error)),
+                    }
+                }
+
+                let now = self.timer.now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                let remaining = deadline.saturating_sub(now);
+                self.timer.delay(remaining.min(self.poll_interval));
+            }
+        }
+
+        fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            let deadline = self.timer.now().saturating_add(timeout);
+            let mut buf = [0u8; 1];
+
+            loop {
+                if let Err(error) = self.rx.check_for_errors() {
+                    return Ok(Self::rx_error_event(error));
+                }
+                if self.rx.read_ready() {
+                    match self.rx.read_buffered(&mut buf) {
+                        Ok(0) => {}
+                        Ok(_) => return Ok(BusEvent::Byte(buf[0])),
+                        Err(error) => return Ok(Self::rx_error_event(error)),
+                    }
+                }
+
+                let now = self.timer.now();
+                if now >= deadline {
+                    return Ok(BusEvent::Timeout);
+                }
+                let remaining = deadline.saturating_sub(now);
+                self.timer.delay(remaining.min(self.poll_interval));
+            }
+        }
+    }
+
+    impl<T> Flush for EspUartRxBus<'_, T> {
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    impl<T> WaitForEvent for EspUartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.read_event(timeout)
+        }
     }
 }
 

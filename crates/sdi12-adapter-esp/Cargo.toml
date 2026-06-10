@@ -11,7 +11,7 @@ default = []
 std = []
 evidence = ["dep:sdi12-bringup"]
 esp-hal-gpio = ["dep:esp-hal", "esp-hal/unstable"]
-esp-hal-uart = ["dep:esp-hal"]
+esp-hal-uart = ["dep:esp-hal", "esp-hal/unstable"]
 esp-hal-rmt = ["dep:esp-hal", "esp-hal/unstable"]
 esp32s3 = ["esp-hal-gpio", "esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
 
