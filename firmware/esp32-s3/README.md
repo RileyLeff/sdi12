@@ -54,15 +54,18 @@ not reliably flash app images during the first bench run.
 On June 10, 2026, two ESP32-S3-WROOM-1 boards completed the full recorder smoke
 over GPIO4 using the GPIO bitbang adapter. Each GPIO4 pin connected through a
 1 kOhm series resistor to a shared data node; the shared node used a 4.7 kOhm
-pulldown to common ground. This is a 3.3 V owned-board harness, not a 12 V field
-SDI-12 electrical interface.
+pulldown to common ground. This is an owned-board protocol harness. Voltage,
+power, protection, and field-interface-circuit design are downstream hardware
+integration concerns, not requirements for marking the Rust protocol path
+complete.
 
 The recorder smoke passed two full rounds with `attempted=9 succeeded=9
 skipped=0`, covering address query, acknowledge active, identify, ordinary and
 CRC measurement flows, continuous data, metadata, high-volume ASCII, and
 high-volume binary frame switching. The evidence report may still say
-`hardware evidence: INCOMPLETE` until scope timing, release impedance, voltage,
-slew-rate, and bus-power evidence are attached.
+`hardware evidence: INCOMPLETE` until protocol timing and release evidence are
+attached, including measured break/mark intervals, bit periods, response
+latency, inter-byte gaps, and line-release behavior.
 
 ## RMT-TX/GPIO-RX Smoke
 
@@ -76,9 +79,10 @@ recorder-smoke rounds with `recorder-rmt-tx` talking to `sensor-rmt-tx` on the
 rev B pull-up/open-drain harness. The smoke covered address query, acknowledge
 active, identify, ordinary and CRC measurement flows, continuous data,
 metadata, high-volume ASCII, and high-volume binary frame switching. This is an
-owned 3.3 V protocol pass; scope timing, release impedance, voltage, slew-rate,
-12 V bus power, and field SDI-12 electrical behavior still need measured
-evidence before claiming field-bus compliance.
+owned-board protocol pass. Scope or logic-analyzer timing evidence is still
+useful before calling the path hardware-complete: RMT idle state, break
+duration, mark-before-command/response duration, bit periods, response latency,
+inter-byte gaps, and release behavior.
 
 ## RMT-TX/UART-RX Recorder
 
@@ -90,4 +94,27 @@ distinguish garbled bytes from silence.
 This path has target-build coverage for ESP32-S3 and shares the rev B wiring
 above: GPIO4 through 1 kOhm to the shared node, GPIO5 as the UART RX tap, shared
 4.7 kOhm pull-up to 3V3, and common ground. Hardware smoke validation is still
-pending.
+pending. A later bench attempt reached a hardware stopping point: the sensor
+logged responses, but the recorder-side GPIO5 tap saw no response edges in
+`rmt-tx-line-probe`, and the known-good `recorder-rmt-tx` GPIO receive path also
+failed with `NoResponse`. Restore the GPIO5 tap before interpreting
+`recorder-rmt-uart-rx` results.
+
+`uart-rx-probe` is a raw diagnostic for this path. It sends `?!` with RMT on
+GPIO4, clears local UART echo/error state, and prints raw UART RX events from
+GPIO5.
+
+## Full RMT RX Decision
+
+Full `esp-hal` RMT RX is intentionally deferred for this milestone. The crate
+already has a host-tested edge decoder that can consume semantic
+marking/spacing runs, but the hardware adapter would still need a stateful
+capture lifecycle around `esp-hal` RMT RX transactions, finite receive buffers,
+idle-end thresholds, and break/idle semantics. The higher-value ESP recorder
+path is therefore RMT-TX plus GPIO or UART RX: RMT owns outbound timing, while
+GPIO keeps break/idle detection available and UART can provide byte-level
+parity/framing diagnostics. Revisit full RMT RX after the UART RX tap has bench
+evidence and we have timing captures that show an RMT capture adapter would add
+real robustness rather than extra moving parts.
+
+See `docs/esp_rmt_completion.md` for the current completion gates.

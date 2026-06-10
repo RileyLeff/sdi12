@@ -839,7 +839,7 @@ pub mod esp_hal_uart {
     use super::EspUartFrameMode;
     use esp_hal::{
         Blocking,
-        uart::{Config, ConfigError, DataBits, Parity, RxError, StopBits, UartRx},
+        uart::{Config, ConfigError, DataBits, Parity, RxError, StopBits, Uart},
     };
     use sdi12_adapter_gpio::Timer;
     use sdi12_bus::{
@@ -888,24 +888,24 @@ pub mod esp_hal_uart {
     }
 
     pub struct EspUartRxBus<'d, T> {
-        rx: UartRx<'d, Blocking>,
+        uart: Uart<'d, Blocking>,
         timer: T,
         mode: FrameMode,
         poll_interval: Duration,
     }
 
     impl<'d, T> EspUartRxBus<'d, T> {
-        pub fn new(rx: UartRx<'d, Blocking>, timer: T) -> Self {
+        pub fn new(uart: Uart<'d, Blocking>, timer: T) -> Self {
             Self {
-                rx,
+                uart,
                 timer,
                 mode: FrameMode::Ascii7E1,
                 poll_interval: Duration::from_micros(sdi12_bus::BIT_TIME_US / 16),
             }
         }
 
-        pub fn into_parts(self) -> (UartRx<'d, Blocking>, T) {
-            (self.rx, self.timer)
+        pub fn into_parts(self) -> (Uart<'d, Blocking>, T) {
+            (self.uart, self.timer)
         }
 
         pub const fn frame_mode(&self) -> FrameMode {
@@ -918,6 +918,15 @@ pub mod esp_hal_uart {
 
         pub fn set_poll_interval(&mut self, poll_interval: Duration) {
             self.poll_interval = poll_interval;
+        }
+
+        fn clear_rx_state(&mut self) -> Result<(), EspUartRxBusError> {
+            let _ = self.uart.check_for_rx_errors();
+            self.uart
+                .apply_config(&config_for_bus_frame_mode(self.mode))
+                .map_err(EspUartRxBusError::Config)?;
+            let _ = self.uart.check_for_rx_errors();
+            Ok(())
         }
 
         fn rx_error_event(error: RxError) -> BusEvent {
@@ -937,7 +946,7 @@ pub mod esp_hal_uart {
 
     impl<T> SetFrameMode for EspUartRxBus<'_, T> {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
-            self.rx
+            self.uart
                 .apply_config(&config_for_bus_frame_mode(mode))
                 .map_err(EspUartRxBusError::Config)?;
             self.mode = mode;
@@ -979,13 +988,10 @@ pub mod esp_hal_uart {
             let mut buf = [0u8; 1];
 
             loop {
-                self.rx.check_for_errors().map_err(EspUartRxBusError::Rx)?;
-                if self.rx.read_ready() {
-                    match self.rx.read_buffered(&mut buf) {
-                        Ok(0) => {}
-                        Ok(_) => return Ok(Some(buf[0])),
-                        Err(error) => return Err(EspUartRxBusError::Rx(error)),
-                    }
+                match self.uart.read_buffered(&mut buf) {
+                    Ok(0) => {}
+                    Ok(_) => return Ok(Some(buf[0])),
+                    Err(error) => return Err(EspUartRxBusError::Rx(error)),
                 }
 
                 let now = self.timer.now();
@@ -1002,15 +1008,10 @@ pub mod esp_hal_uart {
             let mut buf = [0u8; 1];
 
             loop {
-                if let Err(error) = self.rx.check_for_errors() {
-                    return Ok(Self::rx_error_event(error));
-                }
-                if self.rx.read_ready() {
-                    match self.rx.read_buffered(&mut buf) {
-                        Ok(0) => {}
-                        Ok(_) => return Ok(BusEvent::Byte(buf[0])),
-                        Err(error) => return Ok(Self::rx_error_event(error)),
-                    }
+                match self.uart.read_buffered(&mut buf) {
+                    Ok(0) => {}
+                    Ok(_) => return Ok(BusEvent::Byte(buf[0])),
+                    Err(error) => return Ok(Self::rx_error_event(error)),
                 }
 
                 let now = self.timer.now();
@@ -1025,7 +1026,7 @@ pub mod esp_hal_uart {
 
     impl<T> Flush for EspUartRxBus<'_, T> {
         fn flush(&mut self) -> Result<(), Self::Error> {
-            Ok(())
+            self.clear_rx_state()
         }
     }
 
@@ -1083,6 +1084,7 @@ pub mod esp_hal_rmt {
         pulse_codes: [PulseCode; SYMBOLS],
         half_pulses: usize,
         pending_drive: Option<LineState>,
+        rx_needs_flush: bool,
     }
 
     impl<'d, R, const SYMBOLS: usize> EspRmtTxBus<'d, R, SYMBOLS> {
@@ -1100,6 +1102,7 @@ pub mod esp_hal_rmt {
                 pulse_codes: [PulseCode::end_marker(); SYMBOLS],
                 half_pulses: 0,
                 pending_drive: None,
+                rx_needs_flush: false,
             }
         }
 
@@ -1238,13 +1241,16 @@ pub mod esp_hal_rmt {
 
         fn flush_before_rx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: Flush,
         {
             if self.half_pulses > 0 {
-                self.flush()
-            } else {
-                Ok(())
+                self.flush()?;
             }
+            if self.rx_needs_flush {
+                self.inner.flush().map_err(EspRmtTxBusError::Inner)?;
+                self.rx_needs_flush = false;
+            }
+            Ok(())
         }
 
         fn reset_tx_buffer(&mut self) {
@@ -1277,6 +1283,7 @@ pub mod esp_hal_rmt {
             match transaction.wait() {
                 Ok(tx) => {
                     self.tx = Some(tx);
+                    self.rx_needs_flush = true;
                     Ok(())
                 }
                 Err((error, tx)) => {
@@ -1323,6 +1330,10 @@ pub mod esp_hal_rmt {
     {
         fn release_line(&mut self) -> Result<(), Self::Error> {
             self.flush()?;
+            if self.rx_needs_flush {
+                self.inner.flush().map_err(EspRmtTxBusError::Inner)?;
+                self.rx_needs_flush = false;
+            }
             self.inner.release_line().map_err(EspRmtTxBusError::Inner)
         }
     }
@@ -1360,7 +1371,7 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> ReadByte for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ReadByte,
+        R: ReadByte + Flush,
     {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
             self.flush_before_rx()?;
@@ -1403,7 +1414,7 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> DetectBreak for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: DetectBreak,
+        R: DetectBreak + Flush,
     {
         fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
             self.flush_before_rx()?;
@@ -1415,7 +1426,7 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> DetectIdle for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: DetectIdle,
+        R: DetectIdle + Flush,
     {
         fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
             self.flush_before_rx()?;
@@ -1427,7 +1438,7 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> WaitForEvent for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: WaitForEvent,
+        R: WaitForEvent + Flush,
     {
         fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
             self.flush_before_rx()?;
@@ -1735,7 +1746,7 @@ pub const VALIDATION_STEPS: &[&str] = &[
     "capture ASCII and high-volume binary frame timing",
     "verify parity/framing event handling or documented retry fallback",
     "validate responder break/idle detection under interrupt load",
-    "verify electrical release through the selected SDI-12 interface circuit",
+    "verify protocol line release through the selected owned-board harness",
 ];
 
 #[cfg(all(test, feature = "evidence"))]

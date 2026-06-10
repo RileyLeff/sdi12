@@ -13,7 +13,7 @@ mod firmware {
         main,
         rmt::{Rmt, TxChannelCreator},
         time::{Duration, Instant, Rate},
-        uart::UartRx,
+        uart::Uart,
     };
     use esp_println::println;
     use heapless::{String, Vec};
@@ -71,7 +71,7 @@ mod firmware {
             .unwrap()
             .with_pin(tx_pin.into_peripheral_output());
 
-        let uart_rx = UartRx::new(peripherals.UART1, esp_hal_uart::ascii_7e1_config())
+        let uart_rx = Uart::new(peripherals.UART1, esp_hal_uart::ascii_7e1_config())
             .unwrap()
             .with_rx(peripherals.GPIO5);
         let rx_tap = EspUartRxBus::new(uart_rx, EspHalDelayTimer::default());

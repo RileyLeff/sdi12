@@ -47,6 +47,10 @@ path = "src/bin/rmt-tx-line-probe.rs"
 name = "line-level-probe"
 path = "src/bin/line-level-probe.rs"
 
+[[bin]]
+name = "uart-rx-probe"
+path = "src/bin/uart-rx-probe.rs"
+
 [target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
 esp-backtrace = { workspace = true, features = [
     "esp32s3",

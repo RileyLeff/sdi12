@@ -38,8 +38,9 @@ hardware phases:
 - `check_report`, `check_evidence_report`, and
   `check_demo_sensor_evidence_report` fill bounded issue buffers and return an
   `EvidenceReport`. Render it with `write_evidence_report` in firmware logs or
-  host-side bench tools so missing fields, timing failures, and electrical
-  failures use the same labels and measured-vs-limit details everywhere.
+  host-side bench tools so missing fields, timing failures, and
+  hardware-integration failures use the same labels and measured-vs-limit
+  details everywhere.
 - Family adapter crates expose an opt-in `evidence` feature that maps their
   local RP, STM32, or ESP target profiles into the shared `HardwareProfile`
   type. Use that in board binaries to avoid duplicating board, role, backend,
@@ -63,7 +64,7 @@ Required hardware:
   `/dev/gpiochipN` system.
 - External SDI-12 interface circuit that provides negative logic, line release,
   current limiting, and protection.
-- Known-good SDI-12 sensor and 12 V sensor supply.
+- Known-good SDI-12 sensor through the selected interface hardware.
 - Logic analyzer or oscilloscope.
 
 Tooling:
@@ -74,7 +75,7 @@ Tooling:
 
 Validation procedure:
 
-1. Confirm pinout and idle voltage before connecting a sensor.
+1. Confirm pinout and idle line state before connecting a sensor.
 2. Generate a recorder break and measure spacing duration and release behavior.
 3. Send `?!`, `a!`, `aI!`, `aM!`, and `aD0!` against a real sensor.
 4. Capture response timing and verify no line contention.
@@ -106,7 +107,7 @@ Required hardware:
 
 - Raspberry Pi 4, 5, Zero 2 W, or equivalent supported by `rppal`.
 - External SDI-12 interface circuit.
-- Known-good SDI-12 sensor and 12 V supply.
+- Known-good SDI-12 sensor through the selected interface hardware.
 - Logic analyzer or oscilloscope.
 
 Tooling:
@@ -146,7 +147,7 @@ Required hardware:
 
 - Raspberry Pi Pico, Pico W, Pico 2, or another RP2040/RP2350 board.
 - External SDI-12 interface circuit.
-- Known-good SDI-12 sensor and 12 V supply.
+- Known-good SDI-12 sensor through the selected interface hardware.
 - Debug probe compatible with `probe-rs`.
 - Logic analyzer or oscilloscope.
 
@@ -239,7 +240,7 @@ Current confidence:
   the GPIO demo sensor and an RP235x Pico-family board as the recorder. GP16 on
   each board was connected through 1 kOhm series resistance to a shared data
   node with a 4.7 kOhm pulldown and common ground. This is a Pico-to-Pico
-  bring-up harness, not a 12 V field SDI-12 electrical interface.
+  owned-board protocol harness.
 - The full recorder smoke sequence passed repeatedly over USB supervision for:
   PIO recorder to GPIO sensor, and GPIO recorder to GPIO sensor. The sequence
   covered address query, acknowledge active, identification, ordinary
@@ -254,19 +255,17 @@ Current confidence:
   summary.
 - Oscilloscope or logic-analyzer timing capture is still required for formal
   hardware evidence: stop-bit/framing margins, response first-byte latency, line
-  release, inter-byte gaps, detector thresholds, voltage levels, source/release
-  resistance, and slew rate. The current compact responder detector reports the
-  configured recognition threshold as the detected duration until richer
-  hardware timestamping is added.
+  release, inter-byte gaps, and detector thresholds. The current compact
+  responder detector reports the configured recognition threshold as the
+  detected duration until richer hardware timestamping is added.
 
 Resume criteria:
 
 - For the final owned-board RP matrix, run the latest `sensor` PIO firmware
   against both `recorder` and `recorder-gpio`, then preserve the USB supervision
   smoke summaries next to the existing GPIO-sensor results.
-- Attach scope or logic-analyzer timing and electrical captures to the
-  compliance row before upgrading this from bring-up success to SDI-12
-  electrical compliance evidence.
+- Attach scope or logic-analyzer timing and release captures before upgrading
+  this from bring-up success to hardware-complete protocol evidence.
 - After the owned Pico-family harness is stable and measured, repeat recorder
   mode against a known-good commercial SDI-12 sensor and responder mode against
   a known-good commercial logger.
@@ -278,7 +277,7 @@ Required hardware:
 - STM32 development board with UART, GPIO, and timer resources suitable for
   SDI-12.
 - External SDI-12 interface circuit.
-- Known-good SDI-12 sensor and 12 V supply.
+- Known-good SDI-12 sensor through the selected interface hardware.
 - Debug probe and logic analyzer or oscilloscope.
 
 Tooling:
@@ -364,10 +363,12 @@ Resume criteria:
 
 Required hardware:
 
-- ESP32-S3-WROOM-1 board with GPIO, UART, and/or RMT support.
-- External SDI-12 interface circuit.
+- Two ESP32-S3-WROOM-1 boards with GPIO, UART, and/or RMT support for the
+  owned-board protocol harness.
+- Optional selected SDI-12 interface circuit for later integration with
+  commercial sensors or recorders.
 - Owned SDI-12 recorder/sensor counterpart first, then a known-good SDI-12
-  sensor or recorder and 12 V supply.
+  sensor or recorder through the selected interface hardware.
 - Logic analyzer or oscilloscope.
 
 Tooling:
@@ -383,7 +384,7 @@ Validation procedure:
 1. Build and flash the GPIO recorder and demo-sensor firmware on GPIO4, or
    update the examples to the selected data pin before flashing.
 2. Measure GPIO bit periods, break generation, marking handoff, and input
-   release through the external interface circuit.
+   release on the selected owned-board harness.
 3. Exercise recorder commands against an owned demo sensor, then a known-good
    real sensor.
 4. Validate UART 1200-baud frame modes, packed 8N1 wrapping, or RMT-assisted
@@ -438,6 +439,9 @@ Current confidence:
   `xtensa-esp32s3-none-elf`. It keeps RMT TX on GPIO4 but uses UART1 RX on
   GPIO5 for recorder byte reception and error events. It is target-built and
   ready for owned-board smoke validation; it is not bench-passed yet.
+- `firmware/esp32-s3` also builds `uart-rx-probe`, which sends `?!` with RMT on
+  GPIO4 and prints raw UART RX events from GPIO5 after clearing local echo and
+  UART error state.
 - A logic-level owned-board bench run on June 10, 2026 used two ESP32-S3-WROOM-1
   boards over GPIO4. Each GPIO4 connected through 1 kOhm series resistance to a
   shared data node with a 4.7 kOhm pulldown and common ground. The recorder
@@ -445,7 +449,8 @@ Current confidence:
   covering address query, acknowledge active, identify, ordinary and CRC
   measurement collection, continuous data, metadata, high-volume ASCII, and
   high-volume binary frame switching. This proves the ESP GPIO protocol path on
-  the owned 3.3 V harness; it does not prove 12 V SDI-12 electrical compliance.
+  the owned-board harness; downstream voltage, power, protection, and
+  field-interface-circuit design remain outside the Rust protocol milestone.
 - A second logic-level owned-board bench run on June 10, 2026 used
   `recorder-rmt-tx` and `sensor-rmt-tx` on two ESP32-S3-WROOM-1 boards. Each
   GPIO4 connected through 1 kOhm series resistance to the shared data node,
@@ -455,8 +460,9 @@ Current confidence:
   no-break session reads, and recorder fresh-break pacing after responses, the
   pair completed ten consecutive full recorder-smoke rounds with
   `attempted=9 succeeded=9 skipped=0`, including high-volume binary. This proves
-  the ESP RMT-TX/GPIO-RX protocol path on the owned 3.3 V harness; it does not
-  prove 12 V SDI-12 electrical compliance.
+  the ESP RMT-TX/GPIO-RX protocol path on the owned-board harness; downstream
+  voltage, power, protection, and field-interface-circuit design remain outside
+  the Rust protocol milestone.
 - For the YEJMKJ ESP32-S3-WROOM-1 dev boards used in that run, the native
   USB/JTAG `USB` connector reliably flashed and logged firmware. The `COM`
   connector enumerated through a CH34x-style path but failed app flash writes in
@@ -489,15 +495,14 @@ Current confidence:
 - With `esp32s3`, the adapter also target-checks `esp_hal::rmt` channel config
   and pulse-code types for a 1 MHz RMT tick plan, a 12.5 ms recorder break, and
   the required mark-before-command interval. The board wrapper still chooses
-  the GPIO levels that correspond to physical spacing/marking through the
-  selected interface circuit, and still must release the line after the RMT
-  transaction.
+  the GPIO levels that correspond to the selected line-level mapping and still
+  must release the line after the RMT transaction.
 - `EspProfile::recorder_hil_case` and `EspProfile::demo_sensor_hil_case`
   create typed recorder/sensor HIL cases from the selected ESP32-S3 profile and
   ensure command sequences are checked through the shared evidence contract.
 - ESP family and board-runtime differences still make a generic implementation
   unsafe to claim without validating specific GPIO, UART, RMT, timer, pin mux,
-  software bitbang jitter, electrical polarity, line release, interrupt load,
+  software bitbang jitter, line-level polarity, line release, interrupt load,
   and responder latency on the actual board.
 
 Resume criteria:
@@ -510,6 +515,14 @@ Resume criteria:
 - Capture scope evidence for the RMT-TX/GPIO-RX rev B harness before upgrading
   the owned-board RMT smoke from protocol pass to hardware-complete evidence.
   Measure RMT idle output, break duration, bit periods, release behavior,
-  voltage levels, and slew rate.
+  inter-byte gaps, and responder latency.
 - Run `recorder-rmt-uart-rx` against the validated RMT/GPIO or GPIO sensor path
   before claiming the UART RX tap as bench-passed.
+- Before rerunning UART RX, restore and verify the recorder-side GPIO5 receive
+  tap. A later June 10, 2026 rerun showed `rmt-tx-line-probe` saw no response
+  edges on GPIO5 while the sensor logged responses, and the known-good
+  `recorder-rmt-tx` path also failed with `NoResponse` on the same wiring.
+- Defer a full `esp-hal` RMT RX hardware adapter until after UART RX tap bench
+  validation. The host-tested edge decoder is the protocol foundation, but a
+  real RMT RX adapter still needs a capture lifecycle, finite-buffer policy, and
+  break/idle semantics proven on hardware.
