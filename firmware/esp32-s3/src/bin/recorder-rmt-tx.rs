@@ -37,7 +37,7 @@ mod firmware {
     const INTERFACE_CIRCUIT: &str = "bench interface rev B, open-drain RMT TX plus split RX tap";
     const BUILD_TAG: &str = "esp32-s3 rmt-tx recorder revB full smoke 2026-06-10T15:55";
     const SMOKE_BUFFER_BYTES: usize = 256;
-    const RMT_SYMBOLS: usize = 256;
+    const RMT_SYMBOLS: usize = 512;
 
     #[main]
     fn main() -> ! {
@@ -77,10 +77,12 @@ mod firmware {
         rx_tap.set_poll_interval(sdi12_bus::Duration::from_micros(
             sdi12_bus::BIT_TIME_US / 16,
         ));
-        let bus =
-            EspRmtTxBus::<_, RMT_SYMBOLS>::new(tx, rx_tap, RmtLineLevels::ACTIVE_HIGH_MARKING);
-        let mut bus = bus;
-        bus.prime_released().unwrap();
+        let bus = EspRmtTxBus::<_, RMT_SYMBOLS>::try_new_released(
+            tx,
+            rx_tap,
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+        )
+        .unwrap();
         let mut recorder = Recorder::new(bus);
 
         if recorder_case

@@ -36,7 +36,7 @@ mod firmware {
     const COMMAND_BUFFER_BYTES: usize = 16;
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
-    const RMT_SYMBOLS: usize = 256;
+    const RMT_SYMBOLS: usize = 512;
 
     #[main]
     fn main() -> ! {
@@ -72,9 +72,12 @@ mod firmware {
         rx_tap.set_poll_interval(sdi12_bus::Duration::from_micros(
             sdi12_bus::BIT_TIME_US / 16,
         ));
-        let mut bus =
-            EspRmtTxBus::<_, RMT_SYMBOLS>::new(tx, rx_tap, RmtLineLevels::ACTIVE_HIGH_MARKING);
-        bus.prime_released().unwrap();
+        let mut bus = EspRmtTxBus::<_, RMT_SYMBOLS>::try_new_released(
+            tx,
+            rx_tap,
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+        )
+        .unwrap();
         let sensor = BringupDemoSensor::new(address);
         let mut responder = Responder::new(sensor);
 

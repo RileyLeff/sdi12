@@ -39,7 +39,7 @@ mod firmware {
         let _peripherals = esp_hal::init(config);
         let _ascii_config = esp_hal_uart::ascii_7e1_config();
         let _binary_config = esp_hal_uart::binary_8n1_config();
-        let _rmt_tx_config = esp_hal_rmt::tx_channel_config();
+        let _rmt_tx_config = esp_hal_rmt::tx_push_pull_probe_channel_config();
         let _rmt_rx_config = esp_hal_rmt::rx_break_detector_config();
         let _break_mark = esp_hal_rmt::recorder_break_and_mark_pulses(Level::High, Level::Low);
         let mut rmt_symbols = [RmtSymbol::END; RMT_SYMBOLS];

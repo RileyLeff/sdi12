@@ -265,6 +265,9 @@ pub const ESP_RMT_SENSOR_RESPONSE_MARK_TICKS: u16 =
 pub const ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS: u16 =
     sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() as u16;
 pub const ESP_RMT_MAX_PULSE_TICKS: u16 = 0x7fff;
+pub const ESP_RMT_BYTE_HALF_PULSES: usize = 10;
+pub const ESP_RMT_RECORDER_COMMAND_PREFIX_HALF_PULSES: usize = 2;
+pub const ESP_RMT_SENSOR_RESPONSE_PREFIX_HALF_PULSES: usize = 1;
 
 const _: () = assert!(sdi12_bus::BIT_TIME_US <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() <= u16::MAX as u64);
@@ -375,6 +378,28 @@ impl Default for RmtSymbol {
     }
 }
 
+pub const fn rmt_symbols_for_half_pulses(half_pulses: usize) -> usize {
+    half_pulses.div_ceil(2) + 1
+}
+
+pub const fn rmt_symbols_for_payload_bytes(payload_bytes: usize) -> usize {
+    rmt_symbols_for_half_pulses(payload_bytes.saturating_mul(ESP_RMT_BYTE_HALF_PULSES))
+}
+
+pub const fn rmt_symbols_for_recorder_command_bytes(command_bytes: usize) -> usize {
+    rmt_symbols_for_half_pulses(
+        ESP_RMT_RECORDER_COMMAND_PREFIX_HALF_PULSES
+            .saturating_add(command_bytes.saturating_mul(ESP_RMT_BYTE_HALF_PULSES)),
+    )
+}
+
+pub const fn rmt_symbols_for_sensor_response_bytes(response_bytes: usize) -> usize {
+    rmt_symbols_for_half_pulses(
+        ESP_RMT_SENSOR_RESPONSE_PREFIX_HALF_PULSES
+            .saturating_add(response_bytes.saturating_mul(ESP_RMT_BYTE_HALF_PULSES)),
+    )
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RmtEncodeError {
     BufferTooSmall,
@@ -419,7 +444,16 @@ impl<'a> RmtSymbolEncoder<'a> {
         state: sdi12_bus::LineState,
         ticks: u16,
     ) -> Result<(), RmtEncodeError> {
-        self.append_level(self.levels.level_for_state(state), ticks)
+        self.append_state_ticks(state, u64::from(ticks))
+    }
+
+    pub fn append_state_ticks(
+        &mut self,
+        state: sdi12_bus::LineState,
+        ticks: u64,
+    ) -> Result<(), RmtEncodeError> {
+        let level = self.levels.level_for_state(state);
+        self.with_rollback(|encoder| encoder.append_level_inner(level, ticks))
     }
 
     pub fn append_bit(&mut self, bit: bool) -> Result<(), RmtEncodeError> {
@@ -448,7 +482,7 @@ impl<'a> RmtSymbolEncoder<'a> {
             sdi12_bus::FrameMode::Ascii7E1 => sdi12_bus::protocol::pack_7e1_as_8n1(byte)?,
             sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => byte,
         };
-        self.append_8n1(raw)
+        self.with_rollback(|encoder| encoder.append_8n1(raw))
     }
 
     pub fn append_bytes(
@@ -483,17 +517,56 @@ impl<'a> RmtSymbolEncoder<'a> {
         Ok(used_symbols + 1)
     }
 
-    fn append_level(&mut self, level: RmtLevel, ticks: u16) -> Result<(), RmtEncodeError> {
+    fn append_level_inner(
+        &mut self,
+        level: RmtLevel,
+        mut ticks: u64,
+    ) -> Result<(), RmtEncodeError> {
         if ticks == 0 {
             return Ok(());
         }
-        if ticks > ESP_RMT_MAX_PULSE_TICKS {
-            return Err(RmtEncodeError::PulseTooLong);
+
+        while ticks > 0 {
+            let chunk = ticks.min(u64::from(ESP_RMT_MAX_PULSE_TICKS)) as u16;
+            if !self.try_extend_last(level, chunk)? {
+                self.push_half(RmtHalfPulse::new(level, chunk))?;
+            }
+            ticks -= u64::from(chunk);
         }
-        if self.try_extend_last(level, ticks)? {
-            return Ok(());
+        self.ensure_finishable()
+    }
+
+    fn with_rollback<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, RmtEncodeError>,
+    ) -> Result<T, RmtEncodeError> {
+        let start_half_pulses = self.half_pulses;
+        let first_touched = start_half_pulses.saturating_sub(1) / 2;
+        let first_touched_symbol = self.symbols.get(first_touched).copied();
+
+        let result = f(self);
+        if result.is_err() {
+            self.half_pulses = start_half_pulses;
+            if let Some(symbol) = first_touched_symbol {
+                self.symbols[first_touched] = symbol;
+            }
+            for symbol in self
+                .symbols
+                .iter_mut()
+                .skip(first_touched.saturating_add(1))
+            {
+                *symbol = RmtSymbol::END;
+            }
         }
-        self.push_half(RmtHalfPulse::new(level, ticks))
+        result
+    }
+
+    fn ensure_finishable(&self) -> Result<(), RmtEncodeError> {
+        if rmt_symbols_for_half_pulses(self.half_pulses) <= self.symbols.len() {
+            Ok(())
+        } else {
+            Err(RmtEncodeError::BufferTooSmall)
+        }
     }
 
     fn try_extend_last(&mut self, level: RmtLevel, ticks: u16) -> Result<bool, RmtEncodeError> {
@@ -635,7 +708,7 @@ pub mod esp_hal_rmt {
     use super::{
         ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
         ESP_RMT_RECORDER_BREAK_TICKS, RmtEncodeError, RmtLevel, RmtLineLevels, RmtSymbol,
-        RmtSymbolEncoder,
+        RmtSymbolEncoder, rmt_symbols_for_half_pulses,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -664,7 +737,11 @@ pub mod esp_hal_rmt {
     }
 
     impl<'d, R, const SYMBOLS: usize> EspRmtTxBus<'d, R, SYMBOLS> {
-        pub fn new(tx: Channel<'d, Blocking, Tx>, inner: R, levels: RmtLineLevels) -> Self {
+        pub fn new_unprimed(
+            tx: Channel<'d, Blocking, Tx>,
+            inner: R,
+            levels: RmtLineLevels,
+        ) -> Self {
             Self {
                 tx: Some(tx),
                 inner,
@@ -675,6 +752,19 @@ pub mod esp_hal_rmt {
                 half_pulses: 0,
                 pending_drive: None,
             }
+        }
+
+        pub fn try_new_released(
+            tx: Channel<'d, Blocking, Tx>,
+            inner: R,
+            levels: RmtLineLevels,
+        ) -> Result<Self, EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            let mut bus = Self::new_unprimed(tx, inner, levels);
+            bus.prime_released()?;
+            Ok(bus)
         }
 
         pub fn into_parts(self) -> (Channel<'d, Blocking, Tx>, R) {
@@ -723,10 +813,10 @@ pub mod esp_hal_rmt {
             let Some(state) = self.pending_drive else {
                 return Ok(false);
             };
-            let ticks = rmt_ticks_from_duration::<R::Error>(duration)?;
             let mut encoder =
                 RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
-            encoder.append_state(state, ticks)?;
+            encoder.append_state_ticks(state, rmt_ticks_from_duration(duration))?;
+            ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
             self.half_pulses = encoder.half_pulses();
             Ok(true)
         }
@@ -739,8 +829,35 @@ pub mod esp_hal_rmt {
             let mut encoder =
                 RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
             encoder.append_byte(self.mode, byte)?;
+            ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
             self.half_pulses = encoder.half_pulses();
             Ok(())
+        }
+
+        fn append_byte_or_flush(&mut self, byte: u8) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            match self.append_byte(byte) {
+                Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
+                    if self.half_pulses > 0 =>
+                {
+                    self.flush()?;
+                    self.append_byte(byte)
+                }
+                result => result,
+            }
+        }
+
+        fn flush_before_rx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            if self.half_pulses > 0 {
+                self.flush()
+            } else {
+                Ok(())
+            }
         }
 
         fn reset_tx_buffer(&mut self) {
@@ -795,6 +912,7 @@ pub mod esp_hal_rmt {
         R: SetFrameMode,
     {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            self.flush()?;
             self.mode = mode;
             self.inner
                 .set_frame_mode(mode)
@@ -827,10 +945,20 @@ pub mod esp_hal_rmt {
         R: Delay,
     {
         fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
-            if self.append_pending_state(duration)? {
-                Ok(())
-            } else {
-                self.inner.delay(duration).map_err(EspRmtTxBusError::Inner)
+            match self.append_pending_state(duration) {
+                Ok(true) => Ok(()),
+                Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
+                    if self.half_pulses > 0 =>
+                {
+                    self.flush()?;
+                    if self.append_pending_state(duration)? {
+                        Ok(())
+                    } else {
+                        self.inner.delay(duration).map_err(EspRmtTxBusError::Inner)
+                    }
+                }
+                Err(error) => Err(error),
+                Ok(false) => self.inner.delay(duration).map_err(EspRmtTxBusError::Inner),
             }
         }
     }
@@ -849,7 +977,7 @@ pub mod esp_hal_rmt {
         R: ErrorType,
     {
         fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
-            self.append_byte(byte)
+            self.append_byte_or_flush(byte)
         }
     }
 
@@ -858,12 +986,14 @@ pub mod esp_hal_rmt {
         R: ReadByte,
     {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            self.flush_before_rx()?;
             self.inner
                 .read_byte(timeout)
                 .map_err(EspRmtTxBusError::Inner)
         }
 
         fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.flush_before_rx()?;
             self.inner
                 .read_event(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -876,16 +1006,21 @@ pub mod esp_hal_rmt {
     {
         fn flush(&mut self) -> Result<(), Self::Error> {
             if self.half_pulses == 0 {
-                return Ok(());
+                Ok(())
+            } else {
+                let result = (|| {
+                    let encoder =
+                        RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+                    let symbol_count = encoder.finish()?;
+                    copy_symbols_as_pulse_codes(
+                        &self.symbols[..symbol_count],
+                        &mut self.pulse_codes,
+                    )?;
+                    self.transmit_pulse_codes(symbol_count)
+                })();
+                self.reset_tx_buffer();
+                result
             }
-
-            let encoder =
-                RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
-            let symbol_count = encoder.finish()?;
-            copy_symbols_as_pulse_codes(&self.symbols[..symbol_count], &mut self.pulse_codes)?;
-            let result = self.transmit_pulse_codes(symbol_count);
-            self.reset_tx_buffer();
-            result
         }
     }
 
@@ -894,6 +1029,7 @@ pub mod esp_hal_rmt {
         R: DetectBreak,
     {
         fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            self.flush_before_rx()?;
             self.inner
                 .wait_for_break(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -905,6 +1041,7 @@ pub mod esp_hal_rmt {
         R: DetectIdle,
     {
         fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            self.flush_before_rx()?;
             self.inner
                 .wait_for_idle(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -916,18 +1053,36 @@ pub mod esp_hal_rmt {
         R: WaitForEvent,
     {
         fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.flush_before_rx()?;
             self.inner
                 .wait_for_event(timeout)
                 .map_err(EspRmtTxBusError::Inner)
         }
     }
 
-    fn rmt_ticks_from_duration<E>(duration: Duration) -> Result<u16, EspRmtTxBusError<E>> {
-        u16::try_from(duration.as_micros())
-            .map_err(|_| EspRmtTxBusError::Encode(RmtEncodeError::PulseTooLong))
+    fn ensure_finishable<E, const SYMBOLS: usize>(
+        half_pulses: usize,
+    ) -> Result<(), EspRmtTxBusError<E>> {
+        if rmt_symbols_for_half_pulses(half_pulses) <= SYMBOLS {
+            Ok(())
+        } else {
+            Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
+        }
     }
 
+    fn rmt_ticks_from_duration(duration: Duration) -> u64 {
+        duration.as_micros()
+    }
+
+    /// Push-pull single-driver TX configuration for line probes and standalone
+    /// waveform captures. Shared SDI-12 buses should use
+    /// [`tx_open_drain_channel_config`] so released marking is not an active
+    /// contention source.
     pub fn tx_channel_config() -> TxChannelConfig {
+        tx_push_pull_probe_channel_config()
+    }
+
+    pub fn tx_push_pull_probe_channel_config() -> TxChannelConfig {
         TxChannelConfig::default()
             .with_clk_divider(1)
             .with_idle_output(false)
@@ -1485,6 +1640,99 @@ mod frame_mode_tests {
         .unwrap_err();
 
         assert_eq!(error, RmtEncodeError::BufferTooSmall);
+    }
+
+    #[test]
+    fn rmt_symbol_capacity_helpers_size_ascii_and_reject_giant_binary_as_single_tx() {
+        const SMOKE_SAFE_SYMBOLS: usize = 512;
+
+        assert_eq!(rmt_symbols_for_payload_bytes(0), 1);
+        assert_eq!(rmt_symbols_for_recorder_command_bytes(2), 12);
+        assert!(
+            rmt_symbols_for_sensor_response_bytes(sdi12_core::MAX_METADATA_RESPONSE_CHARS)
+                <= SMOKE_SAFE_SYMBOLS
+        );
+        assert!(
+            rmt_symbols_for_sensor_response_bytes(sdi12_core::MAX_HIGH_VOLUME_BINARY_PAYLOAD)
+                > SMOKE_SAFE_SYMBOLS
+        );
+    }
+
+    #[test]
+    fn rmt_symbol_encoder_splits_pulses_longer_than_one_rmt_half() {
+        let mut symbols = [RmtSymbol::END; 4];
+        let count = {
+            let mut encoder =
+                RmtSymbolEncoder::new(RmtLineLevels::ACTIVE_HIGH_MARKING, &mut symbols);
+            encoder
+                .append_state_ticks(
+                    sdi12_bus::LineState::Spacing,
+                    u64::from(ESP_RMT_MAX_PULSE_TICKS) + 5,
+                )
+                .unwrap();
+            encoder.finish().unwrap()
+        };
+
+        assert_eq!(count, 2);
+        assert_eq!(
+            symbols[0],
+            RmtSymbol::new(RmtLevel::Low, ESP_RMT_MAX_PULSE_TICKS, RmtLevel::Low, 5,)
+        );
+        assert_eq!(symbols[1], RmtSymbol::END);
+    }
+
+    #[test]
+    fn rmt_symbol_encoder_rolls_back_failed_byte_append() {
+        let mut symbols = [RmtSymbol::END; 2];
+        let error = {
+            let mut encoder =
+                RmtSymbolEncoder::new(RmtLineLevels::ACTIVE_HIGH_MARKING, &mut symbols);
+            encoder
+                .append_state(sdi12_bus::LineState::Marking, 100)
+                .unwrap();
+            let error = encoder
+                .append_byte(sdi12_bus::FrameMode::Binary8N1, 0x55)
+                .unwrap_err();
+            assert_eq!(encoder.half_pulses(), 1);
+            error
+        };
+
+        assert_eq!(error, RmtEncodeError::BufferTooSmall);
+        assert_eq!(
+            symbols[0],
+            RmtSymbol::new(RmtLevel::High, 100, RmtLevel::Low, 0)
+        );
+        assert_eq!(symbols[1], RmtSymbol::END);
+    }
+
+    #[test]
+    fn rmt_symbol_encoder_never_accepts_an_unfinishable_append() {
+        let mut symbols = [RmtSymbol::END; 6];
+        let (first_count, second_error) = {
+            let mut encoder =
+                RmtSymbolEncoder::new(RmtLineLevels::ACTIVE_HIGH_MARKING, &mut symbols);
+            encoder
+                .append_byte(sdi12_bus::FrameMode::Binary8N1, 0x55)
+                .unwrap();
+            let first_count = encoder.half_pulses();
+            let second_error = encoder
+                .append_byte(sdi12_bus::FrameMode::Binary8N1, 0xaa)
+                .unwrap_err();
+            assert_eq!(encoder.half_pulses(), first_count);
+            (first_count, second_error)
+        };
+
+        assert_eq!(first_count, 10);
+        assert_eq!(second_error, RmtEncodeError::BufferTooSmall);
+        let count = RmtSymbolEncoder::resume(
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+            &mut symbols,
+            first_count,
+        )
+        .finish()
+        .unwrap();
+        assert_eq!(count, symbols.len());
+        assert!(symbols[count - 1].is_end_marker());
     }
 
     fn collect_halves<const N: usize>(symbols: &[RmtSymbol]) -> heapless::Vec<RmtHalfPulse, N> {
