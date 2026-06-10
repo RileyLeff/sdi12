@@ -33,6 +33,9 @@ esp-backtrace = { workspace = true, features = [
     "panic-handler",
     "println",
 ] }
+esp-bootloader-esp-idf = { workspace = true, features = [
+    "esp32s3",
+] }
 esp-hal = { workspace = true, features = [
     "esp32s3",
     "exception-handler",

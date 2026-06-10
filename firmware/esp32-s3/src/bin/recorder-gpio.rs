@@ -2,6 +2,9 @@
 #![cfg_attr(all(target_arch = "xtensa", feature = "esp32s3"), no_main)]
 
 #[cfg(all(target_arch = "xtensa", feature = "esp32s3"))]
+esp_bootloader_esp_idf::esp_app_desc!();
+
+#[cfg(all(target_arch = "xtensa", feature = "esp32s3"))]
 mod firmware {
     use esp_backtrace as _;
     use esp_hal::{
