@@ -313,6 +313,14 @@ impl RmtLineLevels {
             sdi12_bus::LineState::Spacing => self.spacing,
         }
     }
+
+    pub const fn state_for_level(self, level: RmtLevel) -> sdi12_bus::LineState {
+        if level.is_high() == self.marking.is_high() {
+            sdi12_bus::LineState::Marking
+        } else {
+            sdi12_bus::LineState::Spacing
+        }
+    }
 }
 
 impl Default for RmtLineLevels {
@@ -656,6 +664,154 @@ pub fn encode_sensor_response_symbols(
     )?;
     encoder.append_bytes(mode, response)?;
     encoder.finish()
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct EdgeRun {
+    pub state: sdi12_bus::LineState,
+    pub duration: sdi12_bus::Duration,
+}
+
+impl EdgeRun {
+    pub const fn new(state: sdi12_bus::LineState, duration: sdi12_bus::Duration) -> Self {
+        Self { state, duration }
+    }
+
+    pub const fn from_rmt_half(
+        levels: RmtLineLevels,
+        half: RmtHalfPulse,
+        tick_micros: u64,
+    ) -> Self {
+        Self {
+            state: levels.state_for_level(half.level),
+            duration: sdi12_bus::Duration::from_micros(
+                (half.ticks as u64).saturating_mul(tick_micros),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum EdgeDecodeError<E> {
+    Emit(E),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct EdgeDecoder {
+    mode: sdi12_bus::FrameMode,
+}
+
+impl EdgeDecoder {
+    pub const fn new(mode: sdi12_bus::FrameMode) -> Self {
+        Self { mode }
+    }
+
+    pub const fn frame_mode(&self) -> sdi12_bus::FrameMode {
+        self.mode
+    }
+
+    pub fn set_frame_mode(&mut self, mode: sdi12_bus::FrameMode) {
+        self.mode = mode;
+    }
+
+    pub fn decode_runs<E>(
+        &self,
+        runs: &[EdgeRun],
+        mut emit: impl FnMut(sdi12_bus::BusEvent) -> Result<(), E>,
+    ) -> Result<(), EdgeDecodeError<E>> {
+        let mut cursor = 0u64;
+        let mut previous = sdi12_bus::LineState::Marking;
+        let mut next_frame_start = 0u64;
+
+        for run in runs {
+            let run_start = cursor;
+            cursor = cursor.saturating_add(run.duration.as_micros());
+
+            if run.state == sdi12_bus::LineState::Spacing
+                && run.duration >= sdi12_bus::BREAK_RECOGNIZE_ALWAYS
+            {
+                emit(sdi12_bus::BusEvent::Break(run.duration)).map_err(EdgeDecodeError::Emit)?;
+            }
+
+            if previous == sdi12_bus::LineState::Marking
+                && run.state == sdi12_bus::LineState::Spacing
+                && run_start >= next_frame_start
+                && run.duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS
+            {
+                if let Some(event) = decode_frame_at(self.mode, runs, run_start) {
+                    emit(event).map_err(EdgeDecodeError::Emit)?;
+                    next_frame_start = run_start.saturating_add(frame_duration_us(self.mode));
+                }
+            }
+
+            previous = run.state;
+        }
+
+        Ok(())
+    }
+}
+
+fn decode_frame_at(
+    mode: sdi12_bus::FrameMode,
+    runs: &[EdgeRun],
+    start_us: u64,
+) -> Option<sdi12_bus::BusEvent> {
+    if sample_bit(runs, start_us, 0)? != sdi12_bus::LineState::Spacing {
+        return None;
+    }
+
+    let data_bits = match mode {
+        sdi12_bus::FrameMode::Ascii7E1 => 7,
+        sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => 8,
+    };
+    let mut byte = 0u8;
+    for bit in 0..data_bits {
+        if sample_bit(runs, start_us, bit + 1)? == sdi12_bus::LineState::Marking {
+            byte |= 1 << bit;
+        }
+    }
+
+    match mode {
+        sdi12_bus::FrameMode::Ascii7E1 => {
+            let parity = sample_bit(runs, start_us, 8)? == sdi12_bus::LineState::Marking;
+            if parity != (byte.count_ones() % 2 != 0) {
+                return Some(sdi12_bus::BusEvent::ParityError);
+            }
+            if sample_bit(runs, start_us, 9)? != sdi12_bus::LineState::Marking {
+                return Some(sdi12_bus::BusEvent::FramingError);
+            }
+        }
+        sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => {
+            if sample_bit(runs, start_us, 9)? != sdi12_bus::LineState::Marking {
+                return Some(sdi12_bus::BusEvent::FramingError);
+            }
+        }
+    }
+
+    Some(sdi12_bus::BusEvent::Byte(byte))
+}
+
+fn sample_bit(runs: &[EdgeRun], start_us: u64, bit_index: u8) -> Option<sdi12_bus::LineState> {
+    let sample_at = start_us
+        .saturating_add(sdi12_bus::BIT_TIME_US / 2)
+        .saturating_add(u64::from(bit_index).saturating_mul(sdi12_bus::BIT_TIME_US));
+    sample_state_at(runs, sample_at)
+}
+
+fn sample_state_at(runs: &[EdgeRun], sample_at: u64) -> Option<sdi12_bus::LineState> {
+    let mut cursor = 0u64;
+    for run in runs {
+        let next = cursor.saturating_add(run.duration.as_micros());
+        if sample_at < next {
+            return Some(run.state);
+        }
+        cursor = next;
+    }
+    None
+}
+
+fn frame_duration_us(_mode: sdi12_bus::FrameMode) -> u64 {
+    sdi12_bus::BIT_TIME_US.saturating_mul(10)
 }
 
 #[cfg(all(
@@ -1911,6 +2067,96 @@ mod frame_mode_tests {
         assert!(symbols[count - 1].is_end_marker());
     }
 
+    #[test]
+    fn edge_decoder_decodes_ascii_7e1_byte_runs() {
+        let mut runs = heapless::Vec::<EdgeRun, 64>::new();
+        push_line_bits(&mut runs, sdi12_bus::LineState::Marking, 3);
+        push_ascii_frame(&mut runs, b'0', None);
+        push_ascii_frame(&mut runs, b'!', None);
+
+        let events = decode_events(sdi12_bus::FrameMode::Ascii7E1, runs.as_slice());
+
+        assert_eq!(
+            events.as_slice(),
+            &[
+                sdi12_bus::BusEvent::Byte(b'0'),
+                sdi12_bus::BusEvent::Byte(b'!')
+            ]
+        );
+    }
+
+    #[test]
+    fn edge_decoder_reports_ascii_parity_and_framing_errors() {
+        let mut parity_runs = heapless::Vec::<EdgeRun, 32>::new();
+        push_ascii_frame(&mut parity_runs, b'0', Some(true));
+
+        let parity_events = decode_events(sdi12_bus::FrameMode::Ascii7E1, parity_runs.as_slice());
+        assert_eq!(
+            parity_events.as_slice(),
+            &[sdi12_bus::BusEvent::ParityError]
+        );
+
+        let mut framing_runs = heapless::Vec::<EdgeRun, 32>::new();
+        push_ascii_frame_without_stop(&mut framing_runs, b'0');
+
+        let framing_events = decode_events(sdi12_bus::FrameMode::Ascii7E1, framing_runs.as_slice());
+        assert_eq!(
+            framing_events.as_slice(),
+            &[sdi12_bus::BusEvent::FramingError]
+        );
+    }
+
+    #[test]
+    fn edge_decoder_reports_break_without_decoding_it_as_a_byte() {
+        let mut runs = heapless::Vec::<EdgeRun, 64>::new();
+        push_run(
+            &mut runs,
+            sdi12_bus::LineState::Spacing,
+            sdi12_bus::BREAK_RECOGNIZE_ALWAYS,
+        );
+        push_line_bits(&mut runs, sdi12_bus::LineState::Marking, 12);
+        push_ascii_frame(&mut runs, b'?', None);
+
+        let events = decode_events(sdi12_bus::FrameMode::Ascii7E1, runs.as_slice());
+
+        assert_eq!(
+            events.as_slice(),
+            &[
+                sdi12_bus::BusEvent::Break(sdi12_bus::BREAK_RECOGNIZE_ALWAYS),
+                sdi12_bus::BusEvent::Byte(b'?')
+            ]
+        );
+    }
+
+    #[test]
+    fn edge_decoder_decodes_binary_8n1_runs() {
+        let mut runs = heapless::Vec::<EdgeRun, 64>::new();
+        push_binary_frame(&mut runs, 0x00);
+        push_binary_frame(&mut runs, 0xff);
+
+        let events = decode_events(sdi12_bus::FrameMode::Binary8N1, runs.as_slice());
+
+        assert_eq!(
+            events.as_slice(),
+            &[
+                sdi12_bus::BusEvent::Byte(0x00),
+                sdi12_bus::BusEvent::Byte(0xff)
+            ]
+        );
+    }
+
+    #[test]
+    fn edge_runs_convert_from_rmt_levels_with_mapping() {
+        let run = EdgeRun::from_rmt_half(
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+            RmtHalfPulse::new(RmtLevel::Low, 17),
+            ESP_RMT_TICK_US.into(),
+        );
+
+        assert_eq!(run.state, sdi12_bus::LineState::Spacing);
+        assert_eq!(run.duration, sdi12_bus::Duration::from_micros(17));
+    }
+
     fn collect_halves<const N: usize>(symbols: &[RmtSymbol]) -> heapless::Vec<RmtHalfPulse, N> {
         let mut halves = heapless::Vec::new();
         for symbol in symbols {
@@ -1928,5 +2174,85 @@ mod frame_mode_tests {
                 .unwrap();
         }
         halves
+    }
+
+    fn decode_events(
+        mode: sdi12_bus::FrameMode,
+        runs: &[EdgeRun],
+    ) -> heapless::Vec<sdi12_bus::BusEvent, 16> {
+        let mut events = heapless::Vec::new();
+        EdgeDecoder::new(mode)
+            .decode_runs(runs, |event| events.push(event).map_err(|_| ()))
+            .unwrap();
+        events
+    }
+
+    fn push_ascii_frame<const N: usize>(
+        runs: &mut heapless::Vec<EdgeRun, N>,
+        byte: u8,
+        parity_override: Option<bool>,
+    ) {
+        push_line_bits(runs, sdi12_bus::LineState::Spacing, 1);
+        for bit in 0..7 {
+            push_bit(runs, byte & (1 << bit) != 0);
+        }
+        let parity = parity_override.unwrap_or(byte.count_ones() % 2 != 0);
+        push_bit(runs, parity);
+        push_line_bits(runs, sdi12_bus::LineState::Marking, 1);
+    }
+
+    fn push_ascii_frame_without_stop<const N: usize>(
+        runs: &mut heapless::Vec<EdgeRun, N>,
+        byte: u8,
+    ) {
+        push_line_bits(runs, sdi12_bus::LineState::Spacing, 1);
+        for bit in 0..7 {
+            push_bit(runs, byte & (1 << bit) != 0);
+        }
+        push_bit(runs, byte.count_ones() % 2 != 0);
+        push_line_bits(runs, sdi12_bus::LineState::Spacing, 1);
+    }
+
+    fn push_binary_frame<const N: usize>(runs: &mut heapless::Vec<EdgeRun, N>, byte: u8) {
+        push_line_bits(runs, sdi12_bus::LineState::Spacing, 1);
+        for bit in 0..8 {
+            push_bit(runs, byte & (1 << bit) != 0);
+        }
+        push_line_bits(runs, sdi12_bus::LineState::Marking, 1);
+    }
+
+    fn push_bit<const N: usize>(runs: &mut heapless::Vec<EdgeRun, N>, bit: bool) {
+        let state = if bit {
+            sdi12_bus::LineState::Marking
+        } else {
+            sdi12_bus::LineState::Spacing
+        };
+        push_line_bits(runs, state, 1);
+    }
+
+    fn push_line_bits<const N: usize>(
+        runs: &mut heapless::Vec<EdgeRun, N>,
+        state: sdi12_bus::LineState,
+        bits: u64,
+    ) {
+        push_run(
+            runs,
+            state,
+            sdi12_bus::Duration::from_micros(bits.saturating_mul(sdi12_bus::BIT_TIME_US)),
+        );
+    }
+
+    fn push_run<const N: usize>(
+        runs: &mut heapless::Vec<EdgeRun, N>,
+        state: sdi12_bus::LineState,
+        duration: sdi12_bus::Duration,
+    ) {
+        if let Some(last) = runs.last_mut()
+            && last.state == state
+        {
+            last.duration = last.duration.saturating_add(duration);
+            return;
+        }
+        runs.push(EdgeRun::new(state, duration)).unwrap();
     }
 }
