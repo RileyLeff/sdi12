@@ -42,6 +42,16 @@ the response-direction wiring before drawing further conclusions about
 alive; the suspect path is sensor GPIO4 transmit-to-node and recorder GPIO5
 receive tap-to-node.
 
+Next bench order:
+
+1. `sensor-rmt-tx` plus `rmt-tx-line-probe`; require response edges on recorder
+   GPIO5.
+2. `sensor-rmt-tx` plus `recorder-rmt-tx`; require `attempted=9 succeeded=9
+   skipped=0`.
+3. `sensor-rmt-tx` plus `recorder-rmt-uart-rx`; require the same full-smoke
+   summary.
+4. If only UART RX fails, use `uart-rx-probe` for raw UART events from GPIO5.
+
 Full `esp-hal` RMT RX remains deferred. The host-tested edge decoder is the
 right protocol foundation, but the current highest-value ESP receive paths are
 GPIO RX and UART RX once the receive tap is physically observable again.

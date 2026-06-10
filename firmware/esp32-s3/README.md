@@ -24,6 +24,10 @@ RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-uart-rx
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-tx-line-probe
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-rx-probe
 ```
 
 ## Pins
@@ -104,6 +108,38 @@ node through its series resistor, and recorder GPIO5 must tap that same node.
 `uart-rx-probe` is a raw diagnostic for this path. It sends `?!` with RMT on
 GPIO4, clears local UART echo/error state, and prints raw UART RX events from
 GPIO5.
+
+## Response-Path Recovery
+
+Use this sequence after rewiring or bumping the bench harness. Replace the port
+names with the two Espressif USB/JTAG serial devices shown by
+`espflash board-info`.
+
+```sh
+espflash flash --port /dev/cu.usbmodem2101 target/xtensa-esp32s3-none-elf/release/sensor-rmt-tx
+espflash flash --port /dev/cu.usbmodem201101 target/xtensa-esp32s3-none-elf/release/rmt-tx-line-probe
+espflash monitor --port /dev/cu.usbmodem2101
+espflash monitor --port /dev/cu.usbmodem201101
+```
+
+Reset both monitors with `Ctrl-R`. The sensor should log `rmt-tx sensor:
+responded`, and the line probe should print response edges on recorder GPIO5
+after transmitting `?!`. If the sensor responds but the probe reports
+`changes=0`, keep fixing the response-direction wiring before running recorder
+smokes.
+
+After the line probe sees response edges, flash the known-good GPIO receive
+recorder:
+
+```sh
+espflash flash --port /dev/cu.usbmodem201101 target/xtensa-esp32s3-none-elf/release/recorder-rmt-tx
+espflash monitor --port /dev/cu.usbmodem201101
+```
+
+The expected full-smoke summary is `attempted=9 succeeded=9 skipped=0`. Once
+that passes again on the current harness, flash `recorder-rmt-uart-rx` on the
+same recorder-side board and repeat the monitor flow. Use `uart-rx-probe` only
+when `recorder-rmt-uart-rx` fails after the line probe and GPIO recorder pass.
 
 ## Full RMT RX Decision
 

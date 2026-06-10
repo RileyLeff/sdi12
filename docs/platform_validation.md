@@ -485,6 +485,8 @@ Current confidence:
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-tx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-uart-rx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-tx-line-probe
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-rx-probe
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
@@ -524,6 +526,11 @@ Resume criteria:
   `rmt-tx-line-probe` saw no response edges on recorder GPIO5 while the sensor
   logged responses, and the known-good `recorder-rmt-tx` path also failed with
   `NoResponse` on the same wiring.
+- Recovery order for that blocker: first run `sensor-rmt-tx` plus
+  `rmt-tx-line-probe` and require response edges on recorder GPIO5; then rerun
+  `recorder-rmt-tx` and require `attempted=9 succeeded=9 skipped=0`; only then
+  rerun `recorder-rmt-uart-rx`. Use `uart-rx-probe` if UART RX fails after the
+  line probe and GPIO recorder both pass.
 - Defer a full `esp-hal` RMT RX hardware adapter until after UART RX tap bench
   validation. The host-tested edge decoder is the protocol foundation, but a
   real RMT RX adapter still needs a capture lifecycle, finite-buffer policy, and

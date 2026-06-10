@@ -83,3 +83,16 @@ and recorder GPIO5 must tap that same node. The expected quick check is
 `rmt-tx-line-probe`: after it transmits `?!`, recorder GPIO5 should show
 response edges from the sensor before either `recorder-rmt-tx` or
 `recorder-rmt-uart-rx` can produce meaningful smoke evidence.
+
+Bench recovery order:
+
+1. Flash `sensor-rmt-tx` on the sensor-side board and `rmt-tx-line-probe` on the
+   recorder-side board.
+2. Reset both monitors. Require the sensor to log `responded` and the line
+   probe to show response edges on recorder GPIO5.
+3. Flash `recorder-rmt-tx` on the recorder-side board and require the full smoke
+   summary `attempted=9 succeeded=9 skipped=0`.
+4. Flash `recorder-rmt-uart-rx` on the same recorder-side board and require the
+   same full smoke summary.
+5. If UART RX fails only after the line probe and GPIO recorder pass, flash
+   `uart-rx-probe` to inspect raw UART events from GPIO5.
