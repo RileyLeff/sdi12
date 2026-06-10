@@ -81,23 +81,35 @@ mod firmware {
             DATA_PIN
         );
 
-        match run_recorder_smoke(&mut recorder, options, &mut buffer, &mut observer) {
-            Ok(summary) => {
-                println!(
-                    "ESP32-S3 GPIO recorder smoke passed: attempted={} succeeded={} skipped={}",
-                    summary.attempted, summary.succeeded, summary.skipped
-                );
-                log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
-            }
-            Err(_error) => {
-                println!("ESP32-S3 GPIO recorder smoke failed; correlate with scope capture");
-                log_evidence_report(&recorder_case, command_sequence.as_str(), None);
+        let mut round: u32 = 0;
+        loop {
+            round = round.wrapping_add(1);
+            buffer.clear();
+            wait_with_countdown("next ESP32-S3 GPIO recorder smoke", 5);
+            println!("ESP32-S3 GPIO recorder smoke round {}", round);
+            match run_recorder_smoke(&mut recorder, options, &mut buffer, &mut observer) {
+                Ok(summary) => {
+                    println!(
+                        "ESP32-S3 GPIO recorder smoke passed: attempted={} succeeded={} skipped={}",
+                        summary.attempted, summary.succeeded, summary.skipped
+                    );
+                    log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
+                }
+                Err(_error) => {
+                    println!("ESP32-S3 GPIO recorder smoke failed; correlate with scope capture");
+                    log_evidence_report(&recorder_case, command_sequence.as_str(), None);
+                }
             }
         }
+    }
 
-        loop {
+    fn wait_with_countdown(label: &str, seconds: u64) {
+        let mut remaining = seconds;
+        while remaining > 0 {
+            println!("{} in {}s", label, remaining);
             let delay_start = Instant::now();
-            while delay_start.elapsed() < Duration::from_secs(5) {}
+            while delay_start.elapsed() < Duration::from_secs(1) {}
+            remaining -= 1;
         }
     }
 
