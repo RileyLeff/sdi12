@@ -20,7 +20,6 @@ mod firmware {
         gpio::{Level, Pull},
         peripherals,
     };
-    use embassy_time::Timer;
     use heapless::{String, Vec};
     #[cfg(feature = "usb-supervision")]
     use sdi12_adapter_embassy_rp::usb_supervision;
@@ -137,8 +136,6 @@ mod firmware {
                     supervise(format_args!("GPIO sensor serve failed"));
                 }
             }
-
-            Timer::after_millis(1).await;
         }
     }
 

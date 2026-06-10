@@ -18,7 +18,6 @@ mod firmware {
         bind_interrupts, peripherals,
         pio::{InterruptHandler as PioInterruptHandler, Pio},
     };
-    use embassy_time::Timer;
     use heapless::{String, Vec};
     #[cfg(feature = "usb-supervision")]
     use sdi12_adapter_embassy_rp::usb_supervision;
@@ -150,7 +149,6 @@ mod firmware {
                     ));
                 }
             }
-            Timer::after_millis(1).await;
         }
     }
 

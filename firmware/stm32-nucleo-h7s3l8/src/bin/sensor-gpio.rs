@@ -9,7 +9,6 @@ mod firmware {
     use defmt::{error, info, warn};
     use embassy_executor::Spawner;
     use embassy_stm32::gpio::{Level, Pull, Speed};
-    use embassy_time::Timer;
     use heapless::{String, Vec};
     use sdi12_adapter_embassy_stm32::{
         LevelMapping, Stm32Profile,
@@ -75,20 +74,18 @@ mod firmware {
 
         loop {
             match responder
-                .serve_one::<_, COMMAND_BUFFER_BYTES, ASCII_RESPONSE_BYTES, BINARY_RESPONSE_BYTES>(
-                    &mut bus,
-                ) {
-                Ok(outcome) => {
-                    let no_break_followup = log_outcome("break command", outcome);
-                    if no_break_followup {
-                        log_no_break_followup(&mut responder, &mut bus);
-                    }
-                }
+                .serve_one_with_awake_window::<
+                    _,
+                    COMMAND_BUFFER_BYTES,
+                    ASCII_RESPONSE_BYTES,
+                    BINARY_RESPONSE_BYTES,
+                >(&mut bus)
+            {
+                Ok(outcome) => log_outcome("break command", outcome),
                 Err(_error) => {
                     error!("STM32 GPIO sensor serve failed; correlate with scope capture");
                 }
             }
-            Timer::after_millis(1).await;
         }
     }
 
@@ -125,32 +122,10 @@ mod firmware {
         }
     }
 
-    fn log_no_break_followup(
-        responder: &mut Responder<BringupDemoSensor>,
-        bus: &mut sdi12_adapter_embassy_stm32::embassy_gpio::EmbassyStm32GpioBus<'_>,
-    ) {
-        match responder.serve_one_without_break::<
-            _,
-            COMMAND_BUFFER_BYTES,
-            ASCII_RESPONSE_BYTES,
-            BINARY_RESPONSE_BYTES,
-        >(bus)
-        {
-            Ok(ServeOutcome::NoCommand) => {}
-            Ok(outcome) => {
-                log_outcome("no-break command", outcome);
-            }
-            Err(_error) => {
-                error!("STM32 GPIO sensor no-break serve failed; correlate with scope capture");
-            }
-        }
-    }
-
-    fn log_outcome(prefix: &'static str, outcome: ServeOutcome) -> bool {
+    fn log_outcome(prefix: &'static str, outcome: ServeOutcome) {
         match outcome {
             ServeOutcome::NoBreak => {
                 info!("{=str}: no break detected", prefix);
-                false
             }
             ServeOutcome::IgnoredBreak { duration } => {
                 info!(
@@ -158,31 +133,24 @@ mod firmware {
                     prefix,
                     duration.as_micros()
                 );
-                false
             }
             ServeOutcome::MissingMark { duration: Some(d) } => {
                 info!("{=str}: missing mark, saw {} us", prefix, d.as_micros());
-                false
             }
             ServeOutcome::MissingMark { duration: None } => {
                 info!("{=str}: missing mark", prefix);
-                false
             }
             ServeOutcome::NoCommand => {
                 info!("{=str}: no command", prefix);
-                false
             }
             ServeOutcome::CommandTimeout => {
                 info!("{=str}: command timeout", prefix);
-                false
             }
             ServeOutcome::InvalidCommand(_error) => {
                 info!("{=str}: invalid command", prefix);
-                false
             }
             ServeOutcome::IgnoredCommand => {
                 info!("{=str}: ignored command", prefix);
-                false
             }
             ServeOutcome::AddressChangeQuiet { until } => {
                 info!(
@@ -190,16 +158,12 @@ mod firmware {
                     prefix,
                     until.as_micros()
                 );
-                false
             }
             ServeOutcome::LowPowerIdle { duration } => {
                 info!("{=str}: low-power idle {} us", prefix, duration.as_micros());
-                false
             }
             ServeOutcome::Responded { action } => {
-                let no_break_followup = action.opens_no_break_data_window();
                 log_response_action(prefix, action);
-                no_break_followup
             }
         }
     }

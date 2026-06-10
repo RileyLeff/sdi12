@@ -470,34 +470,47 @@ where
         state: LineState,
         timeout: Duration,
     ) -> Result<Option<Duration>, Error<L::Error>> {
-        let deadline = self.timer.now().saturating_add(timeout);
-        loop {
-            if self.line.sample().map_err(Error::Line)? == state {
-                break;
+        let wait_started_at = self.timer.now();
+        let deadline = wait_started_at.saturating_add(timeout);
+        let mut previous_sample_at = wait_started_at;
+        let mut sample_at = wait_started_at;
+
+        if self.line.sample().map_err(Error::Line)? != state {
+            loop {
+                let now = self.timer.now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                self.timer.delay(duration_min(
+                    self.poll_interval,
+                    deadline.saturating_sub(now),
+                ));
+                sample_at = self.timer.now();
+                if self.line.sample().map_err(Error::Line)? == state {
+                    break;
+                }
+                previous_sample_at = sample_at;
             }
-            let now = self.timer.now();
-            if now >= deadline {
-                return Ok(None);
-            }
-            self.timer.delay(duration_min(
-                self.poll_interval,
-                deadline.saturating_sub(now),
-            ));
         }
 
-        let start = self.timer.now();
+        let run_started_at = estimate_transition_midpoint(previous_sample_at, sample_at);
+        let mut last_state_sample_at = sample_at;
+
         loop {
             let now = self.timer.now();
             if now >= deadline {
-                return Ok(Some(now.saturating_sub(start)));
-            }
-            if self.line.sample().map_err(Error::Line)? != state {
-                return Ok(Some(now.saturating_sub(start)));
+                return Ok(Some(deadline.saturating_sub(run_started_at)));
             }
             self.timer.delay(duration_min(
                 self.poll_interval,
                 deadline.saturating_sub(now),
             ));
+            let sample_at = self.timer.now();
+            if self.line.sample().map_err(Error::Line)? != state {
+                let run_ended_at = estimate_transition_midpoint(last_state_sample_at, sample_at);
+                return Ok(Some(run_ended_at.saturating_sub(run_started_at)));
+            }
+            last_state_sample_at = sample_at;
         }
     }
 }
@@ -511,6 +524,12 @@ fn bit_center(start_edge: Duration, bit_index: u64) -> Duration {
         bit_index
             .saturating_mul(BIT_TIME_US)
             .saturating_add(HALF_BIT_US),
+    ))
+}
+
+fn estimate_transition_midpoint(before: Duration, after: Duration) -> Duration {
+    before.saturating_add(Duration::from_micros(
+        after.saturating_sub(before).as_micros() / 2,
     ))
 }
 
@@ -821,7 +840,7 @@ mod tests {
         bus.set_poll_interval(Duration::from_millis(1));
         assert_eq!(
             bus.wait_for_break(Duration::from_millis(20)).unwrap(),
-            Some(Duration::from_millis(2))
+            Some(Duration::from_millis(3))
         );
 
         let idle_samples = [
@@ -836,7 +855,7 @@ mod tests {
         bus.set_poll_interval(Duration::from_millis(1));
         assert_eq!(
             bus.wait_for_idle(Duration::from_millis(20)).unwrap(),
-            Some(Duration::from_millis(2))
+            Some(Duration::from_millis(3))
         );
     }
 
