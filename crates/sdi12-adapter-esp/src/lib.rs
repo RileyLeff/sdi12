@@ -6,6 +6,15 @@
 //! support. It records compile-checked target profiles and validation steps
 //! without claiming that a generic ESP UART or RMT channel is already a
 //! compliant SDI-12 bus.
+//!
+//! Current ESP32-S3 status:
+//! - GPIO bitbang recorder/sensor: owned-board protocol smoke passed.
+//! - RMT-TX/GPIO-RX recorder/sensor: owned-board protocol smoke passed on the
+//!   rev B open-drain pull-up harness.
+//! - RMT-TX/UART-RX recorder: target-builds and is ready for owned-board smoke,
+//!   but is not bench-passed yet.
+//! - Edge-stream decoding: host-tested protocol foundation for future RMT RX,
+//!   not a hardware RMT RX adapter yet.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -406,6 +415,14 @@ pub const fn rmt_symbols_for_sensor_response_bytes(response_bytes: usize) -> usi
         ESP_RMT_SENSOR_RESPONSE_PREFIX_HALF_PULSES
             .saturating_add(response_bytes.saturating_mul(ESP_RMT_BYTE_HALF_PULSES)),
     )
+}
+
+pub const fn rmt_max_finishable_half_pulses(symbols: usize) -> usize {
+    symbols.saturating_sub(1).saturating_mul(2)
+}
+
+pub const fn rmt_max_state_ticks_for_symbols(symbols: usize) -> u64 {
+    (rmt_max_finishable_half_pulses(symbols) as u64).saturating_mul(ESP_RMT_MAX_PULSE_TICKS as u64)
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1040,7 +1057,7 @@ pub mod esp_hal_rmt {
     use super::{
         ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
         ESP_RMT_RECORDER_BREAK_TICKS, RmtEncodeError, RmtLevel, RmtLineLevels, RmtSymbol,
-        RmtSymbolEncoder, rmt_symbols_for_half_pulses,
+        RmtSymbolEncoder, rmt_max_state_ticks_for_symbols, rmt_symbols_for_half_pulses,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1150,6 +1167,44 @@ pub mod esp_hal_rmt {
             encoder.append_state_ticks(state, rmt_ticks_from_duration(duration))?;
             ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
             self.half_pulses = encoder.half_pulses();
+            Ok(true)
+        }
+
+        fn append_pending_state_chunked(
+            &mut self,
+            duration: Duration,
+        ) -> Result<bool, EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            if self.pending_drive.is_none() {
+                return Ok(false);
+            }
+
+            let max_chunk_ticks = rmt_max_state_ticks_for_symbols(SYMBOLS);
+            if max_chunk_ticks == 0 {
+                return Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall));
+            }
+
+            let mut remaining = duration.as_micros();
+            while remaining > 0 {
+                let chunk = remaining.min(max_chunk_ticks);
+                match self.append_pending_state(Duration::from_micros(chunk)) {
+                    Ok(true) => {
+                        remaining -= chunk;
+                        if remaining > 0 {
+                            self.flush()?;
+                        }
+                    }
+                    Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
+                        if self.half_pulses > 0 =>
+                    {
+                        self.flush()?;
+                    }
+                    Err(error) => return Err(error),
+                    Ok(false) => return Ok(false),
+                }
+            }
             Ok(true)
         }
 
@@ -1277,18 +1332,8 @@ pub mod esp_hal_rmt {
         R: Delay,
     {
         fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
-            match self.append_pending_state(duration) {
+            match self.append_pending_state_chunked(duration) {
                 Ok(true) => Ok(()),
-                Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
-                    if self.half_pulses > 0 =>
-                {
-                    self.flush()?;
-                    if self.append_pending_state(duration)? {
-                        Ok(())
-                    } else {
-                        self.inner.delay(duration).map_err(EspRmtTxBusError::Inner)
-                    }
-                }
                 Err(error) => Err(error),
                 Ok(false) => self.inner.delay(duration).map_err(EspRmtTxBusError::Inner),
             }
@@ -1980,6 +2025,11 @@ mod frame_mode_tests {
 
         assert_eq!(rmt_symbols_for_payload_bytes(0), 1);
         assert_eq!(rmt_symbols_for_recorder_command_bytes(2), 12);
+        assert_eq!(rmt_max_finishable_half_pulses(6), 10);
+        assert_eq!(
+            rmt_max_state_ticks_for_symbols(6),
+            10 * u64::from(ESP_RMT_MAX_PULSE_TICKS)
+        );
         assert!(
             rmt_symbols_for_sensor_response_bytes(sdi12_core::MAX_METADATA_RESPONSE_CHARS)
                 <= SMOKE_SAFE_SYMBOLS
