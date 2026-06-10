@@ -26,7 +26,7 @@ mod firmware {
     use sdi12_adapter_embassy_rp::usb_supervision;
     use sdi12_adapter_embassy_rp::{
         LevelMapping, RpBoard, RpGpioProfile,
-        embassy_gpio::{EmbassyRpGpioBus, ReleaseMode, gpio_bitbang_bus},
+        embassy_gpio::{ReleaseMode, gpio_bitbang_bus},
     };
     use sdi12_bringup::{
         BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY, BringupDemoSensor,
@@ -124,15 +124,14 @@ mod firmware {
 
         loop {
             match responder
-                .serve_one::<_, COMMAND_BUFFER_BYTES, ASCII_RESPONSE_BYTES, BINARY_RESPONSE_BYTES>(
-                    &mut bus,
-                ) {
-                Ok(outcome) => {
-                    let no_break_followup = log_outcome("break command", outcome);
-                    if no_break_followup {
-                        log_no_break_followup(&mut responder, &mut bus);
-                    }
-                }
+                .serve_one_with_awake_window::<
+                    _,
+                    COMMAND_BUFFER_BYTES,
+                    ASCII_RESPONSE_BYTES,
+                    BINARY_RESPONSE_BYTES,
+                >(&mut bus)
+            {
+                Ok(outcome) => log_outcome("break command", outcome),
                 Err(_error) => {
                     error!("GPIO sensor serve failed; correlate with scope capture");
                     supervise(format_args!("GPIO sensor serve failed"));
@@ -176,38 +175,15 @@ mod firmware {
         }
     }
 
-    fn log_no_break_followup(
-        responder: &mut Responder<BringupDemoSensor>,
-        bus: &mut EmbassyRpGpioBus<'_>,
-    ) {
-        match responder.serve_one_without_break::<
-            _,
-            COMMAND_BUFFER_BYTES,
-            ASCII_RESPONSE_BYTES,
-            BINARY_RESPONSE_BYTES,
-        >(bus)
-        {
-            Ok(ServeOutcome::NoCommand) => {}
-            Ok(outcome) => {
-                log_outcome("no-break command", outcome);
-            }
-            Err(_error) => {
-                error!("GPIO sensor no-break serve failed; correlate with scope capture");
-                supervise(format_args!("GPIO sensor no-break serve failed"));
-            }
-        }
-    }
-
-    fn log_outcome(prefix: &'static str, outcome: ServeOutcome) -> bool {
+    fn log_outcome(prefix: &'static str, outcome: ServeOutcome) {
         match outcome {
-            ServeOutcome::NoBreak => false,
+            ServeOutcome::NoBreak => {}
             ServeOutcome::IgnoredBreak { duration } => {
                 supervise(format_args!(
                     "{}: ignored short break {} us",
                     prefix,
                     duration.as_micros()
                 ));
-                false
             }
             ServeOutcome::MissingMark { duration: Some(d) } => {
                 supervise(format_args!(
@@ -215,27 +191,21 @@ mod firmware {
                     prefix,
                     d.as_micros()
                 ));
-                false
             }
             ServeOutcome::MissingMark { duration: None } => {
                 supervise(format_args!("{}: missing mark", prefix));
-                false
             }
             ServeOutcome::NoCommand => {
                 supervise(format_args!("{}: no command", prefix));
-                false
             }
             ServeOutcome::CommandTimeout => {
                 supervise(format_args!("{}: command timeout", prefix));
-                false
             }
             ServeOutcome::InvalidCommand(_error) => {
                 supervise(format_args!("{}: invalid command", prefix));
-                false
             }
             ServeOutcome::IgnoredCommand => {
                 supervise(format_args!("{}: ignored command", prefix));
-                false
             }
             ServeOutcome::AddressChangeQuiet { until } => {
                 supervise(format_args!(
@@ -243,7 +213,6 @@ mod firmware {
                     prefix,
                     until.as_micros()
                 ));
-                false
             }
             ServeOutcome::LowPowerIdle { duration } => {
                 supervise(format_args!(
@@ -251,12 +220,9 @@ mod firmware {
                     prefix,
                     duration.as_micros()
                 ));
-                false
             }
             ServeOutcome::Responded { action } => {
-                let no_break_followup = action.opens_no_break_data_window();
                 log_response_action(prefix, action);
-                no_break_followup
             }
         }
     }

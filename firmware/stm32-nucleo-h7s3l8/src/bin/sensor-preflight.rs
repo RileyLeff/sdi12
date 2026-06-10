@@ -1,11 +1,5 @@
-#![cfg_attr(
-    all(target_arch = "arm", feature = "h7s3l8"),
-    no_std
-)]
-#![cfg_attr(
-    all(target_arch = "arm", feature = "h7s3l8"),
-    no_main
-)]
+#![cfg_attr(all(target_arch = "arm", feature = "h7s3l8"), no_std)]
+#![cfg_attr(all(target_arch = "arm", feature = "h7s3l8"), no_main)]
 
 #[cfg(all(target_arch = "arm", feature = "h7s3l8"))]
 mod firmware {

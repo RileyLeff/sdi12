@@ -61,6 +61,10 @@ name = "recorder-gpio"
 path = "src/bin/recorder_gpio.rs"
 
 [[bin]]
+name = "gpio-listen"
+path = "src/bin/gpio_listen.rs"
+
+[[bin]]
 name = "sensor-gpio"
 path = "src/bin/sensor_gpio.rs"
 

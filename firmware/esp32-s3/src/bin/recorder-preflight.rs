@@ -1,22 +1,7 @@
-#![cfg_attr(
-    all(
-        target_arch = "xtensa",
-        feature = "esp32s3"
-    ),
-    no_std
-)]
-#![cfg_attr(
-    all(
-        target_arch = "xtensa",
-        feature = "esp32s3"
-    ),
-    no_main
-)]
+#![cfg_attr(all(target_arch = "xtensa", feature = "esp32s3"), no_std)]
+#![cfg_attr(all(target_arch = "xtensa", feature = "esp32s3"), no_main)]
 
-#[cfg(all(
-    target_arch = "xtensa",
-    feature = "esp32s3"
-))]
+#[cfg(all(target_arch = "xtensa", feature = "esp32s3"))]
 mod firmware {
     use esp_backtrace as _;
     use esp_hal::{
@@ -111,10 +96,7 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "xtensa",
-    feature = "esp32s3"
-)))]
+#[cfg(not(all(target_arch = "xtensa", feature = "esp32s3")))]
 fn main() {
     println!(
         "Build this example for ESP32-S3 with \

@@ -1,22 +1,13 @@
 #![cfg_attr(
-    all(
-        target_arch = "arm",
-        any(feature = "rp2040", feature = "rp235x")
-    ),
+    all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")),
     no_std
 )]
 #![cfg_attr(
-    all(
-        target_arch = "arm",
-        any(feature = "rp2040", feature = "rp235x")
-    ),
+    all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")),
     no_main
 )]
 
-#[cfg(all(
-    target_arch = "arm",
-    any(feature = "rp2040", feature = "rp235x")
-))]
+#[cfg(all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x")))]
 mod firmware {
     use defmt::info;
     use defmt_rtt as _;
@@ -46,10 +37,7 @@ mod firmware {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "arm",
-    any(feature = "rp2040", feature = "rp235x")
-)))]
+#[cfg(not(all(target_arch = "arm", any(feature = "rp2040", feature = "rp235x"))))]
 fn main() {
     println!(
         "Build this example for RP2040/RP235x with \

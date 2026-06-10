@@ -1,11 +1,5 @@
-#![cfg_attr(
-    all(target_arch = "xtensa", feature = "esp32s3"),
-    no_std
-)]
-#![cfg_attr(
-    all(target_arch = "xtensa", feature = "esp32s3"),
-    no_main
-)]
+#![cfg_attr(all(target_arch = "xtensa", feature = "esp32s3"), no_std)]
+#![cfg_attr(all(target_arch = "xtensa", feature = "esp32s3"), no_main)]
 
 #[cfg(all(target_arch = "xtensa", feature = "esp32s3"))]
 mod firmware {

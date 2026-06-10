@@ -38,7 +38,7 @@ mod firmware {
     });
 
     const DATA_PIN: &str = "GP16";
-    const ASCII_PATTERN: &[u8] = b"0I!";
+    const ASCII_PATTERN: &[u8] = b"0\r\nI!";
     const SERIAL_READ_TIMEOUT_MS: u64 = 30;
     const DETECTOR_DRIVE_MS: u64 = 30;
     const DETECTOR_TIMEOUT_MS: u64 = 24;
@@ -141,7 +141,7 @@ mod firmware {
         rx.set_enable(true);
         tx.set_enable(true);
 
-        log(format_args!("serial loopback start pattern=0I!"));
+        log(format_args!("serial loopback start pattern=0<CR><LF>I!"));
         let mut matched = 0u8;
         for expected in ASCII_PATTERN {
             let encoded = match encode_ascii_data_bits(*expected) {

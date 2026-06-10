@@ -29,8 +29,8 @@ mod firmware {
         embassy_gpio::{ReleaseMode, gpio_bitbang_bus},
     };
     use sdi12_bringup::{
-        NoopObserver, RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
-        RecorderSmokeSummary,
+        RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeObserver, RecorderSmokeOptions,
+        RecorderSmokeStep, RecorderSmokeSummary, SmokeSkipReason,
         evidence::{
             BringupEvidence, Counterpart, ElectricalLimitIssue, EvidenceField, RecorderHilCase,
             TimingLimitIssue, write_evidence_report,
@@ -38,6 +38,7 @@ mod firmware {
         recorder::Recorder,
         run_recorder_smoke,
     };
+    use sdi12_bus::{BIT_TIME_US, Duration};
     use sdi12_core::Address;
 
     #[cfg(feature = "usb-supervision")]
@@ -83,20 +84,25 @@ mod firmware {
         );
         let mut command_sequence = String::<RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut buffer = Vec::<u8, SMOKE_BUFFER_BYTES>::new();
-        let bus = gpio_bitbang_bus(
+        let mut bus = gpio_bitbang_bus(
             p.PIN_16,
             LevelMapping::ACTIVE_HIGH_SPACING,
             Level::High,
             ReleaseMode::Input { pull: Pull::None },
         );
+        bus.set_poll_interval(Duration::from_micros(BIT_TIME_US / 8));
         let mut recorder = Recorder::new(bus);
-        let mut observer = NoopObserver;
+        let mut observer = UsbSmokeObserver;
 
         #[cfg(feature = "usb-supervision")]
         if usb_supervision_started {
             info!("waiting for USB CDC host before starting GPIO recorder smoke");
             usb_supervision::wait_host().await;
             info!("USB CDC GPIO recorder supervision connected");
+        }
+        #[cfg(feature = "usb-supervision")]
+        if !usb_supervision_started {
+            error!("USB CDC GPIO recorder supervision did not start; using RTT logs only");
         }
 
         if recorder_case
@@ -143,10 +149,10 @@ mod firmware {
                     ));
                     log_evidence_report(&recorder_case, command_sequence.as_str(), Some(summary));
                 }
-                Err(_error) => {
+                Err(error) => {
                     error!("GPIO recorder smoke attempt {} failed; retrying", attempt);
                     supervise(format_args!(
-                        "GPIO recorder smoke attempt {attempt} failed; retrying"
+                        "GPIO recorder smoke attempt {attempt} failed: {error:?}; retrying"
                     ));
                     log_evidence_report(&recorder_case, command_sequence.as_str(), None);
                 }
@@ -206,6 +212,29 @@ mod firmware {
         #[cfg(feature = "usb-supervision")]
         {
             let _ = usb_supervision::try_log_line(_args);
+        }
+    }
+
+    struct UsbSmokeObserver;
+
+    impl RecorderSmokeObserver for UsbSmokeObserver {
+        fn step_started(&mut self, step: RecorderSmokeStep) {
+            supervise(format_args!("GPIO recorder step started: {}", step.label()));
+        }
+
+        fn step_skipped(&mut self, step: RecorderSmokeStep, reason: SmokeSkipReason) {
+            supervise(format_args!(
+                "GPIO recorder step skipped: {} ({reason:?})",
+                step.label()
+            ));
+        }
+
+        fn address_query(&mut self, actual: Address) {
+            supervise(format_args!("GPIO recorder address query got {actual}"));
+        }
+
+        fn acknowledged(&mut self, address: Address) {
+            supervise(format_args!("GPIO recorder acknowledged {address}"));
         }
     }
 }
