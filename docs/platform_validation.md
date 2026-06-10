@@ -221,38 +221,55 @@ Current confidence:
   ```
 
 - `sdi12-bringup::evidence` and ignored HIL entrypoint tests provide the shared
-  recorder smoke/evidence shape for the first real bench run.
+  recorder smoke/evidence shape for bench runs.
 - `RpPioProfile::recorder_hil_case` and `RpPioProfile::demo_sensor_hil_case`
   create typed recorder/sensor HIL cases from the selected Pico-family profile
   so board firmware does not duplicate evidence metadata or command sequence
   logic.
-- `firmware/rp-pico` includes first flashable Pico-family waveform, recorder,
-  and sensor binaries for RP2040 and RP235x. They use Embassy, PIO0, GP16,
-  PIO0 IRQ0, and RTT logs. The recorder binary runs
-  `sdi12-bringup::run_async_recorder_smoke`; the sensor examples run
-  `sdi12-bringup::BringupDemoSensor` through `sdi12_sensor::AsyncResponder`.
-  Both binaries render the shared evidence report over RTT so the first board
-  run lists the remaining missing fields and measured-limit evidence before any
-  hardware-validation claim is made.
-  The recorder and sensor binaries can additionally enable `usb-supervision` to
-  start an Embassy USB CDC serial log and wait for
-  a host connection before the smoke sequence or demo-sensor loop begins.
-- No target hardware timing capture is in the workspace yet; detector arming
-  state, IRQ flag allocation, compact-detector no-abort behavior,
-  stop-bit/framing margins, response first-byte latency, line release, and
-  detector thresholds must be measured on hardware before claiming RP responder
-  validation. The current responder detector reports the configured threshold as
-  the detected duration until richer hardware timestamping is added.
+- `firmware/rp-pico` includes flashable Pico-family waveform, PIO recorder, PIO
+  sensor, GPIO recorder, and GPIO sensor binaries for RP2040 and RP235x. They
+  use Embassy, GP16, and RTT logs. The PIO binaries use PIO0 and PIO0 IRQ0; the
+  GPIO binaries use the shared semantic GPIO bus with Embassy time. Recorder
+  binaries run `sdi12-bringup::run_async_recorder_smoke`; sensor examples run
+  `sdi12-bringup::BringupDemoSensor` through the responder runtime. The
+  recorder and sensor binaries can additionally enable `usb-supervision` to
+  start an Embassy USB CDC serial log and wait for a host connection before the
+  smoke sequence or demo-sensor loop begins.
+- A logic-level owned-board bench run on June 10, 2026 used an RP2040 Pico as
+  the GPIO demo sensor and an RP235x Pico-family board as the recorder. GP16 on
+  each board was connected through 1 kOhm series resistance to a shared data
+  node with a 4.7 kOhm pulldown and common ground. This is a Pico-to-Pico
+  bring-up harness, not a 12 V field SDI-12 electrical interface.
+- The full recorder smoke sequence passed repeatedly over USB supervision for:
+  PIO recorder to GPIO sensor, and GPIO recorder to GPIO sensor. The sequence
+  covered address query, acknowledge active, identification, ordinary
+  measurement plus no-break `D0`, CRC measurement, continuous data, metadata,
+  high-volume ASCII, and high-volume binary with the 8N1 frame switch.
+- The generic GPIO receive path was hardened after the bench finding: run
+  detection now estimates transition edges between poll samples, and demo sensor
+  loops no longer insert an artificial 1 ms blind delay between serve attempts.
+- Target builds cover RP2040 and RP235x PIO and GPIO recorder/sensor firmware.
+  Before claiming a final Pico-family two-by-two matrix, rerun the latest PIO
+  sensor firmware with both PIO and GPIO recorders and record the same smoke
+  summary.
+- Oscilloscope or logic-analyzer timing capture is still required for formal
+  hardware evidence: stop-bit/framing margins, response first-byte latency, line
+  release, inter-byte gaps, detector thresholds, voltage levels, source/release
+  resistance, and slew rate. The current compact responder detector reports the
+  configured recognition threshold as the detected duration until richer
+  hardware timestamping is added.
 
 Resume criteria:
 
-- Build and flash waveform, recorder, then sensor firmware for the selected
-  Pico-family chip from `firmware/rp-pico`, once GP16 wiring, interface
-  circuit, and probe workflow are selected.
-- For laptop observation without an extra UART adapter, build
-  `recorder` and/or `sensor` with `usb-supervision` and open the enumerated USB
-  CDC serial port before expecting SDI-12 traffic.
-- Attach timing captures to the compliance row.
+- For the final owned-board RP matrix, run the latest `sensor` PIO firmware
+  against both `recorder` and `recorder-gpio`, then preserve the USB supervision
+  smoke summaries next to the existing GPIO-sensor results.
+- Attach scope or logic-analyzer timing and electrical captures to the
+  compliance row before upgrading this from bring-up success to SDI-12
+  electrical compliance evidence.
+- After the owned Pico-family harness is stable and measured, repeat recorder
+  mode against a known-good commercial SDI-12 sensor and responder mode against
+  a known-good commercial logger.
 
 ## Embassy STM32 Adapter
 

@@ -27,8 +27,12 @@ Flashable firmware package:
 - `firmware/rp-pico` owns the Pico-family linker scripts, memory maps, and
   board binaries.
 - `waveform` emits the pre-sensor oscilloscope diagnostic.
-- `recorder` runs the shared recorder smoke sequence.
-- `sensor` runs the demo SDI-12 responder.
+- `recorder` runs the shared recorder smoke sequence over the RP PIO bus.
+- `sensor` runs the demo SDI-12 responder over the RP PIO bus.
+- `recorder-gpio` runs the shared recorder smoke sequence over the generic
+  semantic GPIO bus.
+- `sensor-gpio` runs the demo SDI-12 responder over the generic semantic GPIO
+  bus.
 - Default builds target Pico/Pico W (`rp2040`, `thumbv6m-none-eabi`).
 - Pico 2 / 2 W builds use `--target thumbv8m.main-none-eabihf
   --no-default-features --features rp235x`.
@@ -63,9 +67,13 @@ cd firmware/rp-pico
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin waveform
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin recorder
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin sensor
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin recorder-gpio
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin sensor-gpio
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin waveform
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin recorder
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin sensor
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin recorder-gpio
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x --bin sensor-gpio
 ```
 
 USB CDC supervised recorder/sensor builds:
@@ -73,8 +81,12 @@ USB CDC supervised recorder/sensor builds:
 ```sh
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin recorder --features usb-supervision
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin sensor --features usb-supervision
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin recorder-gpio --features usb-supervision
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --bin sensor-gpio --features usb-supervision
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x,usb-supervision --bin recorder
 RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x,usb-supervision --bin sensor
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x,usb-supervision --bin recorder-gpio
+RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --target thumbv8m.main-none-eabihf --no-default-features --features rp235x,usb-supervision --bin sensor-gpio
 ```
 
 Facade target checks that compile today:
@@ -149,6 +161,10 @@ Validation steps:
   command sequence and serve outcomes over RTT/`defmt`. With
   `usb-supervision`, it also exposes the same USB CDC supervision path
   and mirrors serve outcomes and response actions to the host.
+- The `recorder-gpio` and `sensor-gpio` examples use the same GP16 data pin and
+  Embassy time, but route SDI-12 traffic through the shared semantic GPIO bus
+  instead of RP PIO. These examples are the generic-path proof for hardware that
+  has usable GPIO direction control and a precise enough timer.
 - Use `line_control_program` plus `line_control_loop_count` for the first
   measured recorder break-to-marking path, and measure explicit `release_line`
   timing after the command or response frame.
@@ -187,3 +203,17 @@ Validation steps:
   first between owned Pico-family recorder and sensor boards. Use a
   commercial logger or field sensor only after the owned path is stable and
   measured.
+
+Current bench result:
+
+- On June 10, 2026, a logic-level owned-board harness passed the full recorder
+  smoke repeatedly with `recorder` on RP235x talking to `sensor-gpio` on RP2040.
+- The same harness passed repeatedly with `recorder-gpio` on RP235x talking to
+  `sensor-gpio` on RP2040.
+- The harness used GP16 on each board through 1 kOhm series resistance to a
+  shared data node, a 4.7 kOhm pulldown from the node to common ground, and USB
+  CDC supervision for host logs. This proves owned-board protocol exchange, not
+  12 V SDI-12 electrical compliance.
+- Before treating the RP table as final, rerun the latest PIO `sensor` firmware
+  with both recorder binaries and attach scope or logic-analyzer captures for
+  timing, release, voltage, resistance, and slew-rate evidence.
