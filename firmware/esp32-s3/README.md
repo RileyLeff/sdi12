@@ -97,8 +97,9 @@ above: GPIO4 through 1 kOhm to the shared node, GPIO5 as the UART RX tap, shared
 pending. A later bench attempt reached a hardware stopping point: the sensor
 logged responses, but the recorder-side GPIO5 tap saw no response edges in
 `rmt-tx-line-probe`, and the known-good `recorder-rmt-tx` GPIO receive path also
-failed with `NoResponse`. Restore the GPIO5 tap before interpreting
-`recorder-rmt-uart-rx` results.
+failed with `NoResponse`. Restore the response-direction wiring before
+interpreting `recorder-rmt-uart-rx` results: sensor GPIO4 must drive the shared
+node through its series resistor, and recorder GPIO5 must tap that same node.
 
 `uart-rx-probe` is a raw diagnostic for this path. It sends `?!` with RMT on
 GPIO4, clears local UART echo/error state, and prints raw UART RX events from

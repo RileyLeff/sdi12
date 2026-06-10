@@ -24,8 +24,10 @@ are not part of the Rust protocol adapter completion claim.
   recorder-side GPIO5 tap saw no response edges in `rmt-tx-line-probe`, and the
   known-good `RMT-TX/GPIO-RX` recorder also failed with `NoResponse`. This does
   not invalidate the earlier passing RMT-TX/GPIO-RX evidence; it means the
-  current bench wiring must be restored before new RX-path evidence can be
-  collected.
+  response-direction wiring must be restored before new RX-path evidence can be
+  collected. The command direction was alive enough for the sensor to hear the
+  recorder, so check both the sensor GPIO4 transmit branch and the recorder
+  GPIO5 receive tap.
 - The crate has a host-tested edge decoder for future RMT RX work. It is a
   protocol foundation, not a validated hardware RMT RX adapter.
 
@@ -75,8 +77,9 @@ only for the hardware-evidence items. They should not block completing host
 tests, target builds, documentation, or software fixes that do not require live
 hardware.
 
-Current hardware stopping point: restore the recorder-side GPIO5 receive tap to
-the shared data node. The expected quick check is `rmt-tx-line-probe`: after it
-transmits `?!`, GPIO5 should show response edges from the sensor before either
-`recorder-rmt-tx` or `recorder-rmt-uart-rx` can produce meaningful smoke
-evidence.
+Current hardware stopping point: restore the response-direction wiring. Sensor
+GPIO4 must connect through its 1 kOhm series resistor to the shared data node,
+and recorder GPIO5 must tap that same node. The expected quick check is
+`rmt-tx-line-probe`: after it transmits `?!`, recorder GPIO5 should show
+response edges from the sensor before either `recorder-rmt-tx` or
+`recorder-rmt-uart-rx` can produce meaningful smoke evidence.

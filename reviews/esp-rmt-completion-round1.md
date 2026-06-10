@@ -37,8 +37,10 @@ Claude was excluded per project review preference.
 ## Decision
 
 The UART RX bench validation is paused on a hardware-evidence blocker: restore
-the recorder-side GPIO5 receive tap to the shared data node before drawing
-further conclusions about `RMT-TX/UART-RX`.
+the response-direction wiring before drawing further conclusions about
+`RMT-TX/UART-RX`. Because the sensor heard commands, the command direction was
+alive; the suspect path is sensor GPIO4 transmit-to-node and recorder GPIO5
+receive tap-to-node.
 
 Full `esp-hal` RMT RX remains deferred. The host-tested edge decoder is the
 right protocol foundation, but the current highest-value ESP receive paths are

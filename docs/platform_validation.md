@@ -518,10 +518,12 @@ Resume criteria:
   inter-byte gaps, and responder latency.
 - Run `recorder-rmt-uart-rx` against the validated RMT/GPIO or GPIO sensor path
   before claiming the UART RX tap as bench-passed.
-- Before rerunning UART RX, restore and verify the recorder-side GPIO5 receive
-  tap. A later June 10, 2026 rerun showed `rmt-tx-line-probe` saw no response
-  edges on GPIO5 while the sensor logged responses, and the known-good
-  `recorder-rmt-tx` path also failed with `NoResponse` on the same wiring.
+- Before rerunning UART RX, restore and verify the response-direction wiring:
+  sensor GPIO4 through its series resistor to the shared node, and recorder
+  GPIO5 tapped to that same node. A later June 10, 2026 rerun showed
+  `rmt-tx-line-probe` saw no response edges on recorder GPIO5 while the sensor
+  logged responses, and the known-good `recorder-rmt-tx` path also failed with
+  `NoResponse` on the same wiring.
 - Defer a full `esp-hal` RMT RX hardware adapter until after UART RX tap bench
   validation. The host-tested edge decoder is the protocol foundation, but a
   real RMT RX adapter still needs a capture lifecycle, finite-buffer policy, and
