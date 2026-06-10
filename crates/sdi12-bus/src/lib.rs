@@ -64,8 +64,16 @@ pub const BREAK_RECOGNIZE_MIN: Duration =
     Duration::from_micros(BREAK_MIN.as_micros().saturating_sub(TIMING_TOLERANCE_US));
 pub const BREAK_RECOGNIZE_NEVER_BELOW_US: u64 = 6_500;
 pub const MARK_BEFORE_COMMAND: Duration = Duration::from_micros(8_330);
+pub const MARK_RECOGNIZE_MIN: Duration = Duration::from_micros(
+    MARK_BEFORE_COMMAND
+        .as_micros()
+        .saturating_sub(TIMING_TOLERANCE_US),
+);
 pub const MARK_BEFORE_RESPONSE: Duration = Duration::from_micros(8_330);
-pub const RECORDER_FLOWCHART_MARK_BEFORE_COMMAND: Duration = Duration::from_millis(9);
+// Generation is intentionally roomier than the spec minimum. GPIO bitbang
+// backends can lose usable mark time to interrupt and direction-switch jitter,
+// while longer marking remains compliant and interoperable.
+pub const RECORDER_FLOWCHART_MARK_BEFORE_COMMAND: Duration = Duration::from_millis(12);
 pub const SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE: Duration = Duration::from_millis(9);
 pub const SENSOR_WAKE_MAX: Duration = Duration::from_millis(100);
 pub const RESPONSE_START_MAX: Duration = Duration::from_millis(15);

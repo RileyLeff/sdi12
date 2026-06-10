@@ -648,7 +648,7 @@ pub mod pio_programs {
                     sdi12_bus::BREAK_RECOGNIZE_MIN,
                 ),
                 mark_detector_loop_count: line_run_detector_loop_count(
-                    sdi12_bus::MARK_BEFORE_COMMAND,
+                    sdi12_bus::MARK_RECOGNIZE_MIN,
                 ),
             }
         }
@@ -1164,13 +1164,22 @@ pub mod pio_programs {
                 threshold: sdi12_bus::Duration,
             ) -> Option<sdi12_bus::Duration> {
                 self.configure_marking_detector();
+                let recognition_threshold = threshold.saturating_sub(
+                    sdi12_bus::Duration::from_micros(sdi12_bus::TIMING_TOLERANCE_US),
+                );
                 let rx_arm_threshold = core::cmp::min(
-                    threshold,
+                    recognition_threshold,
                     sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US),
                 );
                 self.wait_for_configured_run(
                     line_run_detector_loop_count(rx_arm_threshold),
                     rx_arm_threshold,
+                    // Break recognition is intentionally biased early so a
+                    // spec-minimum break is not missed by detector
+                    // quantization. After recognizing that break, the line may
+                    // still legally remain spacing before the post-break mark
+                    // begins, so the RX-arm stage must allow the full mark
+                    // threshold window rather than only one bit time.
                     threshold
                         .saturating_add(sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US)),
                 )
@@ -1178,7 +1187,7 @@ pub mod pio_programs {
 
                 self.reset_rx_capture();
 
-                let remaining = threshold.saturating_sub(rx_arm_threshold);
+                let remaining = recognition_threshold.saturating_sub(rx_arm_threshold);
                 if remaining == sdi12_bus::Duration::zero() {
                     return Some(threshold);
                 }
@@ -2170,6 +2179,10 @@ mod tests {
             pio_programs::line_run_detector_loop_count(sdi12_bus::MARK_BEFORE_COMMAND),
             38
         );
+        assert_eq!(
+            pio_programs::line_run_detector_loop_count(sdi12_bus::MARK_RECOGNIZE_MIN),
+            37
+        );
     }
 
     #[test]
@@ -2323,7 +2336,7 @@ mod tests {
         assert_eq!(plan.clock_divider_16_8(), (13_020, 213));
         assert_eq!(plan.recorder_break_loop_count, 119);
         assert_eq!(plan.break_detector_loop_count, 54);
-        assert_eq!(plan.mark_detector_loop_count, 38);
+        assert_eq!(plan.mark_detector_loop_count, 37);
     }
 }
 

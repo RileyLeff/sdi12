@@ -3,8 +3,8 @@ mod support;
 use sdi12_bus::{
     AsyncBus, AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncMonotonicClock,
     AsyncReadByte, AsyncReleaseLine, BREAK_RECOGNIZE_NEVER_BELOW_US, BusEvent, Duration, FrameMode,
-    IDLE_BEFORE_BREAK_REQUIRED, LineState, MARK_BEFORE_COMMAND, RESPONSE_START_MAX,
-    RETRY_RESPONSE_WAIT_MIN, SENSOR_WAKE_MAX,
+    IDLE_BEFORE_BREAK_REQUIRED, LineState, RECORDER_FLOWCHART_MARK_BEFORE_COMMAND,
+    RESPONSE_START_MAX, RETRY_RESPONSE_WAIT_MIN, SENSOR_WAKE_MAX,
 };
 use sdi12_core::{Address, MeasurementKind};
 use sdi12_sim::scaffold::StaticSensor;
@@ -400,7 +400,8 @@ fn spec_4_4_5_break_before_service_request_aborts_non_concurrent_data() {
 
 #[test]
 fn spec_7_1_no_break_window_uses_project_87ms_boundary_convention() {
-    let exact_boundary_delay = IDLE_BEFORE_BREAK_REQUIRED.saturating_sub(MARK_BEFORE_COMMAND);
+    let exact_boundary_delay =
+        IDLE_BEFORE_BREAK_REQUIRED.saturating_sub(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND);
     let before_boundary = exact_boundary_delay.saturating_sub(Duration::from_millis(1));
     let after_boundary = exact_boundary_delay.saturating_add(Duration::from_millis(1));
 

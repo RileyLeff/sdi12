@@ -2902,9 +2902,19 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let latest_delay_end = bus
+            .write_records()
+            .iter()
+            .filter_map(|record| match &record.op {
+                WriteOp::Delay(duration) => Some(record.at.saturating_add(*duration)),
+                _ => None,
+            })
+            .max()
+            .unwrap();
 
-        assert!(command_starts.len() >= 3);
-        assert!(command_starts.last().unwrap().saturating_sub(break_start) > SENSOR_WAKE_MAX);
+        assert!(!command_starts.is_empty());
+        assert!(command_starts.first().unwrap().saturating_sub(break_start) < SENSOR_WAKE_MAX);
+        assert!(latest_delay_end.saturating_sub(break_start) > SENSOR_WAKE_MAX);
     }
 
     #[test]
