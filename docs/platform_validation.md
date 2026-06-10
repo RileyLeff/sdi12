@@ -423,9 +423,10 @@ Current confidence:
 - `firmware/esp32-s3` builds `recorder-rmt-tx` and `sensor-rmt-tx` for
   `xtensa-esp32s3-none-elf`. These are hybrid RMT-TX/GPIO-RX examples: GPIO4
   is owned by RMT channel 0 for outbound waveforms, while GPIO5 is a separate
-  receive/detect tap using the generic GPIO bus. This avoids unsafe pin cloning
-  and gives the next bench run a concrete RMT path, but it is not yet a bench
-  pass.
+  receive/detect tap using the generic GPIO bus. The RMT output is configured
+  open-drain with high/marking idle on the rev B pull-up harness. This avoids
+  unsafe pin cloning while giving RMT ownership of outbound timing and the
+  generic GPIO adapter ownership of receive timing.
 - A logic-level owned-board bench run on June 10, 2026 used two ESP32-S3-WROOM-1
   boards over GPIO4. Each GPIO4 connected through 1 kOhm series resistance to a
   shared data node with a 4.7 kOhm pulldown and common ground. The recorder
@@ -434,6 +435,17 @@ Current confidence:
   measurement collection, continuous data, metadata, high-volume ASCII, and
   high-volume binary frame switching. This proves the ESP GPIO protocol path on
   the owned 3.3 V harness; it does not prove 12 V SDI-12 electrical compliance.
+- A second logic-level owned-board bench run on June 10, 2026 used
+  `recorder-rmt-tx` and `sensor-rmt-tx` on two ESP32-S3-WROOM-1 boards. Each
+  GPIO4 connected through 1 kOhm series resistance to the shared data node,
+  each GPIO5 tapped that same node as a receive input, the shared node used a
+  4.7 kOhm pull-up to 3V3, and grounds were common. After fixing RMT open-drain
+  idle, frame-mode propagation into the GPIO receive tap, high-volume binary
+  no-break session reads, and recorder fresh-break pacing after responses, the
+  pair completed ten consecutive full recorder-smoke rounds with
+  `attempted=9 succeeded=9 skipped=0`, including high-volume binary. This proves
+  the ESP RMT-TX/GPIO-RX protocol path on the owned 3.3 V harness; it does not
+  prove 12 V SDI-12 electrical compliance.
 - For the YEJMKJ ESP32-S3-WROOM-1 dev boards used in that run, the native
   USB/JTAG `USB` connector reliably flashed and logged firmware. The `COM`
   connector enumerated through a CH34x-style path but failed app flash writes in
@@ -446,16 +458,15 @@ Current confidence:
   ESP32-S3 linker script expected by `esp-hal 1.1.1`:
 
   ```sh
-  cd firmware/esp32-s3
   . ~/export-esp.sh
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --no-default-features --features esp32s3
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-preflight
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-preflight
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-gpio
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-gpio
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-rmt-tx
-  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-rmt-tx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-preflight
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-preflight
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-gpio
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-gpio
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-tx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
@@ -482,9 +493,7 @@ Resume criteria:
 - Capture break, bit-period, idle, release, and responder-latency measurements
   for the GPIO path before upgrading the owned-board smoke from protocol pass to
   hardware-complete evidence.
-- Bench `recorder-rmt-tx` against the passing GPIO demo sensor first. Wire GPIO4
-  through 1 kOhm to the shared node and wire GPIO5 to the same shared node as
-  the recorder receive tap. If that passes, run `sensor-rmt-tx` against the
-  passing GPIO recorder, then the RMT-TX/RMT-TX pairing. Capture RMT idle output
-  and release behavior before treating RMT-TX as equivalent to GPIO input
-  release.
+- Capture scope evidence for the RMT-TX/GPIO-RX rev B harness before upgrading
+  the owned-board RMT smoke from protocol pass to hardware-complete evidence.
+  Measure RMT idle output, break duration, bit periods, release behavior,
+  voltage levels, and slew rate.

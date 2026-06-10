@@ -9,7 +9,7 @@ mod firmware {
     use esp_backtrace as _;
     use esp_hal::{
         clock::CpuClock,
-        gpio::{DriveStrength, Level, OutputConfig, Pull},
+        gpio::{DriveMode, DriveStrength, Level, Output, OutputConfig, Pull},
         main,
         rmt::{Rmt, TxChannelCreator},
         time::Rate,
@@ -32,7 +32,7 @@ mod firmware {
     const RX_TAP_PIN: &str = "GPIO5";
     const RMT_TX_CHANNEL: &str = "RMT0";
     const TIMER_LABEL: &str = "esp-hal Delay";
-    const INTERFACE_CIRCUIT: &str = "bench interface rev A, split TX/RX tap";
+    const INTERFACE_CIRCUIT: &str = "bench interface rev B, open-drain RMT TX plus split RX tap";
     const COMMAND_BUFFER_BYTES: usize = 16;
     const ASCII_RESPONSE_BYTES: usize = 128;
     const BINARY_RESPONSE_BYTES: usize = 128;
@@ -52,21 +52,29 @@ mod firmware {
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
 
         let rmt = Rmt::new(peripherals.RMT, Rate::from_mhz(ESP_RMT_TICK_MHZ)).unwrap();
+        let tx_output_config = OutputConfig::default()
+            .with_drive_mode(DriveMode::OpenDrain)
+            .with_drive_strength(DriveStrength::_5mA);
+        let tx_pin = Output::new(peripherals.GPIO4, Level::High, tx_output_config);
         let tx = rmt
             .channel0
-            .configure_tx(&esp_hal_rmt::tx_channel_config())
+            .configure_tx(&esp_hal_rmt::tx_open_drain_channel_config())
             .unwrap()
-            .with_pin(peripherals.GPIO4);
+            .with_pin(tx_pin.into_peripheral_output());
         let output_config = OutputConfig::default().with_drive_strength(DriveStrength::_5mA);
-        let rx_tap = gpio_bitbang_bus(
+        let mut rx_tap = gpio_bitbang_bus(
             peripherals.GPIO5,
-            LevelMapping::ACTIVE_HIGH_SPACING,
+            LevelMapping::ACTIVE_HIGH_MARKING,
             Level::High,
             output_config,
             ReleaseMode::Input { pull: Pull::None },
         );
+        rx_tap.set_poll_interval(sdi12_bus::Duration::from_micros(
+            sdi12_bus::BIT_TIME_US / 16,
+        ));
         let mut bus =
-            EspRmtTxBus::<_, RMT_SYMBOLS>::new(tx, rx_tap, RmtLineLevels::ACTIVE_HIGH_SPACING);
+            EspRmtTxBus::<_, RMT_SYMBOLS>::new(tx, rx_tap, RmtLineLevels::ACTIVE_HIGH_MARKING);
+        bus.prime_released().unwrap();
         let sensor = BringupDemoSensor::new(address);
         let mut responder = Responder::new(sensor);
 
@@ -84,7 +92,7 @@ mod firmware {
             TX_PIN, RX_TAP_PIN, RMT_TX_CHANNEL, TIMER_LABEL
         );
         println!(
-            "wire {} through 1k to the shared node; wire {} as a receive tap to the same node; common ground; {}",
+            "wire {} through 1k to the shared node; wire {} as a receive tap to the same node; bias shared node to 3V3 with 4.7k; common ground; {}",
             TX_PIN, RX_TAP_PIN, INTERFACE_CIRCUIT
         );
 

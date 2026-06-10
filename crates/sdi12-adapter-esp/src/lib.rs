@@ -402,11 +402,7 @@ impl<'a> RmtSymbolEncoder<'a> {
         Self::resume(levels, symbols, 0)
     }
 
-    pub fn resume(
-        levels: RmtLineLevels,
-        symbols: &'a mut [RmtSymbol],
-        half_pulses: usize,
-    ) -> Self {
+    pub fn resume(levels: RmtLineLevels, symbols: &'a mut [RmtSymbol], half_pulses: usize) -> Self {
         Self {
             levels,
             symbols,
@@ -472,15 +468,19 @@ impl<'a> RmtSymbolEncoder<'a> {
         }
 
         let used_symbols = self.half_pulses.div_ceil(2);
-        if self.half_pulses % 2 == 0 {
-            let Some(end) = self.symbols.get_mut(used_symbols) else {
+        if self.half_pulses % 2 != 0 {
+            let Some(last) = self.symbols.get_mut(used_symbols - 1) else {
                 return Err(RmtEncodeError::BufferTooSmall);
             };
-            *end = RmtSymbol::END;
-            Ok(used_symbols + 1)
-        } else {
-            Ok(used_symbols)
+            last.level2 = last.level1;
+            last.length2 = 1;
         }
+
+        let Some(end) = self.symbols.get_mut(used_symbols) else {
+            return Err(RmtEncodeError::BufferTooSmall);
+        };
+        *end = RmtSymbol::END;
+        Ok(used_symbols + 1)
     }
 
     fn append_level(&mut self, level: RmtLevel, ticks: u16) -> Result<(), RmtEncodeError> {
@@ -697,6 +697,22 @@ pub mod esp_hal_rmt {
             &mut self.inner
         }
 
+        pub fn prime_released(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            self.flush()?;
+            if SYMBOLS < 2 {
+                return Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall));
+            }
+            let marking = level_from_rmt(self.levels.level_for_state(LineState::Marking));
+            self.pulse_codes[0] = PulseCode::new(marking, 1, marking, 1);
+            self.pulse_codes[1] = PulseCode::end_marker();
+            self.transmit_pulse_codes(2)?;
+            self.reset_tx_buffer();
+            Ok(())
+        }
+
         fn append_pending_state(
             &mut self,
             duration: Duration,
@@ -737,6 +753,34 @@ pub mod esp_hal_rmt {
                 *pulse_code = PulseCode::end_marker();
             }
         }
+
+        fn transmit_pulse_codes(
+            &mut self,
+            symbol_count: usize,
+        ) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            let tx = self.tx.take().ok_or(EspRmtTxBusError::ChannelTaken)?;
+            let transaction = match tx.transmit(&self.pulse_codes[..symbol_count]) {
+                Ok(transaction) => transaction,
+                Err((error, tx)) => {
+                    self.tx = Some(tx);
+                    return Err(EspRmtTxBusError::Rmt(error));
+                }
+            };
+
+            match transaction.wait() {
+                Ok(tx) => {
+                    self.tx = Some(tx);
+                    Ok(())
+                }
+                Err((error, tx)) => {
+                    self.tx = Some(tx);
+                    Err(EspRmtTxBusError::Rmt(error))
+                }
+            }
+        }
     }
 
     impl<R, const SYMBOLS: usize> ErrorType for EspRmtTxBus<'_, R, SYMBOLS>
@@ -748,11 +792,13 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> SetFrameMode for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ErrorType,
+        R: SetFrameMode,
     {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
             self.mode = mode;
-            Ok(())
+            self.inner
+                .set_frame_mode(mode)
+                .map_err(EspRmtTxBusError::Inner)
         }
     }
 
@@ -833,31 +879,13 @@ pub mod esp_hal_rmt {
                 return Ok(());
             }
 
-            let encoder = RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+            let encoder =
+                RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
             let symbol_count = encoder.finish()?;
             copy_symbols_as_pulse_codes(&self.symbols[..symbol_count], &mut self.pulse_codes)?;
-
-            let tx = self.tx.take().ok_or(EspRmtTxBusError::ChannelTaken)?;
-            let transaction = match tx.transmit(&self.pulse_codes[..symbol_count]) {
-                Ok(transaction) => transaction,
-                Err((error, tx)) => {
-                    self.tx = Some(tx);
-                    return Err(EspRmtTxBusError::Rmt(error));
-                }
-            };
-
-            match transaction.wait() {
-                Ok(tx) => {
-                    self.tx = Some(tx);
-                    self.reset_tx_buffer();
-                    Ok(())
-                }
-                Err((error, tx)) => {
-                    self.tx = Some(tx);
-                    self.reset_tx_buffer();
-                    Err(EspRmtTxBusError::Rmt(error))
-                }
-            }
+            let result = self.transmit_pulse_codes(symbol_count);
+            self.reset_tx_buffer();
+            result
         }
     }
 
@@ -903,6 +931,14 @@ pub mod esp_hal_rmt {
         TxChannelConfig::default()
             .with_clk_divider(1)
             .with_idle_output(false)
+            .with_carrier_modulation(false)
+    }
+
+    pub fn tx_open_drain_channel_config() -> TxChannelConfig {
+        TxChannelConfig::default()
+            .with_clk_divider(1)
+            .with_idle_output_level(Level::High)
+            .with_idle_output(true)
             .with_carrier_modulation(false)
     }
 

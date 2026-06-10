@@ -2,25 +2,26 @@
 
 Flashable SDI-12 bring-up firmware for ESP32-S3-WROOM-1 development boards.
 
-Run commands from this directory so Cargo uses the board-local target and linker
-configuration. ESP32-S3 builds require the Espressif Rust toolchain.
+ESP32-S3 builds require the Espressif Rust toolchain. Always pass the explicit
+ESP target when building flashable firmware; otherwise Cargo may build the host
+fallback binary, leaving the last ESP ELF stale.
 
 ## Build
 
 ```sh
 . ~/export-esp.sh
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
-  rustup run esp cargo build -Z build-std=core --release --bin recorder-preflight
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-preflight
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
-  rustup run esp cargo build -Z build-std=core --release --bin sensor-preflight
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-preflight
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
-  rustup run esp cargo build -Z build-std=core --release --bin recorder-gpio
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-gpio
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
-  rustup run esp cargo build -Z build-std=core --release --bin sensor-gpio
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-gpio
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
-  rustup run esp cargo build -Z build-std=core --release --bin recorder-rmt-tx
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-tx
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
-  rustup run esp cargo build -Z build-std=core --release --bin sensor-rmt-tx
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
 ```
 
 ## Pins
@@ -32,9 +33,10 @@ UART/RMT configuration and evidence logging without running a real SDI-12 bus.
 The RMT-TX recorder and sensor binaries use GPIO4 as the RMT transmit pin and
 GPIO5 as a separate receive/detect tap. For the owned-board harness, connect
 GPIO4 through a 1 kOhm series resistor to the shared data node, connect GPIO5 to
-the same shared node as a high-impedance receive tap, keep the 4.7 kOhm pulldown
-on the shared node, and share ground. This avoids unsafe pin sharing while we
-validate ESP RMT output timing and idle/release behavior.
+the same shared node as a high-impedance receive tap, bias the shared node to
+3V3 with a 4.7 kOhm pull-up, and share ground. The RMT output is configured
+open-drain with high/marking idle. This avoids unsafe pin sharing while giving
+RMT ownership of the outbound waveform and GPIO ownership of receive timing.
 
 For the YEJMKJ ESP32-S3-WROOM-1 board, use the native USB/JTAG `USB` connector
 for flashing and logs. The CH34x-style `COM` connector can enumerate, but it did
@@ -55,11 +57,18 @@ high-volume binary frame switching. The evidence report may still say
 `hardware evidence: INCOMPLETE` until scope timing, release impedance, voltage,
 slew-rate, and bus-power evidence are attached.
 
-## RMT-TX Bring-Up
+## RMT-TX/GPIO-RX Smoke
 
 `recorder-rmt-tx` and `sensor-rmt-tx` are the first ESP RMT-assisted firmware
 paths. They keep receive, break detection, and idle detection on the generic
 GPIO bitbang adapter through GPIO5, while all outbound break/mark/byte
-waveforms are accumulated into RMT `PulseCode`s and transmitted on GPIO4. They
-target-build for ESP32-S3, but have not yet been run on the bench. Treat them
-as ready for hardware validation, not as a proven ESP RMT protocol pass.
+waveforms are accumulated into RMT `PulseCode`s and transmitted on GPIO4.
+
+On June 10, 2026, two ESP32-S3-WROOM-1 boards completed ten consecutive full
+recorder-smoke rounds with `recorder-rmt-tx` talking to `sensor-rmt-tx` on the
+rev B pull-up/open-drain harness. The smoke covered address query, acknowledge
+active, identify, ordinary and CRC measurement flows, continuous data,
+metadata, high-volume ASCII, and high-volume binary frame switching. This is an
+owned 3.3 V protocol pass; scope timing, release impedance, voltage, slew-rate,
+12 V bus power, and field SDI-12 electrical behavior still need measured
+evidence before claiming field-bus compliance.

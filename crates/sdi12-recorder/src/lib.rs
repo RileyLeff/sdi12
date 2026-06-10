@@ -48,6 +48,7 @@ pub enum Error<E> {
     Bus(E),
     Protocol(ProtocolError),
     NoResponse,
+    RetryExhausted { attempts: u16, last: RetryCause },
     Timeout,
     ParityError,
     FramingError,
@@ -57,6 +58,17 @@ pub enum Error<E> {
     MeasurementAborted,
     MeasurementNotReady,
     TooManyValues,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RetryCause {
+    NoResponse,
+    Timeout,
+    ParityError,
+    FramingError,
+    BusContention,
+    RejectedResponse,
+    Protocol(ProtocolError),
 }
 
 impl<E> From<ProtocolError> for Error<E> {
@@ -74,6 +86,12 @@ where
             Self::Bus(error) => write!(f, "bus error: {error}"),
             Self::Protocol(error) => write!(f, "protocol error: {error}"),
             Self::NoResponse => f.write_str("sensor did not respond"),
+            Self::RetryExhausted { attempts, last } => {
+                write!(
+                    f,
+                    "sensor did not provide an acceptable response after {attempts} retries; last retryable cause: {last:?}"
+                )
+            }
             Self::Timeout => f.write_str("operation timed out"),
             Self::ParityError => f.write_str("parity error"),
             Self::FramingError => f.write_str("framing error"),
@@ -110,6 +128,21 @@ where
 
 pub type Result<T, E> = core::result::Result<T, Error<E>>;
 const SERVICE_REQUEST_RESPONSE_BYTES: usize = 3;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct RetryAttempt {
+    command_stop: Duration,
+    cause: RetryCause,
+}
+
+impl RetryAttempt {
+    const fn new(command_stop: Duration, cause: RetryCause) -> Self {
+        Self {
+            command_stop,
+            cause,
+        }
+    }
+}
 
 fn ascii_wire_time(bytes_len: usize) -> Duration {
     Duration::from_micros(BYTE_TIME_7E1_US.saturating_mul(bytes_len as u64))
@@ -418,6 +451,7 @@ impl<const N: usize> MeasurementScheduler<N> {
 pub struct Recorder<B> {
     bus: B,
     retries: RetryPolicy,
+    fresh_break_allowed_at: Option<Duration>,
 }
 
 impl<B> Recorder<B> {
@@ -425,11 +459,16 @@ impl<B> Recorder<B> {
         Self {
             bus,
             retries: RetryPolicy::default(),
+            fresh_break_allowed_at: None,
         }
     }
 
     pub fn with_retries(bus: B, retries: RetryPolicy) -> Self {
-        Self { bus, retries }
+        Self {
+            bus,
+            retries,
+            fresh_break_allowed_at: None,
+        }
     }
 
     pub fn into_inner(self) -> B {
@@ -907,6 +946,16 @@ where
         index: u16,
         buf: &'a mut Vec<u8, BUF>,
     ) -> Result<BinaryPacket<'a>, B::Error> {
+        self.read_binary_packet_inner(address, index, buf, true)
+    }
+
+    fn read_binary_packet_inner<'a, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u16,
+        buf: &'a mut Vec<u8, BUF>,
+        initial_break: bool,
+    ) -> Result<BinaryPacket<'a>, B::Error> {
         let mut command = String::<16>::new();
         Command::SendData {
             address,
@@ -915,7 +964,7 @@ where
         }
         .write_to(&mut command)?;
 
-        self.retry_command_sequence(true, |recorder| {
+        self.retry_command_sequence(initial_break, |recorder| {
             recorder.send_command_bytes(command.as_bytes())?;
             let command_stop = recorder.bus.now().map_err(Error::Bus)?;
             recorder
@@ -925,11 +974,18 @@ where
             match recorder.read_binary_response(buf) {
                 Ok(()) => match sdi12_core::parse_binary_packet(buf.as_slice()) {
                     Ok(packet) if packet.address == address => Ok(None),
-                    Ok(_) => Ok(Some(command_stop)),
-                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
+                    Ok(_) => Ok(Some(RetryAttempt::new(
+                        command_stop,
+                        RetryCause::RejectedResponse,
+                    ))),
+                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(
+                        RetryAttempt::new(command_stop, RetryCause::Protocol(error)),
+                    )),
                     Err(error) => Err(Error::Protocol(error)),
                 },
-                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(command_stop)),
+                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(
+                    RetryAttempt::new(command_stop, retry_cause_from_error(&error)),
+                )),
                 Err(error) => Err(error),
             }
         })?;
@@ -982,7 +1038,9 @@ where
         }
 
         for index in 0..=sdi12_core::MAX_HIGH_VOLUME_ASCII_VALUES {
-            let packet = self.read_binary_packet(session.address, index, buf)?;
+            let initial_break = self.session_data_fragment_needs_break(session, index)?;
+            let packet =
+                self.read_binary_packet_inner(session.address, index, buf, initial_break)?;
             packets += 1;
             if packet.data_type == BinaryDataType::InvalidRequest && packet.payload.is_empty() {
                 if values.len() < usize::from(session.status.count) {
@@ -1094,11 +1152,18 @@ where
             match recorder.read_line(buf) {
                 Ok(()) => match accept(buf.as_slice()) {
                     Ok(true) => Ok(None),
-                    Ok(false) => Ok(Some(command_stop)),
-                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
+                    Ok(false) => Ok(Some(RetryAttempt::new(
+                        command_stop,
+                        RetryCause::RejectedResponse,
+                    ))),
+                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(
+                        RetryAttempt::new(command_stop, RetryCause::Protocol(error)),
+                    )),
                     Err(error) => Err(Error::Protocol(error)),
                 },
-                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(command_stop)),
+                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(
+                    RetryAttempt::new(command_stop, retry_cause_from_error(&error)),
+                )),
                 Err(error) => Err(error),
             }
         })
@@ -1119,11 +1184,18 @@ where
             match recorder.read_extended_text_response(buf) {
                 Ok(()) => match accept(buf.as_slice()) {
                     Ok(true) => Ok(None),
-                    Ok(false) => Ok(Some(command_stop)),
-                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(command_stop)),
+                    Ok(false) => Ok(Some(RetryAttempt::new(
+                        command_stop,
+                        RetryCause::RejectedResponse,
+                    ))),
+                    Err(error) if is_retryable_protocol_error(error) => Ok(Some(
+                        RetryAttempt::new(command_stop, RetryCause::Protocol(error)),
+                    )),
                     Err(error) => Err(Error::Protocol(error)),
                 },
-                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(command_stop)),
+                Err(error) if is_retryable_transaction_error(&error) => Ok(Some(
+                    RetryAttempt::new(command_stop, retry_cause_from_error(&error)),
+                )),
                 Err(error) => Err(error),
             }
         })
@@ -1135,8 +1207,10 @@ where
         mut attempt: F,
     ) -> Result<(), B::Error>
     where
-        F: FnMut(&mut Self) -> Result<Option<Duration>, B::Error>,
+        F: FnMut(&mut Self) -> Result<Option<RetryAttempt>, B::Error>,
     {
+        let mut retry_attempts = 0u16;
+        let mut last_cause = None;
         for outer in 0..self.retries.outer_attempts {
             let retry_deadline = if initial_break || outer != 0 {
                 Some(self.start_retry_window()?)
@@ -1147,8 +1221,10 @@ where
             while inner_remaining > 0 {
                 match attempt(self)? {
                     None => return Ok(()),
-                    Some(command_stop) => {
-                        self.wait_until_retry_allowed(command_stop)?;
+                    Some(retry) => {
+                        retry_attempts = retry_attempts.saturating_add(1);
+                        last_cause = Some(retry.cause);
+                        self.wait_until_retry_allowed(retry.command_stop)?;
                         if self.retry_timer_expired(retry_deadline)? {
                             inner_remaining -= 1;
                         }
@@ -1156,10 +1232,11 @@ where
                 }
             }
         }
-        Err(Error::NoResponse)
+        Err(retry_exhausted_error(retry_attempts, last_cause))
     }
 
     fn start_retry_window(&mut self) -> Result<Duration, B::Error> {
+        self.wait_until_fresh_break_allowed()?;
         let started = self.bus.now().map_err(Error::Bus)?;
         self.bus.send_break().map_err(Error::Bus)?;
         Ok(started.saturating_add(RECORDER_FLOWCHART_RETRY_WINDOW))
@@ -1183,6 +1260,26 @@ where
             return Ok(true);
         };
         Ok(self.bus.now().map_err(Error::Bus)? >= deadline)
+    }
+
+    fn mark_response_completed_now(&mut self) -> Result<(), B::Error> {
+        let now = self.bus.now().map_err(Error::Bus)?;
+        self.fresh_break_allowed_at = Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED));
+        Ok(())
+    }
+
+    fn wait_until_fresh_break_allowed(&mut self) -> Result<(), B::Error> {
+        let Some(allowed_at) = self.fresh_break_allowed_at else {
+            return Ok(());
+        };
+        let now = self.bus.now().map_err(Error::Bus)?;
+        if now < allowed_at {
+            self.bus
+                .delay(allowed_at.saturating_sub(now))
+                .map_err(Error::Bus)?;
+        }
+        self.fresh_break_allowed_at = None;
+        Ok(())
     }
 
     fn send_command_bytes(&mut self, command: &[u8]) -> Result<(), B::Error> {
@@ -1216,6 +1313,7 @@ where
                 && buf[buf.len() - 2] == sdi12_core::CR
                 && buf[buf.len() - 1] == sdi12_core::LF
             {
+                self.mark_response_completed_now()?;
                 return Ok(());
             }
             timeout = INTER_CHARACTER_RECEIVE_MAX;
@@ -1241,6 +1339,7 @@ where
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
             if byte == sdi12_core::ETX {
+                self.mark_response_completed_now()?;
                 return Ok(());
             }
             self.read_line_append(buf, INTER_CHARACTER_RECEIVE_MAX)?;
@@ -1281,6 +1380,7 @@ where
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
         }
+        self.mark_response_completed_now()?;
         Ok(())
     }
 
@@ -1369,6 +1469,7 @@ where
 pub struct AsyncRecorder<B> {
     bus: B,
     retries: RetryPolicy,
+    fresh_break_allowed_at: Option<Duration>,
 }
 
 #[cfg(feature = "async")]
@@ -1377,11 +1478,16 @@ impl<B> AsyncRecorder<B> {
         Self {
             bus,
             retries: RetryPolicy::default(),
+            fresh_break_allowed_at: None,
         }
     }
 
     pub fn with_retries(bus: B, retries: RetryPolicy) -> Self {
-        Self { bus, retries }
+        Self {
+            bus,
+            retries,
+            fresh_break_allowed_at: None,
+        }
     }
 
     pub fn into_inner(self) -> B {
@@ -1399,6 +1505,7 @@ impl<B> From<Recorder<B>> for AsyncRecorder<B> {
         Self {
             bus: recorder.bus,
             retries: recorder.retries,
+            fresh_break_allowed_at: recorder.fresh_break_allowed_at,
         }
     }
 }
@@ -1902,6 +2009,17 @@ where
         index: u16,
         buf: &'a mut Vec<u8, BUF>,
     ) -> Result<BinaryPacket<'a>, B::Error> {
+        self.read_binary_packet_inner(address, index, buf, true)
+            .await
+    }
+
+    async fn read_binary_packet_inner<'a, const BUF: usize>(
+        &mut self,
+        address: Address,
+        index: u16,
+        buf: &'a mut Vec<u8, BUF>,
+        initial_break: bool,
+    ) -> Result<BinaryPacket<'a>, B::Error> {
         let mut command = String::<16>::new();
         Command::SendData {
             address,
@@ -1910,9 +2028,14 @@ where
         }
         .write_to(&mut command)?;
 
-        let mut succeeded = false;
-        'retry: for _ in 0..self.retries.outer_attempts {
-            let retry_deadline = Some(self.start_retry_window().await?);
+        let mut retry_attempts = 0u16;
+        let mut last_cause = None;
+        for outer in 0..self.retries.outer_attempts {
+            let retry_deadline = if initial_break || outer != 0 {
+                Some(self.start_retry_window().await?)
+            } else {
+                None
+            };
             let mut inner_remaining = self.retries.inner_attempts;
             while inner_remaining > 0 {
                 self.send_command_bytes(command.as_bytes()).await?;
@@ -1920,20 +2043,27 @@ where
                 sdi12_bus::AsyncSetFrameMode::set_frame_mode(&mut self.bus, FrameMode::Binary8N1)
                     .await
                     .map_err(Error::Bus)?;
-                match self.read_binary_response(buf).await {
+                let cause = match self.read_binary_response(buf).await {
                     Ok(()) => match sdi12_core::parse_binary_packet(buf.as_slice()) {
                         Ok(packet) if packet.address == address => {
-                            succeeded = true;
-                            break 'retry;
+                            let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
+                            self.expect_address(address, packet.address)?;
+                            return Ok(packet);
                         }
-                        Ok(_) => {}
-                        Err(error) if is_retryable_protocol_error(error) => {}
+                        Ok(_) => RetryCause::RejectedResponse,
+                        Err(error) if is_retryable_protocol_error(error) => {
+                            RetryCause::Protocol(error)
+                        }
                         Err(error) => return Err(Error::Protocol(error)),
                     },
-                    Err(error) if is_retryable_transaction_error(&error) => {}
+                    Err(error) if is_retryable_transaction_error(&error) => {
+                        retry_cause_from_error(&error)
+                    }
                     Err(error) => return Err(error),
-                }
+                };
 
+                retry_attempts = retry_attempts.saturating_add(1);
+                last_cause = Some(cause);
                 if self
                     .wait_until_next_retry(retry_deadline, command_stop)
                     .await?
@@ -1942,12 +2072,7 @@ where
                 }
             }
         }
-        if !succeeded {
-            return Err(Error::NoResponse);
-        }
-        let packet = sdi12_core::parse_binary_packet(buf.as_slice())?;
-        self.expect_address(address, packet.address)?;
-        Ok(packet)
+        Err(retry_exhausted_error(retry_attempts, last_cause))
     }
 
     pub async fn collect_binary<
@@ -2000,7 +2125,12 @@ where
         }
 
         for index in 0..=sdi12_core::MAX_HIGH_VOLUME_ASCII_VALUES {
-            let packet = self.read_binary_packet(session.address, index, buf).await?;
+            let initial_break = self
+                .session_data_fragment_needs_break(session, index)
+                .await?;
+            let packet = self
+                .read_binary_packet_inner(session.address, index, buf, initial_break)
+                .await?;
             packets += 1;
             if packet.data_type == BinaryDataType::InvalidRequest && packet.payload.is_empty() {
                 if values.len() < usize::from(session.status.count) {
@@ -2178,6 +2308,7 @@ where
     }
 
     async fn start_retry_window(&mut self) -> Result<Duration, B::Error> {
+        self.wait_until_fresh_break_allowed().await?;
         let started = self.now().await?;
         sdi12_bus::AsyncBus::send_break(&mut self.bus)
             .await
@@ -2203,6 +2334,26 @@ where
             return Ok(true);
         };
         Ok(self.now().await? >= deadline)
+    }
+
+    async fn mark_response_completed_now(&mut self) -> Result<(), B::Error> {
+        let now = self.now().await?;
+        self.fresh_break_allowed_at = Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED));
+        Ok(())
+    }
+
+    async fn wait_until_fresh_break_allowed(&mut self) -> Result<(), B::Error> {
+        let Some(allowed_at) = self.fresh_break_allowed_at else {
+            return Ok(());
+        };
+        let now = self.now().await?;
+        if now < allowed_at {
+            sdi12_bus::AsyncDelay::delay(&mut self.bus, allowed_at.saturating_sub(now))
+                .await
+                .map_err(Error::Bus)?;
+        }
+        self.fresh_break_allowed_at = None;
+        Ok(())
     }
 
     async fn send_command_bytes(&mut self, command: &[u8]) -> Result<(), B::Error> {
@@ -2243,6 +2394,7 @@ where
                 && buf[buf.len() - 2] == sdi12_core::CR
                 && buf[buf.len() - 1] == sdi12_core::LF
             {
+                self.mark_response_completed_now().await?;
                 return Ok(());
             }
             timeout = INTER_CHARACTER_RECEIVE_MAX;
@@ -2269,6 +2421,7 @@ where
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
             if byte == sdi12_core::ETX {
+                self.mark_response_completed_now().await?;
                 return Ok(());
             }
             self.read_line_append(buf, INTER_CHARACTER_RECEIVE_MAX)
@@ -2310,6 +2463,7 @@ where
             buf.push(byte)
                 .map_err(|_| Error::Protocol(ProtocolError::TooLong))?;
         }
+        self.mark_response_completed_now().await?;
         Ok(())
     }
 
@@ -2406,6 +2560,7 @@ where
 fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
     match error {
         Error::NoResponse
+        | Error::RetryExhausted { .. }
         | Error::Timeout
         | Error::ParityError
         | Error::FramingError
@@ -2417,6 +2572,31 @@ fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
         | Error::MeasurementAborted
         | Error::MeasurementNotReady
         | Error::TooManyValues => false,
+    }
+}
+
+fn retry_cause_from_error<E>(error: &Error<E>) -> RetryCause {
+    match error {
+        Error::NoResponse => RetryCause::NoResponse,
+        Error::Timeout => RetryCause::Timeout,
+        Error::ParityError => RetryCause::ParityError,
+        Error::FramingError => RetryCause::FramingError,
+        Error::BusContention => RetryCause::BusContention,
+        Error::Protocol(error) => RetryCause::Protocol(*error),
+        Error::RetryExhausted { last, .. } => *last,
+        Error::Bus(_)
+        | Error::UnexpectedAddress { .. }
+        | Error::IncompleteData { .. }
+        | Error::MeasurementAborted
+        | Error::MeasurementNotReady
+        | Error::TooManyValues => RetryCause::NoResponse,
+    }
+}
+
+fn retry_exhausted_error<E>(attempts: u16, last: Option<RetryCause>) -> Error<E> {
+    match last {
+        None | Some(RetryCause::NoResponse) => Error::NoResponse,
+        Some(last) => Error::RetryExhausted { attempts, last },
     }
 }
 
@@ -2735,6 +2915,37 @@ mod tests {
 
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0!");
+    }
+
+    #[test]
+    fn fresh_break_after_response_waits_for_no_break_window_to_expire() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0\r\n");
+        let mut identification: String<64> = String::new();
+        sdi12_core::write_identification_response(
+            address,
+            sdi12_core::Version::new(1, 4),
+            "RUSTSDI ",
+            "BRING1",
+            "001",
+            "HIL",
+            &mut identification,
+        )
+        .unwrap();
+        bus.push_bytes(identification.as_bytes());
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 64> = Vec::new();
+
+        recorder.acknowledge(address).unwrap();
+        recorder.identify(address, &mut buf).unwrap();
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0!0I!");
+        assert!(
+            bus.writes()
+                .contains(&WriteOp::Delay(IDLE_BEFORE_BREAK_REQUIRED))
+        );
     }
 
     #[test]
@@ -4314,6 +4525,14 @@ mod tests {
 
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
+        assert_eq!(
+            bus.writes()
+                .iter()
+                .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+                .count(),
+            1,
+            "immediate high-volume binary DB0 must use the no-break data window"
+        );
         assert_eq!(bus.current_frame_mode(), Some(FrameMode::Binary8N1));
     }
 
@@ -4394,6 +4613,14 @@ mod tests {
         assert_eq!(data.data_type, None);
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0HB!0DB0!0DB1!");
+        assert_eq!(
+            bus.writes()
+                .iter()
+                .filter(|op| matches!(op, WriteOp::Drive(LineState::Spacing)))
+                .count(),
+            2,
+            "DB0 uses the no-break window; later DBn fragments use a fresh break"
+        );
     }
 
     #[test]

@@ -35,6 +35,14 @@ path = "src/bin/recorder-rmt-tx.rs"
 name = "sensor-rmt-tx"
 path = "src/bin/sensor-rmt-tx.rs"
 
+[[bin]]
+name = "rmt-tx-line-probe"
+path = "src/bin/rmt-tx-line-probe.rs"
+
+[[bin]]
+name = "line-level-probe"
+path = "src/bin/line-level-probe.rs"
+
 [target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
 esp-backtrace = { workspace = true, features = [
     "esp32s3",
