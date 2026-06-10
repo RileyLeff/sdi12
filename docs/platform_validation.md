@@ -419,7 +419,14 @@ Current confidence:
   ESP RMT tick plan. It accumulates recorder break, mark-before-command,
   sensor mark-before-response, ASCII 7E1 bytes, and high-volume binary 8N1
   bytes into RMT-style pulse symbols, then target-checks conversion to
-  `esp_hal::rmt::PulseCode`.
+  `esp_hal::rmt::PulseCode`. The encoder now sizes worst-case symbol capacity,
+  keeps appends transactional, splits over-long pulses into legal RMT halves,
+  and flushes at byte boundaries if a staging buffer fills.
+- `sdi12-adapter-esp` also includes a pure host-tested edge-stream decoder for
+  future RMT RX work. It consumes semantic marking/spacing runs, emits break,
+  byte, parity, and framing events for ASCII 7E1 and binary 8N1, and can convert
+  RMT half-pulses through the selected line-level mapping. This is decoder
+  groundwork, not a validated RMT RX hardware adapter yet.
 - `firmware/esp32-s3` builds `recorder-rmt-tx` and `sensor-rmt-tx` for
   `xtensa-esp32s3-none-elf`. These are hybrid RMT-TX/GPIO-RX examples: GPIO4
   is owned by RMT channel 0 for outbound waveforms, while GPIO5 is a separate
@@ -427,6 +434,10 @@ Current confidence:
   open-drain with high/marking idle on the rev B pull-up harness. This avoids
   unsafe pin cloning while giving RMT ownership of outbound timing and the
   generic GPIO adapter ownership of receive timing.
+- `firmware/esp32-s3` builds `recorder-rmt-uart-rx` for
+  `xtensa-esp32s3-none-elf`. It keeps RMT TX on GPIO4 but uses UART1 RX on
+  GPIO5 for recorder byte reception and error events. It is target-built and
+  ready for owned-board smoke validation; it is not bench-passed yet.
 - A logic-level owned-board bench run on June 10, 2026 used two ESP32-S3-WROOM-1
   boards over GPIO4. Each GPIO4 connected through 1 kOhm series resistance to a
   shared data node with a 4.7 kOhm pulldown and common ground. The recorder
@@ -466,12 +477,15 @@ Current confidence:
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-gpio
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-gpio
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-tx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-uart-rx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
   against `esp_hal::uart::Config`: 1200-baud 7E1 for ASCII command/response
-  traffic and 1200-baud 8N1 for high-volume binary traffic.
+  traffic and 1200-baud 8N1 for high-volume binary traffic. The UART RX tap
+  adapter maps HAL parity, framing, glitch, and FIFO-overflow reports to SDI-12
+  bus events for recorder retry diagnostics.
 - With `esp32s3`, the adapter also target-checks `esp_hal::rmt` channel config
   and pulse-code types for a 1 MHz RMT tick plan, a 12.5 ms recorder break, and
   the required mark-before-command interval. The board wrapper still chooses
@@ -497,3 +511,5 @@ Resume criteria:
   the owned-board RMT smoke from protocol pass to hardware-complete evidence.
   Measure RMT idle output, break duration, bit periods, release behavior,
   voltage levels, and slew rate.
+- Run `recorder-rmt-uart-rx` against the validated RMT/GPIO or GPIO sensor path
+  before claiming the UART RX tap as bench-passed.
