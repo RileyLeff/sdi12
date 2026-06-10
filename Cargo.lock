@@ -2393,6 +2393,7 @@ dependencies = [
  "heapless 0.9.3",
  "sdi12-adapter-esp",
  "sdi12-bringup",
+ "sdi12-bus",
  "sdi12-core",
 ]
 

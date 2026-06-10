@@ -415,6 +415,17 @@ Current confidence:
   and input release, then run the shared recorder smoke workload or
   `BringupDemoSensor` responder loop. Logs use `esp-println` over JTAG serial
   and include the shared evidence report.
+- `sdi12-adapter-esp` includes a host-tested RMT symbol encoder for the 1 MHz
+  ESP RMT tick plan. It accumulates recorder break, mark-before-command,
+  sensor mark-before-response, ASCII 7E1 bytes, and high-volume binary 8N1
+  bytes into RMT-style pulse symbols, then target-checks conversion to
+  `esp_hal::rmt::PulseCode`.
+- `firmware/esp32-s3` builds `recorder-rmt-tx` and `sensor-rmt-tx` for
+  `xtensa-esp32s3-none-elf`. These are hybrid RMT-TX/GPIO-RX examples: GPIO4
+  is owned by RMT channel 0 for outbound waveforms, while GPIO5 is a separate
+  receive/detect tap using the generic GPIO bus. This avoids unsafe pin cloning
+  and gives the next bench run a concrete RMT path, but it is not yet a bench
+  pass.
 - A logic-level owned-board bench run on June 10, 2026 used two ESP32-S3-WROOM-1
   boards over GPIO4. Each GPIO4 connected through 1 kOhm series resistance to a
   shared data node with a 4.7 kOhm pulldown and common ground. The recorder
@@ -443,6 +454,8 @@ Current confidence:
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-preflight
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-gpio
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-gpio
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin recorder-rmt-tx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --bin sensor-rmt-tx
   ```
 
 - With `esp32s3`, the adapter target-checks SDI-12 UART frame configurations
@@ -469,4 +482,9 @@ Resume criteria:
 - Capture break, bit-period, idle, release, and responder-latency measurements
   for the GPIO path before upgrading the owned-board smoke from protocol pass to
   hardware-complete evidence.
-- Implement and bench the RMT-assisted path against the passing GPIO baseline.
+- Bench `recorder-rmt-tx` against the passing GPIO demo sensor first. Wire GPIO4
+  through 1 kOhm to the shared node and wire GPIO5 to the same shared node as
+  the recorder receive tap. If that passes, run `sensor-rmt-tx` against the
+  passing GPIO recorder, then the RMT-TX/RMT-TX pairing. Capture RMT idle output
+  and release behavior before treating RMT-TX as equivalent to GPIO input
+  release.

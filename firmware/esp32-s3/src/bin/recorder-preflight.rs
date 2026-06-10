@@ -11,11 +11,12 @@ mod firmware {
         clock::CpuClock,
         gpio::Level,
         main,
+        rmt::PulseCode,
         time::{Duration, Instant},
     };
     use esp_println::println;
     use heapless::String;
-    use sdi12_adapter_esp::{EspProfile, esp_hal_rmt, esp_hal_uart};
+    use sdi12_adapter_esp::{EspProfile, RmtLineLevels, RmtSymbol, esp_hal_rmt, esp_hal_uart};
     use sdi12_bringup::{
         RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY, RecorderSmokeOptions,
         evidence::{
@@ -29,6 +30,7 @@ mod firmware {
     const RMT_TX_CHANNEL: &str = "RMT0";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
     const EVIDENCE_REPORT_BYTES: usize = 2048;
+    const RMT_SYMBOLS: usize = 64;
 
     #[main]
     fn main() -> ! {
@@ -39,6 +41,15 @@ mod firmware {
         let _rmt_tx_config = esp_hal_rmt::tx_channel_config();
         let _rmt_rx_config = esp_hal_rmt::rx_break_detector_config();
         let _break_mark = esp_hal_rmt::recorder_break_and_mark_pulses(Level::High, Level::Low);
+        let mut rmt_symbols = [RmtSymbol::END; RMT_SYMBOLS];
+        let mut pulse_codes = [PulseCode::end_marker(); RMT_SYMBOLS];
+        let rmt_command_pulses = esp_hal_rmt::encode_recorder_command_pulse_codes(
+            RmtLineLevels::ACTIVE_HIGH_SPACING,
+            b"?!",
+            &mut rmt_symbols,
+            &mut pulse_codes,
+        )
+        .unwrap_or(0);
         let address = Address::zero();
         let profile = EspProfile::esp32_s3_wroom1_recorder(DATA_PIN, RMT_TX_CHANNEL);
         let recorder_case = profile.recorder_hil_case(
@@ -87,7 +98,10 @@ mod firmware {
             "ESP32-S3 recorder preflight: data_pin={} rmt_tx={} missing_evidence={}",
             DATA_PIN, RMT_TX_CHANNEL, missing_count
         );
-        println!("UART 1200-baud ASCII 7E1/binary 8N1 and RMT break configs compiled");
+        println!(
+            "UART 1200-baud ASCII 7E1/binary 8N1 and RMT break/config/command pulse helpers compiled; ?! pulse_codes={}",
+            rmt_command_pulses
+        );
         println!(
             "real SDI-12 bus binding, release timing, and electrical evidence still require bench hardware"
         );

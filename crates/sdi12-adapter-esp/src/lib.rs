@@ -253,16 +253,337 @@ pub mod esp_hal_gpio {
 
 pub const ESP_RMT_TICK_HZ: u32 = 1_000_000;
 pub const ESP_RMT_TICK_US: u32 = 1;
+pub const ESP_RMT_BIT_TICKS: u16 = sdi12_bus::BIT_TIME_US as u16;
 pub const ESP_RMT_RECORDER_BREAK_TICKS: u16 =
     sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() as u16;
 pub const ESP_RMT_MARK_BEFORE_COMMAND_TICKS: u16 =
     sdi12_bus::MARK_BEFORE_COMMAND.as_micros() as u16;
+pub const ESP_RMT_RECORDER_COMMAND_MARK_TICKS: u16 =
+    sdi12_bus::RECORDER_FLOWCHART_MARK_BEFORE_COMMAND.as_micros() as u16;
+pub const ESP_RMT_SENSOR_RESPONSE_MARK_TICKS: u16 =
+    sdi12_bus::SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE.as_micros() as u16;
 pub const ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS: u16 =
     sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() as u16;
+pub const ESP_RMT_MAX_PULSE_TICKS: u16 = 0x7fff;
 
+const _: () = assert!(sdi12_bus::BIT_TIME_US <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::MARK_BEFORE_COMMAND.as_micros() <= u16::MAX as u64);
+const _: () =
+    assert!(sdi12_bus::RECORDER_FLOWCHART_MARK_BEFORE_COMMAND.as_micros() <= u16::MAX as u64);
+const _: () =
+    assert!(sdi12_bus::SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE.as_micros() <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() <= u16::MAX as u64);
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RmtLevel {
+    Low,
+    High,
+}
+
+impl RmtLevel {
+    pub const fn is_high(self) -> bool {
+        matches!(self, Self::High)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RmtLineLevels {
+    pub marking: RmtLevel,
+    pub spacing: RmtLevel,
+}
+
+impl RmtLineLevels {
+    pub const ACTIVE_HIGH_SPACING: Self = Self {
+        marking: RmtLevel::Low,
+        spacing: RmtLevel::High,
+    };
+
+    pub const ACTIVE_HIGH_MARKING: Self = Self {
+        marking: RmtLevel::High,
+        spacing: RmtLevel::Low,
+    };
+
+    pub const fn level_for_state(self, state: sdi12_bus::LineState) -> RmtLevel {
+        match state {
+            sdi12_bus::LineState::Marking => self.marking,
+            sdi12_bus::LineState::Spacing => self.spacing,
+        }
+    }
+}
+
+impl Default for RmtLineLevels {
+    fn default() -> Self {
+        Self::ACTIVE_HIGH_SPACING
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RmtHalfPulse {
+    pub level: RmtLevel,
+    pub ticks: u16,
+}
+
+impl RmtHalfPulse {
+    pub const fn new(level: RmtLevel, ticks: u16) -> Self {
+        Self { level, ticks }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct RmtSymbol {
+    pub level1: RmtLevel,
+    pub length1: u16,
+    pub level2: RmtLevel,
+    pub length2: u16,
+}
+
+impl RmtSymbol {
+    pub const END: Self = Self {
+        level1: RmtLevel::Low,
+        length1: 0,
+        level2: RmtLevel::Low,
+        length2: 0,
+    };
+
+    pub const fn new(level1: RmtLevel, length1: u16, level2: RmtLevel, length2: u16) -> Self {
+        Self {
+            level1,
+            length1,
+            level2,
+            length2,
+        }
+    }
+
+    pub const fn from_first(half: RmtHalfPulse) -> Self {
+        Self {
+            level1: half.level,
+            length1: half.ticks,
+            level2: RmtLevel::Low,
+            length2: 0,
+        }
+    }
+
+    pub const fn is_end_marker(self) -> bool {
+        self.length1 == 0 || self.length2 == 0
+    }
+}
+
+impl Default for RmtSymbol {
+    fn default() -> Self {
+        Self::END
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RmtEncodeError {
+    BufferTooSmall,
+    PulseTooLong,
+    Protocol(sdi12_bus::protocol::Error),
+}
+
+impl From<sdi12_bus::protocol::Error> for RmtEncodeError {
+    fn from(value: sdi12_bus::protocol::Error) -> Self {
+        Self::Protocol(value)
+    }
+}
+
+pub struct RmtSymbolEncoder<'a> {
+    levels: RmtLineLevels,
+    symbols: &'a mut [RmtSymbol],
+    half_pulses: usize,
+}
+
+impl<'a> RmtSymbolEncoder<'a> {
+    pub fn new(levels: RmtLineLevels, symbols: &'a mut [RmtSymbol]) -> Self {
+        for symbol in symbols.iter_mut() {
+            *symbol = RmtSymbol::END;
+        }
+        Self::resume(levels, symbols, 0)
+    }
+
+    pub fn resume(
+        levels: RmtLineLevels,
+        symbols: &'a mut [RmtSymbol],
+        half_pulses: usize,
+    ) -> Self {
+        Self {
+            levels,
+            symbols,
+            half_pulses,
+        }
+    }
+
+    pub const fn half_pulses(&self) -> usize {
+        self.half_pulses
+    }
+
+    pub fn append_state(
+        &mut self,
+        state: sdi12_bus::LineState,
+        ticks: u16,
+    ) -> Result<(), RmtEncodeError> {
+        self.append_level(self.levels.level_for_state(state), ticks)
+    }
+
+    pub fn append_bit(&mut self, bit: bool) -> Result<(), RmtEncodeError> {
+        let state = if bit {
+            sdi12_bus::LineState::Marking
+        } else {
+            sdi12_bus::LineState::Spacing
+        };
+        self.append_state(state, ESP_RMT_BIT_TICKS)
+    }
+
+    pub fn append_8n1(&mut self, raw: u8) -> Result<(), RmtEncodeError> {
+        self.append_bit(false)?;
+        for bit in 0..8 {
+            self.append_bit(raw & (1 << bit) != 0)?;
+        }
+        self.append_bit(true)
+    }
+
+    pub fn append_byte(
+        &mut self,
+        mode: sdi12_bus::FrameMode,
+        byte: u8,
+    ) -> Result<(), RmtEncodeError> {
+        let raw = match mode {
+            sdi12_bus::FrameMode::Ascii7E1 => sdi12_bus::protocol::pack_7e1_as_8n1(byte)?,
+            sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => byte,
+        };
+        self.append_8n1(raw)
+    }
+
+    pub fn append_bytes(
+        &mut self,
+        mode: sdi12_bus::FrameMode,
+        bytes: &[u8],
+    ) -> Result<(), RmtEncodeError> {
+        for &byte in bytes {
+            self.append_byte(mode, byte)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<usize, RmtEncodeError> {
+        if self.half_pulses == 0 {
+            return Err(RmtEncodeError::BufferTooSmall);
+        }
+
+        let used_symbols = self.half_pulses.div_ceil(2);
+        if self.half_pulses % 2 == 0 {
+            let Some(end) = self.symbols.get_mut(used_symbols) else {
+                return Err(RmtEncodeError::BufferTooSmall);
+            };
+            *end = RmtSymbol::END;
+            Ok(used_symbols + 1)
+        } else {
+            Ok(used_symbols)
+        }
+    }
+
+    fn append_level(&mut self, level: RmtLevel, ticks: u16) -> Result<(), RmtEncodeError> {
+        if ticks == 0 {
+            return Ok(());
+        }
+        if ticks > ESP_RMT_MAX_PULSE_TICKS {
+            return Err(RmtEncodeError::PulseTooLong);
+        }
+        if self.try_extend_last(level, ticks)? {
+            return Ok(());
+        }
+        self.push_half(RmtHalfPulse::new(level, ticks))
+    }
+
+    fn try_extend_last(&mut self, level: RmtLevel, ticks: u16) -> Result<bool, RmtEncodeError> {
+        if self.half_pulses == 0 {
+            return Ok(false);
+        }
+
+        let half_index = self.half_pulses - 1;
+        let symbol = &mut self.symbols[half_index / 2];
+        let (last_level, last_ticks) = if half_index % 2 == 0 {
+            (symbol.level1, &mut symbol.length1)
+        } else {
+            (symbol.level2, &mut symbol.length2)
+        };
+
+        if last_level != level {
+            return Ok(false);
+        }
+
+        let Some(next_ticks) = last_ticks.checked_add(ticks) else {
+            return Err(RmtEncodeError::PulseTooLong);
+        };
+        if next_ticks > ESP_RMT_MAX_PULSE_TICKS {
+            return Ok(false);
+        }
+
+        *last_ticks = next_ticks;
+        Ok(true)
+    }
+
+    fn push_half(&mut self, half: RmtHalfPulse) -> Result<(), RmtEncodeError> {
+        let symbol_index = self.half_pulses / 2;
+        let Some(symbol) = self.symbols.get_mut(symbol_index) else {
+            return Err(RmtEncodeError::BufferTooSmall);
+        };
+
+        if self.half_pulses % 2 == 0 {
+            *symbol = RmtSymbol::from_first(half);
+        } else {
+            symbol.level2 = half.level;
+            symbol.length2 = half.ticks;
+        }
+
+        self.half_pulses += 1;
+        Ok(())
+    }
+}
+
+pub fn encode_recorder_wake_symbols(
+    levels: RmtLineLevels,
+    out: &mut [RmtSymbol],
+) -> Result<usize, RmtEncodeError> {
+    let mut encoder = RmtSymbolEncoder::new(levels, out);
+    encoder.append_state(sdi12_bus::LineState::Spacing, ESP_RMT_RECORDER_BREAK_TICKS)?;
+    encoder.append_state(
+        sdi12_bus::LineState::Marking,
+        ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
+    )?;
+    encoder.finish()
+}
+
+pub fn encode_recorder_command_symbols(
+    levels: RmtLineLevels,
+    command: &[u8],
+    out: &mut [RmtSymbol],
+) -> Result<usize, RmtEncodeError> {
+    let mut encoder = RmtSymbolEncoder::new(levels, out);
+    encoder.append_state(sdi12_bus::LineState::Spacing, ESP_RMT_RECORDER_BREAK_TICKS)?;
+    encoder.append_state(
+        sdi12_bus::LineState::Marking,
+        ESP_RMT_RECORDER_COMMAND_MARK_TICKS,
+    )?;
+    encoder.append_bytes(sdi12_bus::FrameMode::Ascii7E1, command)?;
+    encoder.finish()
+}
+
+pub fn encode_sensor_response_symbols(
+    levels: RmtLineLevels,
+    mode: sdi12_bus::FrameMode,
+    response: &[u8],
+    out: &mut [RmtSymbol],
+) -> Result<usize, RmtEncodeError> {
+    let mut encoder = RmtSymbolEncoder::new(levels, out);
+    encoder.append_state(
+        sdi12_bus::LineState::Marking,
+        ESP_RMT_SENSOR_RESPONSE_MARK_TICKS,
+    )?;
+    encoder.append_bytes(mode, response)?;
+    encoder.finish()
+}
 
 #[cfg(all(
     any(target_arch = "xtensa", target_arch = "riscv32"),
@@ -302,14 +623,281 @@ pub mod esp_hal_uart {
 ))]
 pub mod esp_hal_rmt {
     use esp_hal::{
+        Blocking,
         gpio::Level,
-        rmt::{PulseCode, RxChannelConfig, TxChannelConfig},
+        rmt::{Channel, Error as HalRmtError, PulseCode, RxChannelConfig, Tx, TxChannelConfig},
+    };
+    use sdi12_bus::{
+        BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
+        LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent, WriteByte,
     };
 
     use super::{
         ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
-        ESP_RMT_RECORDER_BREAK_TICKS,
+        ESP_RMT_RECORDER_BREAK_TICKS, RmtEncodeError, RmtLevel, RmtLineLevels, RmtSymbol,
+        RmtSymbolEncoder,
     };
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum EspRmtTxBusError<E> {
+        Inner(E),
+        Encode(RmtEncodeError),
+        Rmt(HalRmtError),
+        ChannelTaken,
+    }
+
+    impl<E> From<RmtEncodeError> for EspRmtTxBusError<E> {
+        fn from(value: RmtEncodeError) -> Self {
+            Self::Encode(value)
+        }
+    }
+
+    pub struct EspRmtTxBus<'d, R, const SYMBOLS: usize> {
+        tx: Option<Channel<'d, Blocking, Tx>>,
+        inner: R,
+        levels: RmtLineLevels,
+        mode: FrameMode,
+        symbols: [RmtSymbol; SYMBOLS],
+        pulse_codes: [PulseCode; SYMBOLS],
+        half_pulses: usize,
+        pending_drive: Option<LineState>,
+    }
+
+    impl<'d, R, const SYMBOLS: usize> EspRmtTxBus<'d, R, SYMBOLS> {
+        pub fn new(tx: Channel<'d, Blocking, Tx>, inner: R, levels: RmtLineLevels) -> Self {
+            Self {
+                tx: Some(tx),
+                inner,
+                levels,
+                mode: FrameMode::Ascii7E1,
+                symbols: [RmtSymbol::END; SYMBOLS],
+                pulse_codes: [PulseCode::end_marker(); SYMBOLS],
+                half_pulses: 0,
+                pending_drive: None,
+            }
+        }
+
+        pub fn into_parts(self) -> (Channel<'d, Blocking, Tx>, R) {
+            (
+                self.tx
+                    .expect("RMT TX channel should be present outside active transactions"),
+                self.inner,
+            )
+        }
+
+        pub const fn frame_mode(&self) -> FrameMode {
+            self.mode
+        }
+
+        pub fn inner_ref(&self) -> &R {
+            &self.inner
+        }
+
+        pub fn inner_mut(&mut self) -> &mut R {
+            &mut self.inner
+        }
+
+        fn append_pending_state(
+            &mut self,
+            duration: Duration,
+        ) -> Result<bool, EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            let Some(state) = self.pending_drive else {
+                return Ok(false);
+            };
+            let ticks = rmt_ticks_from_duration::<R::Error>(duration)?;
+            let mut encoder =
+                RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+            encoder.append_state(state, ticks)?;
+            self.half_pulses = encoder.half_pulses();
+            Ok(true)
+        }
+
+        fn append_byte(&mut self, byte: u8) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            self.pending_drive = None;
+            let mut encoder =
+                RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+            encoder.append_byte(self.mode, byte)?;
+            self.half_pulses = encoder.half_pulses();
+            Ok(())
+        }
+
+        fn reset_tx_buffer(&mut self) {
+            self.half_pulses = 0;
+            self.pending_drive = None;
+            for symbol in self.symbols.iter_mut() {
+                *symbol = RmtSymbol::END;
+            }
+            for pulse_code in self.pulse_codes.iter_mut() {
+                *pulse_code = PulseCode::end_marker();
+            }
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> ErrorType for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        type Error = EspRmtTxBusError<R::Error>;
+    }
+
+    impl<R, const SYMBOLS: usize> SetFrameMode for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            self.mode = mode;
+            Ok(())
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> DriveLine for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+            self.pending_drive = Some(state);
+            Ok(())
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> ReleaseLine for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ReleaseLine + Flush,
+    {
+        fn release_line(&mut self) -> Result<(), Self::Error> {
+            self.flush()?;
+            self.inner.release_line().map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> Delay for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: Delay,
+    {
+        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            if self.append_pending_state(duration)? {
+                Ok(())
+            } else {
+                self.inner.delay(duration).map_err(EspRmtTxBusError::Inner)
+            }
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> MonotonicClock for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: MonotonicClock,
+    {
+        fn now(&mut self) -> Result<Duration, Self::Error> {
+            self.inner.now().map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> WriteByte for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+            self.append_byte(byte)
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> ReadByte for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ReadByte,
+    {
+        fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            self.inner
+                .read_byte(timeout)
+                .map_err(EspRmtTxBusError::Inner)
+        }
+
+        fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.inner
+                .read_event(timeout)
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> Flush for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            if self.half_pulses == 0 {
+                return Ok(());
+            }
+
+            let encoder = RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+            let symbol_count = encoder.finish()?;
+            copy_symbols_as_pulse_codes(&self.symbols[..symbol_count], &mut self.pulse_codes)?;
+
+            let tx = self.tx.take().ok_or(EspRmtTxBusError::ChannelTaken)?;
+            let transaction = match tx.transmit(&self.pulse_codes[..symbol_count]) {
+                Ok(transaction) => transaction,
+                Err((error, tx)) => {
+                    self.tx = Some(tx);
+                    return Err(EspRmtTxBusError::Rmt(error));
+                }
+            };
+
+            match transaction.wait() {
+                Ok(tx) => {
+                    self.tx = Some(tx);
+                    self.reset_tx_buffer();
+                    Ok(())
+                }
+                Err((error, tx)) => {
+                    self.tx = Some(tx);
+                    self.reset_tx_buffer();
+                    Err(EspRmtTxBusError::Rmt(error))
+                }
+            }
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> DetectBreak for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: DetectBreak,
+    {
+        fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            self.inner
+                .wait_for_break(timeout)
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> DetectIdle for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: DetectIdle,
+    {
+        fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            self.inner
+                .wait_for_idle(timeout)
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    impl<R, const SYMBOLS: usize> WaitForEvent for EspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: WaitForEvent,
+    {
+        fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.inner
+                .wait_for_event(timeout)
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    fn rmt_ticks_from_duration<E>(duration: Duration) -> Result<u16, EspRmtTxBusError<E>> {
+        u16::try_from(duration.as_micros())
+            .map_err(|_| EspRmtTxBusError::Encode(RmtEncodeError::PulseTooLong))
+    }
 
     pub fn tx_channel_config() -> TxChannelConfig {
         TxChannelConfig::default()
@@ -337,6 +925,57 @@ pub mod esp_hal_rmt {
             ),
             PulseCode::end_marker(),
         ]
+    }
+
+    pub const fn level_from_rmt(level: RmtLevel) -> Level {
+        if level.is_high() {
+            Level::High
+        } else {
+            Level::Low
+        }
+    }
+
+    pub const fn pulse_code_from_symbol(symbol: RmtSymbol) -> PulseCode {
+        PulseCode::new(
+            level_from_rmt(symbol.level1),
+            symbol.length1,
+            level_from_rmt(symbol.level2),
+            symbol.length2,
+        )
+    }
+
+    pub fn copy_symbols_as_pulse_codes(
+        symbols: &[RmtSymbol],
+        out: &mut [PulseCode],
+    ) -> Result<usize, RmtEncodeError> {
+        if out.len() < symbols.len() {
+            return Err(RmtEncodeError::BufferTooSmall);
+        }
+        for (src, dst) in symbols.iter().zip(out.iter_mut()) {
+            *dst = pulse_code_from_symbol(*src);
+        }
+        Ok(symbols.len())
+    }
+
+    pub fn encode_recorder_command_pulse_codes(
+        levels: RmtLineLevels,
+        command: &[u8],
+        symbols: &mut [RmtSymbol],
+        pulse_codes: &mut [PulseCode],
+    ) -> Result<usize, RmtEncodeError> {
+        let symbol_count = super::encode_recorder_command_symbols(levels, command, symbols)?;
+        copy_symbols_as_pulse_codes(&symbols[..symbol_count], pulse_codes)
+    }
+
+    pub fn encode_sensor_response_pulse_codes(
+        levels: RmtLineLevels,
+        mode: sdi12_bus::FrameMode,
+        response: &[u8],
+        symbols: &mut [RmtSymbol],
+        pulse_codes: &mut [PulseCode],
+    ) -> Result<usize, RmtEncodeError> {
+        let symbol_count = super::encode_sensor_response_symbols(levels, mode, response, symbols)?;
+        copy_symbols_as_pulse_codes(&symbols[..symbol_count], pulse_codes)
     }
 }
 
@@ -521,7 +1160,9 @@ impl EspProfile {
 pub const VALIDATION_STEPS: &[&str] = &[
     "target-check esp-hal UART config for SDI-12 ASCII 7E1 and binary 8N1",
     "target-check esp-hal RMT config and pulse-code types for break/mark timing",
+    "target-check RMT-TX/GPIO-RX recorder and sensor firmware with a separate receive tap",
     "validate UART 1200-baud 7E1 support or choose packed 8N1",
+    "bench RMT-TX recorder against GPIO sensor before RMT-TX sensor pairings",
     "capture RMT or GPIO break generation and release timing",
     "capture ASCII and high-volume binary frame timing",
     "verify parity/framing event handling or documented retry fallback",
@@ -708,5 +1349,124 @@ mod frame_mode_tests {
         assert_eq!(ESP_RMT_RECORDER_BREAK_TICKS, 12_500);
         assert_eq!(ESP_RMT_MARK_BEFORE_COMMAND_TICKS, 8_330);
         assert_eq!(ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, 12_000);
+    }
+
+    #[test]
+    fn rmt_wake_symbols_encode_break_and_spec_mark() {
+        let mut symbols = [RmtSymbol::END; 4];
+        let count =
+            encode_recorder_wake_symbols(RmtLineLevels::ACTIVE_HIGH_SPACING, &mut symbols).unwrap();
+
+        assert_eq!(count, 2);
+        assert_eq!(
+            symbols[0],
+            RmtSymbol::new(
+                RmtLevel::High,
+                ESP_RMT_RECORDER_BREAK_TICKS,
+                RmtLevel::Low,
+                ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
+            )
+        );
+        assert_eq!(symbols[1], RmtSymbol::END);
+    }
+
+    #[test]
+    fn rmt_recorder_command_symbols_encode_flowchart_mark_and_7e1() {
+        let mut symbols = [RmtSymbol::END; 16];
+        let count = encode_recorder_command_symbols(
+            RmtLineLevels::ACTIVE_HIGH_SPACING,
+            b"0!",
+            &mut symbols,
+        )
+        .unwrap();
+
+        assert!(count > 2);
+        assert_eq!(
+            symbols[0],
+            RmtSymbol::new(
+                RmtLevel::High,
+                ESP_RMT_RECORDER_BREAK_TICKS,
+                RmtLevel::Low,
+                ESP_RMT_RECORDER_COMMAND_MARK_TICKS,
+            )
+        );
+
+        let halves = collect_halves::<32>(&symbols[..count]);
+        assert_eq!(
+            halves[2],
+            RmtHalfPulse::new(RmtLevel::High, 5 * ESP_RMT_BIT_TICKS)
+        );
+        assert_eq!(
+            halves[3],
+            RmtHalfPulse::new(RmtLevel::Low, 2 * ESP_RMT_BIT_TICKS)
+        );
+        assert_eq!(
+            halves[4],
+            RmtHalfPulse::new(RmtLevel::High, 2 * ESP_RMT_BIT_TICKS)
+        );
+        assert_eq!(
+            halves[5],
+            RmtHalfPulse::new(RmtLevel::Low, ESP_RMT_BIT_TICKS)
+        );
+        assert!(symbols[count - 1].is_end_marker());
+    }
+
+    #[test]
+    fn rmt_sensor_response_symbols_support_binary_8n1() {
+        let mut symbols = [RmtSymbol::END; 16];
+        let count = encode_sensor_response_symbols(
+            RmtLineLevels::ACTIVE_HIGH_SPACING,
+            sdi12_bus::FrameMode::Binary8N1,
+            &[0xff],
+            &mut symbols,
+        )
+        .unwrap();
+
+        let halves = collect_halves::<32>(&symbols[..count]);
+        assert_eq!(
+            halves[0],
+            RmtHalfPulse::new(RmtLevel::Low, ESP_RMT_SENSOR_RESPONSE_MARK_TICKS)
+        );
+        assert_eq!(
+            halves[1],
+            RmtHalfPulse::new(RmtLevel::High, ESP_RMT_BIT_TICKS)
+        );
+        assert_eq!(
+            halves[2],
+            RmtHalfPulse::new(RmtLevel::Low, 9 * ESP_RMT_BIT_TICKS)
+        );
+        assert!(symbols[count - 1].is_end_marker());
+    }
+
+    #[test]
+    fn rmt_symbol_encoder_reports_small_buffers() {
+        let mut symbols = [RmtSymbol::END; 1];
+        let error = encode_recorder_command_symbols(
+            RmtLineLevels::ACTIVE_HIGH_SPACING,
+            b"0!",
+            &mut symbols,
+        )
+        .unwrap_err();
+
+        assert_eq!(error, RmtEncodeError::BufferTooSmall);
+    }
+
+    fn collect_halves<const N: usize>(symbols: &[RmtSymbol]) -> heapless::Vec<RmtHalfPulse, N> {
+        let mut halves = heapless::Vec::new();
+        for symbol in symbols {
+            if symbol.length1 == 0 {
+                break;
+            }
+            halves
+                .push(RmtHalfPulse::new(symbol.level1, symbol.length1))
+                .unwrap();
+            if symbol.length2 == 0 {
+                break;
+            }
+            halves
+                .push(RmtHalfPulse::new(symbol.level2, symbol.length2))
+                .unwrap();
+        }
+        halves
     }
 }

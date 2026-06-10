@@ -11,11 +11,12 @@ mod firmware {
         clock::CpuClock,
         gpio::Level,
         main,
+        rmt::PulseCode,
         time::{Duration, Instant},
     };
     use esp_println::println;
     use heapless::String;
-    use sdi12_adapter_esp::{EspProfile, esp_hal_rmt, esp_hal_uart};
+    use sdi12_adapter_esp::{EspProfile, RmtLineLevels, RmtSymbol, esp_hal_rmt, esp_hal_uart};
     use sdi12_bringup::{
         BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY,
         evidence::{
@@ -23,12 +24,14 @@ mod firmware {
             write_evidence_report,
         },
     };
+    use sdi12_bus::FrameMode;
     use sdi12_core::Address;
 
     const DATA_PIN: &str = "GPIO4";
     const RMT_RX_CHANNEL: &str = "RMT4";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
     const EVIDENCE_REPORT_BYTES: usize = 2048;
+    const RMT_SYMBOLS: usize = 64;
 
     #[main]
     fn main() -> ! {
@@ -39,6 +42,16 @@ mod firmware {
         let _rmt_tx_config = esp_hal_rmt::tx_channel_config();
         let _rmt_rx_config = esp_hal_rmt::rx_break_detector_config();
         let _break_mark = esp_hal_rmt::recorder_break_and_mark_pulses(Level::High, Level::Low);
+        let mut rmt_symbols = [RmtSymbol::END; RMT_SYMBOLS];
+        let mut pulse_codes = [PulseCode::end_marker(); RMT_SYMBOLS];
+        let rmt_response_pulses = esp_hal_rmt::encode_sensor_response_pulse_codes(
+            RmtLineLevels::ACTIVE_HIGH_SPACING,
+            FrameMode::Ascii7E1,
+            b"0\r\n",
+            &mut rmt_symbols,
+            &mut pulse_codes,
+        )
+        .unwrap_or(0);
         let address = Address::zero();
         let profile = EspProfile::esp32_s3_wroom1_sensor(DATA_PIN, RMT_RX_CHANNEL);
         let sensor_case = profile.demo_sensor_hil_case(
@@ -87,7 +100,10 @@ mod firmware {
             "ESP32-S3 demo sensor preflight: data_pin={} rmt_rx={} missing_evidence={}",
             DATA_PIN, RMT_RX_CHANNEL, missing_count
         );
-        println!("UART 1200-baud ASCII 7E1/binary 8N1 and RMT break configs compiled");
+        println!(
+            "UART 1200-baud ASCII 7E1/binary 8N1 and RMT break/config/response pulse helpers compiled; 0CRLF pulse_codes={}",
+            rmt_response_pulses
+        );
         println!(
             "real SDI-12 bus binding, break/idle detection, and first-byte latency evidence still require bench hardware"
         );

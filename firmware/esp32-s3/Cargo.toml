@@ -27,6 +27,14 @@ path = "src/bin/recorder-gpio.rs"
 name = "sensor-gpio"
 path = "src/bin/sensor-gpio.rs"
 
+[[bin]]
+name = "recorder-rmt-tx"
+path = "src/bin/recorder-rmt-tx.rs"
+
+[[bin]]
+name = "sensor-rmt-tx"
+path = "src/bin/sensor-rmt-tx.rs"
+
 [target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
 esp-backtrace = { workspace = true, features = [
     "esp32s3",
@@ -52,5 +60,6 @@ sdi12-adapter-esp = { workspace = true, features = [
     "evidence",
     "esp32s3",
 ] }
+sdi12-bus.workspace = true
 sdi12-bringup.workspace = true
 sdi12-core.workspace = true
