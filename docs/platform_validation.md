@@ -288,10 +288,12 @@ Tooling:
 
 Validation procedure:
 
-1. Confirm whether the chosen UART can produce true 7E1 and 8N1 at 1200 baud,
-   or use the GPIO bitbang path for the first measured SDI-12 exchange.
-2. Build and flash the GPIO recorder and demo-sensor firmware on PA9, or update
-   the examples to the selected data pin before flashing.
+1. Confirm whether the chosen USART RX pin can receive true 7E1 and 8N1 at
+   1200 baud, or use the GPIO bitbang path for the first measured SDI-12
+   exchange.
+2. Build and flash the GPIO recorder/demo-sensor firmware on PA9, or the
+   GPIO-TX/USART-RX recorder/demo-sensor firmware on PA9 plus PA10, or update
+   the examples to the selected pins before flashing.
 3. Measure GPIO bit periods, break generation, marking handoff, and input
    release through the external interface circuit.
 4. Validate recorder command/response timing against an owned demo sensor, then
@@ -310,6 +312,14 @@ Current confidence:
   configurations against `embassy_stm32::usart::Config`: 1200-baud 7E1 for
   ASCII command/response traffic and 1200-baud 8N1 for high-volume binary
   traffic.
+- With `embassy-stm32-usart`, the adapter exposes a blocking USART RX tap bus
+  for `embassy_stm32::usart::UartRx`. Its read deadlines add one SDI-12 byte
+  time because USART FIFOs surface complete bytes, and its event path maps
+  parity/framing/noise/overrun status into SDI-12 bus events.
+- The `Stm32GpioTxUsartRxBus` composition delegates break, mark, byte TX, line
+  release, break detection, and idle detection to the GPIO/timer half while
+  delegating byte/event receive to the USART RX tap. It drains local GPIO TX
+  echo before receive windows.
 - With `embassy-stm32-gpio`, the adapter exposes `EmbassyStm32Line` and
   `EmbassyTimeTimer`, adapting `embassy_stm32::gpio::Flex` plus Embassy time to
   the shared semantic GPIO bus. The line can release as input with a selected
@@ -328,18 +338,27 @@ Current confidence:
   input release, then run the shared recorder smoke workload or
   `BringupDemoSensor` responder loop. Both render the shared evidence report so
   the GPIO bus-binding run records the remaining timing/electrical proof gaps.
+- `firmware/stm32-nucleo-h7s3l8` also builds `recorder-usart-rx`,
+  `sensor-usart-rx`, and `recorder-usart-window-probe` for
+  `thumbv7em-none-eabihf`. They use PA9 as the line-control GPIO pin and PA10 as
+  the USART1 RX tap, exercising the two-pin GPIO-TX/USART-RX composition. The
+  window probe sends `?!`, releases the line, and logs USART byte/error events
+  in the response window.
 - The facade compiles for NUCLEO-H7S3L8-class recorder/sensor bring-up feature
   sets on `thumbv7em-none-eabihf` when Cargo is pinned to the rustup compiler:
 
   ```sh
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-uart
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12 --target thumbv7em-none-eabihf --no-default-features --features bringup,recorder,sensor,async,embassy-stm32-h7s3l8
-  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features embassy-stm32-h7s3l8
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features evidence,embassy-stm32-h7s3l8
   cd firmware/stm32-nucleo-h7s3l8
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-preflight
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin sensor-preflight
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-gpio
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin sensor-gpio
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-usart-rx
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin sensor-usart-rx
+  RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-usart-window-probe
   ```
 
 - STM32 family differences still make a generic implementation unsafe to claim
@@ -351,13 +370,13 @@ Resume criteria:
 
 - Use the NUCLEO-H7S3L8 as the first reference target unless hardware findings
   force a different board.
-- Build and flash `recorder-gpio` and `sensor-gpio` on two owned boards after
-  confirming PA9, the
-  interface circuit, and probe workflow, then capture break, bit-period, idle,
-  release, and responder-latency measurements.
-- Decide after measurement whether GPIO bitbang is acceptable for the board or
-  whether the next STM32 step should be USART byte transport plus GPIO/timer
-  break/release and EXTI/timer break/idle detection.
+- Build and flash `recorder-usart-rx`, `sensor-usart-rx`, and
+  `recorder-usart-window-probe` after confirming PA9, PA10, the interface
+  circuit, and probe workflow, then capture break, bit-period, idle, release,
+  USART event, and responder-latency measurements.
+- Decide after measurement whether the two-pin USART RX tap is sufficient for
+  byte receive or whether the next STM32 step should be timer input capture plus
+  the shared edge decoder.
 
 ## ESP GPIO/UART/RMT Adapter
 

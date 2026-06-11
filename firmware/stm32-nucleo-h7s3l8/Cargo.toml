@@ -27,6 +27,18 @@ path = "src/bin/recorder-gpio.rs"
 name = "sensor-gpio"
 path = "src/bin/sensor-gpio.rs"
 
+[[bin]]
+name = "recorder-usart-rx"
+path = "src/bin/recorder-usart-rx.rs"
+
+[[bin]]
+name = "sensor-usart-rx"
+path = "src/bin/sensor-usart-rx.rs"
+
+[[bin]]
+name = "recorder-usart-window-probe"
+path = "src/bin/recorder-usart-window-probe.rs"
+
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m = { workspace = true, features = ["critical-section-single-core"] }
 cortex-m-rt.workspace = true
@@ -52,5 +64,6 @@ sdi12-adapter-embassy-stm32 = { workspace = true, features = [
     "evidence",
     "embassy-stm32-h7s3l8",
 ] }
+sdi12-bus.workspace = true
 sdi12-bringup.workspace = true
 sdi12-core.workspace = true

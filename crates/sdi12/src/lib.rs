@@ -16,9 +16,9 @@
 //! such as `std`, `serde`, `defmt`, `async`, `waveform`, and adapter features such as
 //! `packed-uart`, `bitbang`, `gpio`, `linux-gpio`, `rppal`, `serialport`, and
 //! family bring-up features such as `embassy-rp-pio`, `embassy-rp2040`,
-//! `embassy-rp235x`, `embassy-stm32-uart`, `esp-gpio`, `esp-uart`, and
-//! `esp-rmt` are
-//! forwarded to the lower-level crates without becoming defaults.
+//! `embassy-rp235x`, `embassy-stm32`, `embassy-stm32-h7s3l8`, `esp-gpio`,
+//! `esp-uart`, and `esp-rmt` are forwarded to the lower-level crates without
+//! becoming defaults.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -50,7 +50,7 @@ pub use sdi12_adapter_embedded_io as embedded_io;
 #[cfg(feature = "embassy-rp-pio")]
 pub use sdi12_adapter_embassy_rp as embassy_rp;
 
-#[cfg(feature = "embassy-stm32-uart")]
+#[cfg(feature = "embassy-stm32")]
 pub use sdi12_adapter_embassy_stm32 as embassy_stm32;
 
 #[cfg(any(feature = "esp-gpio", feature = "esp-uart", feature = "esp-rmt"))]

@@ -60,7 +60,7 @@ Defaults are intentionally empty. Common facade features:
 - `bitbang`, `embedded-io`, `gpio`, `gpio-embedded-hal`, `linux-gpio`,
   `packed-uart`, `rppal`, `serialport`: opt-in generic, host, and SBC adapter
   re-exports.
-- `embassy-rp-pio`, `embassy-stm32-uart`, `embassy-stm32-h7s3l8`, `esp-gpio`,
+- `embassy-rp-pio`, `embassy-stm32`, `embassy-stm32-h7s3l8`, `esp-gpio`,
   `esp-uart`, `esp-rmt`, `esp32s3`: opt-in hardware-family bring-up crates and
   target checks. These do not pull chip HALs into default builds.
 
