@@ -26,6 +26,8 @@ sdi12-bringup = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "arm")'.dependencies]
 embassy-stm32 = { workspace = true, optional = true }
+embedded-hal-nb.workspace = true
+nb.workspace = true
 
 [dev-dependencies]
 heapless.workspace = true

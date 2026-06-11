@@ -10,6 +10,10 @@
 #![deny(unsafe_code)]
 
 pub use sdi12_adapter_gpio::{GpioBus, LevelMapping, SemanticLine, Timer};
+use sdi12_bus::{
+    BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
+    LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent, WriteByte,
+};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Stm32Board {
@@ -76,6 +80,226 @@ pub struct Stm32Profile {
 }
 
 pub type Stm32BringupBus<L, T> = GpioBus<L, T>;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Stm32GpioTxUsartRxBusError<TxError, RxError> {
+    Tx(TxError),
+    Rx(RxError),
+}
+
+pub struct Stm32GpioTxUsartRxBus<Tx, Rx> {
+    tx: Tx,
+    rx: Rx,
+    rx_needs_flush: bool,
+}
+
+impl<Tx, Rx> Stm32GpioTxUsartRxBus<Tx, Rx> {
+    pub const fn new(tx: Tx, rx: Rx) -> Self {
+        Self {
+            tx,
+            rx,
+            rx_needs_flush: false,
+        }
+    }
+
+    pub fn into_parts(self) -> (Tx, Rx) {
+        (self.tx, self.rx)
+    }
+
+    pub const fn tx_ref(&self) -> &Tx {
+        &self.tx
+    }
+
+    pub fn tx_mut(&mut self) -> &mut Tx {
+        &mut self.tx
+    }
+
+    pub const fn rx_ref(&self) -> &Rx {
+        &self.rx
+    }
+
+    pub fn rx_mut(&mut self) -> &mut Rx {
+        &mut self.rx
+    }
+
+    pub const fn rx_needs_flush(&self) -> bool {
+        self.rx_needs_flush
+    }
+
+    fn note_local_line_activity(&mut self) {
+        self.rx_needs_flush = true;
+    }
+
+    pub fn prepare_rx_after_local_tx(
+        &mut self,
+    ) -> Result<(), Stm32GpioTxUsartRxBusError<Tx::Error, Rx::Error>>
+    where
+        Tx: ErrorType,
+        Rx: Flush,
+    {
+        if self.rx_needs_flush {
+            self.rx.flush().map_err(Stm32GpioTxUsartRxBusError::Rx)?;
+            self.rx_needs_flush = false;
+        }
+        Ok(())
+    }
+}
+
+impl<Tx, Rx> ErrorType for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: ErrorType,
+    Rx: ErrorType,
+{
+    type Error = Stm32GpioTxUsartRxBusError<Tx::Error, Rx::Error>;
+}
+
+impl<Tx, Rx> SetFrameMode for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: SetFrameMode,
+    Rx: SetFrameMode,
+{
+    fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+        self.rx
+            .set_frame_mode(mode)
+            .map_err(Stm32GpioTxUsartRxBusError::Rx)?;
+        self.tx
+            .set_frame_mode(mode)
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)
+    }
+}
+
+impl<Tx, Rx> DriveLine for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: DriveLine,
+    Rx: ErrorType,
+{
+    fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+        self.tx
+            .drive_line(state)
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)?;
+        self.note_local_line_activity();
+        Ok(())
+    }
+}
+
+impl<Tx, Rx> ReleaseLine for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: ReleaseLine,
+    Rx: ErrorType,
+{
+    fn release_line(&mut self) -> Result<(), Self::Error> {
+        self.tx
+            .release_line()
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)?;
+        self.note_local_line_activity();
+        Ok(())
+    }
+}
+
+impl<Tx, Rx> Delay for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: Delay,
+    Rx: ErrorType,
+{
+    fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+        self.tx
+            .delay(duration)
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)
+    }
+}
+
+impl<Tx, Rx> WriteByte for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: WriteByte,
+    Rx: ErrorType,
+{
+    fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+        self.tx
+            .write_byte(byte)
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)?;
+        self.note_local_line_activity();
+        Ok(())
+    }
+}
+
+impl<Tx, Rx> Flush for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: Flush,
+    Rx: ErrorType,
+{
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        self.tx.flush().map_err(Stm32GpioTxUsartRxBusError::Tx)
+    }
+}
+
+impl<Tx, Rx> MonotonicClock for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: MonotonicClock,
+    Rx: ErrorType,
+{
+    fn now(&mut self) -> Result<Duration, Self::Error> {
+        self.tx.now().map_err(Stm32GpioTxUsartRxBusError::Tx)
+    }
+}
+
+impl<Tx, Rx> ReadByte for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: ErrorType,
+    Rx: ReadByte + Flush,
+{
+    fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+        self.prepare_rx_after_local_tx()?;
+        self.rx
+            .read_byte(timeout)
+            .map_err(Stm32GpioTxUsartRxBusError::Rx)
+    }
+
+    fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        self.prepare_rx_after_local_tx()?;
+        self.rx
+            .read_event(timeout)
+            .map_err(Stm32GpioTxUsartRxBusError::Rx)
+    }
+}
+
+impl<Tx, Rx> DetectBreak for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: DetectBreak,
+    Rx: Flush,
+{
+    fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+        self.prepare_rx_after_local_tx()?;
+        self.tx
+            .wait_for_break(timeout)
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)
+    }
+}
+
+impl<Tx, Rx> DetectIdle for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: DetectIdle,
+    Rx: Flush,
+{
+    fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+        self.prepare_rx_after_local_tx()?;
+        self.tx
+            .wait_for_idle(timeout)
+            .map_err(Stm32GpioTxUsartRxBusError::Tx)
+    }
+}
+
+impl<Tx, Rx> WaitForEvent for Stm32GpioTxUsartRxBus<Tx, Rx>
+where
+    Tx: ErrorType,
+    Rx: WaitForEvent + Flush,
+{
+    fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+        self.prepare_rx_after_local_tx()?;
+        self.rx
+            .wait_for_event(timeout)
+            .map_err(Stm32GpioTxUsartRxBusError::Rx)
+    }
+}
 
 #[cfg(all(target_arch = "arm", feature = "embassy-stm32-gpio"))]
 pub mod embassy_gpio {
@@ -237,7 +461,21 @@ pub mod embassy_gpio {
 #[cfg(all(target_arch = "arm", feature = "embassy-stm32-usart"))]
 pub mod embassy_usart {
     use super::Stm32UsartFrameMode;
-    use embassy_stm32::usart::{Config, DataBits, Parity, StopBits};
+    use embassy_stm32::{
+        mode::Blocking,
+        usart::{Config, ConfigError, DataBits, Error as UsartError, Parity, StopBits, UartRx},
+    };
+    use sdi12_adapter_gpio::Timer;
+    use sdi12_bus::{
+        BusEvent, Delay, Duration, ErrorType, Flush, FrameMode, MonotonicClock, ReadByte,
+        ReleaseLine, SetFrameMode, WaitForEvent, byte_completion_timeout,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum EmbassyStm32UsartRxBusError {
+        Config(ConfigError),
+        Rx(UsartError),
+    }
 
     pub fn config_for_frame_mode(mode: Stm32UsartFrameMode) -> Config {
         let mut config = Config::default();
@@ -266,6 +504,189 @@ pub mod embassy_usart {
 
     pub fn binary_8n1_config() -> Config {
         config_for_frame_mode(Stm32UsartFrameMode::Binary8N1)
+    }
+
+    pub const fn hardware_frame_mode(mode: FrameMode) -> Stm32UsartFrameMode {
+        match mode {
+            FrameMode::Ascii7E1 => Stm32UsartFrameMode::Ascii7E1,
+            FrameMode::PackedAscii7E1Over8N1 | FrameMode::Binary8N1 => {
+                Stm32UsartFrameMode::Binary8N1
+            }
+        }
+    }
+
+    pub fn config_for_bus_frame_mode(mode: FrameMode) -> Config {
+        config_for_frame_mode(hardware_frame_mode(mode))
+    }
+
+    pub const fn usart_fifo_read_timeout(timeout: Duration) -> Duration {
+        byte_completion_timeout(timeout)
+    }
+
+    pub struct EmbassyStm32UsartRxBus<'d, T> {
+        uart: UartRx<'d, Blocking>,
+        timer: T,
+        mode: FrameMode,
+        poll_interval: Duration,
+    }
+
+    impl<'d, T> EmbassyStm32UsartRxBus<'d, T> {
+        pub fn new(uart: UartRx<'d, Blocking>, timer: T) -> Self {
+            Self {
+                uart,
+                timer,
+                mode: FrameMode::Ascii7E1,
+                poll_interval: Duration::from_micros(sdi12_bus::BIT_TIME_US / 16),
+            }
+        }
+
+        pub fn into_parts(self) -> (UartRx<'d, Blocking>, T) {
+            (self.uart, self.timer)
+        }
+
+        pub const fn frame_mode(&self) -> FrameMode {
+            self.mode
+        }
+
+        pub const fn poll_interval(&self) -> Duration {
+            self.poll_interval
+        }
+
+        pub fn set_poll_interval(&mut self, poll_interval: Duration) {
+            self.poll_interval = poll_interval;
+        }
+
+        fn clear_rx_state(&mut self) -> Result<(), EmbassyStm32UsartRxBusError> {
+            const DRAIN_ITERATIONS: usize = 32;
+
+            for _ in 0..DRAIN_ITERATIONS {
+                match embedded_hal_nb::serial::Read::read(&mut self.uart) {
+                    Ok(_) => {}
+                    Err(nb::Error::WouldBlock) => break,
+                    Err(nb::Error::Other(_)) => {}
+                }
+            }
+            Ok(())
+        }
+
+        fn rx_error_event(error: UsartError) -> BusEvent {
+            match error {
+                UsartError::Parity => BusEvent::ParityError,
+                UsartError::Framing
+                | UsartError::Noise
+                | UsartError::Overrun
+                | UsartError::BufferTooLong => BusEvent::FramingError,
+                _ => BusEvent::FramingError,
+            }
+        }
+    }
+
+    impl<T> ErrorType for EmbassyStm32UsartRxBus<'_, T> {
+        type Error = EmbassyStm32UsartRxBusError;
+    }
+
+    impl<T> SetFrameMode for EmbassyStm32UsartRxBus<'_, T> {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            if self.mode == mode {
+                return Ok(());
+            }
+            self.uart
+                .set_config(&config_for_bus_frame_mode(mode))
+                .map_err(EmbassyStm32UsartRxBusError::Config)?;
+            self.mode = mode;
+            Ok(())
+        }
+    }
+
+    impl<T> ReleaseLine for EmbassyStm32UsartRxBus<'_, T> {
+        fn release_line(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    impl<T> Delay for EmbassyStm32UsartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.timer.delay(duration);
+            Ok(())
+        }
+    }
+
+    impl<T> MonotonicClock for EmbassyStm32UsartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn now(&mut self) -> Result<Duration, Self::Error> {
+            Ok(self.timer.now())
+        }
+    }
+
+    impl<T> ReadByte for EmbassyStm32UsartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            let deadline = self
+                .timer
+                .now()
+                .saturating_add(usart_fifo_read_timeout(timeout));
+
+            loop {
+                match embedded_hal_nb::serial::Read::read(&mut self.uart) {
+                    Ok(byte) => return Ok(Some(byte)),
+                    Err(nb::Error::WouldBlock) => {}
+                    Err(nb::Error::Other(error)) => {
+                        return Err(EmbassyStm32UsartRxBusError::Rx(error));
+                    }
+                }
+
+                let now = self.timer.now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                let remaining = deadline.saturating_sub(now);
+                self.timer.delay(remaining.min(self.poll_interval));
+            }
+        }
+
+        fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            let deadline = self
+                .timer
+                .now()
+                .saturating_add(usart_fifo_read_timeout(timeout));
+
+            loop {
+                match embedded_hal_nb::serial::Read::read(&mut self.uart) {
+                    Ok(byte) => return Ok(BusEvent::Byte(byte)),
+                    Err(nb::Error::WouldBlock) => {}
+                    Err(nb::Error::Other(error)) => return Ok(Self::rx_error_event(error)),
+                }
+
+                let now = self.timer.now();
+                if now >= deadline {
+                    return Ok(BusEvent::Timeout);
+                }
+                let remaining = deadline.saturating_sub(now);
+                self.timer.delay(remaining.min(self.poll_interval));
+            }
+        }
+    }
+
+    impl<T> Flush for EmbassyStm32UsartRxBus<'_, T> {
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.clear_rx_state()
+        }
+    }
+
+    impl<T> WaitForEvent for EmbassyStm32UsartRxBus<'_, T>
+    where
+        T: Timer,
+    {
+        fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.read_event(timeout)
+        }
     }
 }
 
@@ -374,15 +795,16 @@ impl Stm32Profile {
 
     pub const fn evidence_capabilities(self) -> sdi12_bus::BusProvenance {
         match self.backend {
-            Stm32Backend::UsartGpioTimer { .. } | Stm32Backend::PackedUartGpioTimer { .. } => {
-                sdi12_bus::BusProvenance::new(
-                    sdi12_bus::TxTimingProvenance::PeripheralByte,
-                    sdi12_bus::RxTimingProvenance::PeripheralByte,
-                    sdi12_bus::DetectionProvenance::NotSupported,
-                    sdi12_bus::DetectionProvenance::NotSupported,
-                    sdi12_bus::ReleaseProvenance::ExternalAdapter,
-                    sdi12_bus::EchoProvenance::Drained,
-                )
+            Stm32Backend::UsartGpioTimer { .. } => sdi12_bus::BusProvenance::new(
+                sdi12_bus::TxTimingProvenance::SoftwareTimed,
+                sdi12_bus::RxTimingProvenance::PeripheralByte,
+                sdi12_bus::DetectionProvenance::SoftwareMeasured,
+                sdi12_bus::DetectionProvenance::SoftwareMeasured,
+                sdi12_bus::ReleaseProvenance::HighImpedance,
+                sdi12_bus::EchoProvenance::Drained,
+            ),
+            Stm32Backend::PackedUartGpioTimer { .. } => {
+                sdi12_bus::BusProvenance::byte_stream(sdi12_bus::EchoProvenance::Unknown)
             }
             Stm32Backend::TimerGpioBitbang { .. } => {
                 sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
@@ -440,7 +862,8 @@ impl Stm32Profile {
 
 pub const VALIDATION_STEPS: &[&str] = &[
     "target-check Embassy STM32 USART config for SDI-12 ASCII 7E1 and binary 8N1",
-    "confirm selected USART supports 1200-baud 7E1 and 8N1 or choose packed 8N1",
+    "confirm selected USART RX tap supports 1200-baud 7E1 and 8N1 byte receive",
+    "verify local GPIO-TX echo is drained from the USART RX tap before receive windows",
     "capture recorder break generation and release timing",
     "capture ASCII and binary frame-mode switching",
     "measure GPIO or USART receive parity/framing event reporting",
@@ -482,11 +905,23 @@ mod evidence_tests {
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
         assert_eq!(
             profile.capabilities.tx_timing,
-            sdi12_bus::TxTimingProvenance::PeripheralByte
+            sdi12_bus::TxTimingProvenance::SoftwareTimed
         );
         assert_eq!(
             profile.capabilities.rx_timing,
             sdi12_bus::RxTimingProvenance::PeripheralByte
+        );
+        assert_eq!(
+            profile.capabilities.break_detection,
+            sdi12_bus::DetectionProvenance::SoftwareMeasured
+        );
+        assert_eq!(
+            profile.capabilities.release_behavior,
+            sdi12_bus::ReleaseProvenance::HighImpedance
+        );
+        assert_eq!(
+            profile.capabilities.echo_handling,
+            sdi12_bus::EchoProvenance::Drained
         );
     }
 
@@ -529,6 +964,10 @@ mod evidence_tests {
             )
         );
         assert_eq!(bitbang.backend, Some("timer/GPIO bitbang"));
+        assert_eq!(
+            packed.capabilities,
+            sdi12_bus::BusProvenance::byte_stream(sdi12_bus::EchoProvenance::Unknown)
+        );
         assert_eq!(
             bitbang.backend_detail,
             Some(sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang { timer: "TIM4" },)
@@ -638,5 +1077,231 @@ mod frame_mode_tests {
         assert_eq!(Stm32UsartFrameMode::Binary8N1.data_bits(), 8);
         assert!(!Stm32UsartFrameMode::Binary8N1.uses_even_parity());
         assert_eq!(Stm32UsartFrameMode::Binary8N1.stop_bits(), 1);
+    }
+}
+
+#[cfg(test)]
+mod composition_tests {
+    use super::*;
+    use heapless::Vec;
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    enum FakeError {
+        Failed,
+    }
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    enum TxOp {
+        SetFrameMode(FrameMode),
+        Drive(LineState),
+        Release,
+        Delay(u64),
+        Write(u8),
+        Flush,
+        WaitBreak(u64),
+        WaitIdle(u64),
+    }
+
+    struct FakeTx {
+        mode: FrameMode,
+        ops: Vec<TxOp, 16>,
+        now: Duration,
+        break_result: Option<Duration>,
+        idle_result: Option<Duration>,
+    }
+
+    impl FakeTx {
+        fn new() -> Self {
+            Self {
+                mode: FrameMode::Ascii7E1,
+                ops: Vec::new(),
+                now: Duration::zero(),
+                break_result: Some(Duration::from_millis(12)),
+                idle_result: Some(Duration::from_millis(87)),
+            }
+        }
+    }
+
+    impl ErrorType for FakeTx {
+        type Error = FakeError;
+    }
+
+    impl SetFrameMode for FakeTx {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            self.mode = mode;
+            self.ops
+                .push(TxOp::SetFrameMode(mode))
+                .map_err(|_| FakeError::Failed)
+        }
+    }
+
+    impl DriveLine for FakeTx {
+        fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+            self.ops
+                .push(TxOp::Drive(state))
+                .map_err(|_| FakeError::Failed)
+        }
+    }
+
+    impl ReleaseLine for FakeTx {
+        fn release_line(&mut self) -> Result<(), Self::Error> {
+            self.ops.push(TxOp::Release).map_err(|_| FakeError::Failed)
+        }
+    }
+
+    impl Delay for FakeTx {
+        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.now = self.now.saturating_add(duration);
+            self.ops
+                .push(TxOp::Delay(duration.as_micros()))
+                .map_err(|_| FakeError::Failed)
+        }
+    }
+
+    impl WriteByte for FakeTx {
+        fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+            self.ops
+                .push(TxOp::Write(byte))
+                .map_err(|_| FakeError::Failed)
+        }
+    }
+
+    impl Flush for FakeTx {
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.ops.push(TxOp::Flush).map_err(|_| FakeError::Failed)
+        }
+    }
+
+    impl MonotonicClock for FakeTx {
+        fn now(&mut self) -> Result<Duration, Self::Error> {
+            Ok(self.now)
+        }
+    }
+
+    impl DetectBreak for FakeTx {
+        fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            self.ops
+                .push(TxOp::WaitBreak(timeout.as_micros()))
+                .map_err(|_| FakeError::Failed)?;
+            Ok(self.break_result)
+        }
+    }
+
+    impl DetectIdle for FakeTx {
+        fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            self.ops
+                .push(TxOp::WaitIdle(timeout.as_micros()))
+                .map_err(|_| FakeError::Failed)?;
+            Ok(self.idle_result)
+        }
+    }
+
+    struct FakeRx {
+        mode: FrameMode,
+        flushes: u8,
+        event: BusEvent,
+        byte: Option<u8>,
+    }
+
+    impl FakeRx {
+        fn new() -> Self {
+            Self {
+                mode: FrameMode::Ascii7E1,
+                flushes: 0,
+                event: BusEvent::Byte(b'0'),
+                byte: Some(b'1'),
+            }
+        }
+    }
+
+    impl ErrorType for FakeRx {
+        type Error = FakeError;
+    }
+
+    impl SetFrameMode for FakeRx {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            self.mode = mode;
+            Ok(())
+        }
+    }
+
+    impl ReadByte for FakeRx {
+        fn read_byte(&mut self, _timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            Ok(self.byte.take())
+        }
+
+        fn read_event(&mut self, _timeout: Duration) -> Result<BusEvent, Self::Error> {
+            Ok(self.event)
+        }
+    }
+
+    impl Flush for FakeRx {
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.flushes = self.flushes.saturating_add(1);
+            Ok(())
+        }
+    }
+
+    impl WaitForEvent for FakeRx {
+        fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.read_event(timeout)
+        }
+    }
+
+    #[test]
+    fn set_frame_mode_updates_gpio_tx_and_usart_rx() {
+        let mut bus = Stm32GpioTxUsartRxBus::new(FakeTx::new(), FakeRx::new());
+
+        bus.set_frame_mode(FrameMode::Binary8N1).unwrap();
+
+        assert_eq!(bus.tx_ref().mode, FrameMode::Binary8N1);
+        assert_eq!(bus.rx_ref().mode, FrameMode::Binary8N1);
+        assert_eq!(
+            bus.tx_ref().ops.as_slice(),
+            &[TxOp::SetFrameMode(FrameMode::Binary8N1)]
+        );
+    }
+
+    #[test]
+    fn read_event_drains_local_gpio_echo_once() {
+        let mut bus = Stm32GpioTxUsartRxBus::new(FakeTx::new(), FakeRx::new());
+
+        bus.write_byte(b'?').unwrap();
+        assert!(bus.rx_needs_flush());
+
+        assert_eq!(
+            bus.read_event(Duration::from_millis(15)).unwrap(),
+            BusEvent::Byte(b'0')
+        );
+        assert!(!bus.rx_needs_flush());
+        assert_eq!(bus.rx_ref().flushes, 1);
+
+        assert_eq!(
+            bus.read_event(Duration::from_millis(15)).unwrap(),
+            BusEvent::Byte(b'0')
+        );
+        assert_eq!(bus.rx_ref().flushes, 1);
+    }
+
+    #[test]
+    fn break_detection_drains_pending_echo_then_uses_gpio_tx_half() {
+        let mut bus = Stm32GpioTxUsartRxBus::new(FakeTx::new(), FakeRx::new());
+
+        bus.drive_line(LineState::Spacing).unwrap();
+        bus.delay(Duration::from_millis(12)).unwrap();
+        assert_eq!(
+            bus.wait_for_break(Duration::from_millis(100)).unwrap(),
+            Some(Duration::from_millis(12))
+        );
+
+        assert_eq!(bus.rx_ref().flushes, 1);
+        assert_eq!(
+            bus.tx_ref().ops.as_slice(),
+            &[
+                TxOp::Drive(LineState::Spacing),
+                TxOp::Delay(12_000),
+                TxOp::WaitBreak(100_000),
+            ]
+        );
     }
 }
