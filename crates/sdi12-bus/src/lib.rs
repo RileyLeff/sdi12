@@ -57,6 +57,7 @@ impl Duration {
 pub const BAUD_RATE: u32 = 1200;
 pub const BIT_TIME_US: u64 = 833;
 pub const BYTE_TIME_7E1_US: u64 = 8_333;
+pub const BYTE_COMPLETION_ALLOWANCE: Duration = Duration::from_micros(BYTE_TIME_7E1_US);
 pub const TIMING_TOLERANCE_US: u64 = 400;
 pub const BREAK_MIN: Duration = Duration::from_millis(12);
 pub const BREAK_RECOGNIZE_ALWAYS: Duration = Duration::from_millis(12);
@@ -96,6 +97,17 @@ pub const RETRY_RESPONSE_WAIT_MIN: Duration = Duration::from_micros(16_670);
 pub const EXTENDED_TEXT_INTERLINE_MAX: Duration = Duration::from_millis(150);
 pub const RECORDER_FLOWCHART_BREAK: Duration = Duration::from_micros(12_500);
 pub const RECORDER_FLOWCHART_RETRY_WINDOW: Duration = Duration::from_micros(112_500);
+
+/// Translate a bus-level byte-start deadline into a complete-byte deadline.
+///
+/// [`ReadByte`] timeouts bound when the next frame may start on the wire.
+/// Byte-oriented peripherals such as UARTs and host serial drivers usually
+/// expose the byte only after the stop bit has been sampled, so their internal
+/// read timeout must allow one full SDI-12 frame after the requested start
+/// deadline.
+pub const fn byte_completion_timeout(start_deadline: Duration) -> Duration {
+    start_deadline.saturating_add(BYTE_COMPLETION_ALLOWANCE)
+}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum LineState {
@@ -858,6 +870,18 @@ mod tests {
         assert_eq!(
             bus.current_time(),
             Duration::from_micros(BYTE_TIME_7E1_US * 2)
+        );
+    }
+
+    #[test]
+    fn byte_completion_timeout_adds_one_frame_allowance() {
+        assert_eq!(
+            byte_completion_timeout(INTER_CHARACTER_MAX),
+            Duration::from_micros(INTER_CHARACTER_MAX.as_micros() + BYTE_TIME_7E1_US)
+        );
+        assert_eq!(
+            byte_completion_timeout(RESPONSE_START_MAX),
+            Duration::from_micros(RESPONSE_START_MAX.as_micros() + BYTE_TIME_7E1_US)
         );
     }
 

@@ -11,8 +11,8 @@
 #![deny(unsafe_code)]
 
 use sdi12_bus::{
-    BAUD_RATE, BYTE_TIME_7E1_US, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode,
-    LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WriteByte,
+    BAUD_RATE, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode, LineState, MonotonicClock,
+    ReadByte, ReleaseLine, SetFrameMode, WriteByte, byte_completion_timeout,
 };
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
@@ -366,7 +366,7 @@ fn to_std_duration(duration: Duration) -> StdDuration {
 }
 
 fn host_read_timeout(timeout: Duration) -> StdDuration {
-    to_std_duration(timeout.saturating_add(Duration::from_micros(BYTE_TIME_7E1_US)))
+    to_std_duration(byte_completion_timeout(timeout))
 }
 
 #[cfg(test)]
@@ -579,7 +579,7 @@ mod tests {
         );
         assert_eq!(
             bus.inner_ref().timeout,
-            StdDuration::from_micros(15_000 + BYTE_TIME_7E1_US)
+            StdDuration::from_micros(15_000 + sdi12_bus::BYTE_TIME_7E1_US)
         );
         assert_eq!(bus.read_byte(Duration::from_millis(1)).unwrap(), None);
 
@@ -620,7 +620,9 @@ mod tests {
         assert_eq!(bus.read_byte(sdi12_bus::INTER_CHARACTER_MAX).unwrap(), None);
         assert_eq!(
             bus.inner_ref().timeout,
-            StdDuration::from_micros(sdi12_bus::INTER_CHARACTER_MAX.as_micros() + BYTE_TIME_7E1_US)
+            StdDuration::from_micros(
+                sdi12_bus::INTER_CHARACTER_MAX.as_micros() + sdi12_bus::BYTE_TIME_7E1_US
+            )
         );
     }
 
