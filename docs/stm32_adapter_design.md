@@ -36,7 +36,7 @@ detection, USART RX for command bytes, and GPIO for responses.
 The NUCLEO-H7S3L8 firmware uses `embassy-stm32` as the first implementation
 path:
 
-- `PA9`: line-control GPIO in active-high-spacing mode, connected to the shared
+- `PB14`: line-control GPIO in active-high-spacing mode, connected to the shared
   SDI-12 data node through the bench resistor harness.
 - `PA10`: USART1 RX tap connected to the same data node as a high-impedance
   listener.

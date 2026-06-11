@@ -21,7 +21,7 @@ mod firmware {
     use sdi12_core::Address;
 
     const USART: &str = "USART1";
-    const DATA_PIN: &str = "PA9";
+    const DATA_PIN: &str = "PB14 line control / PA10 USART1_RX tap";
     const TIMER: &str = "TIM2";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
     const EVIDENCE_REPORT_BYTES: usize = 2048;

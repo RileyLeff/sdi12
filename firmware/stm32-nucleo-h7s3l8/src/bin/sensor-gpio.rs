@@ -24,7 +24,7 @@ mod firmware {
     };
     use sdi12_core::Address;
 
-    const DATA_PIN: &str = "PA9";
+    const DATA_PIN: &str = "PB14";
     const TIMER_LABEL: &str = "Embassy time TIM2";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A";
     const EVIDENCE_REPORT_BYTES: usize = 2048;
@@ -44,7 +44,7 @@ mod firmware {
         );
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
         let mut bus = gpio_bitbang_bus(
-            p.PA9,
+            p.PB14,
             LevelMapping::ACTIVE_HIGH_SPACING,
             Level::High,
             Speed::Low,
@@ -97,7 +97,7 @@ mod firmware {
         let evidence = BringupEvidence::new(sensor_case.profile)
             .with_firmware_binary("sensor-gpio")
             .with_hal_or_runtime("embassy-stm32 GPIO + Embassy time")
-            .with_pinout("PA9 SDI-12 data")
+            .with_pinout("PB14 SDI-12 data")
             .with_command_sequence(command_sequence);
 
         let mut missing = Vec::<EvidenceField, 32>::new();

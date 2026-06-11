@@ -881,7 +881,12 @@ mod evidence_tests {
 
     #[test]
     fn stm32_profile_maps_to_shared_hardware_evidence_profile() {
-        let profile = Stm32Profile::nucleo_h7s3l8_sensor("USART1", "PA9", "TIM2").evidence_profile(
+        let profile = Stm32Profile::nucleo_h7s3l8_sensor(
+            "USART1",
+            "PB14 line control / PA10 USART1_RX tap",
+            "TIM2",
+        )
+        .evidence_profile(
             "nucleo sensor",
             "bench interface rev A",
             Counterpart::KnownGoodRecorder("bench recorder"),
@@ -901,7 +906,10 @@ mod evidence_tests {
             )
         );
         assert_eq!(profile.target_triple, Some("thumbv7em-none-eabihf"));
-        assert_eq!(profile.data_pin, Some("PA9"));
+        assert_eq!(
+            profile.data_pin,
+            Some("PB14 line control / PA10 USART1_RX tap")
+        );
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
         assert_eq!(
             profile.capabilities.tx_timing,
@@ -980,13 +988,13 @@ mod evidence_tests {
 
     #[test]
     fn stm32_gpio_profile_constructors_use_timer_bitbang_backend() {
-        let recorder = Stm32Profile::nucleo_h7s3l8_gpio_recorder("PA9", "Embassy time TIM2")
+        let recorder = Stm32Profile::nucleo_h7s3l8_gpio_recorder("PB14", "Embassy time TIM2")
             .evidence_profile(
                 "nucleo gpio recorder",
                 "bench interface rev A",
                 Counterpart::KnownGoodSensor("bench sensor"),
             );
-        let sensor = Stm32Profile::nucleo_h7s3l8_gpio_sensor("PA9", "Embassy time TIM2")
+        let sensor = Stm32Profile::nucleo_h7s3l8_gpio_sensor("PB14", "Embassy time TIM2")
             .evidence_profile(
                 "nucleo gpio sensor",
                 "bench interface rev A",
@@ -1005,33 +1013,41 @@ mod evidence_tests {
                 }
             )
         );
-        assert_eq!(sensor.data_pin, Some("PA9"));
+        assert_eq!(sensor.data_pin, Some("PB14"));
     }
 
     #[test]
     fn stm32_profiles_create_recorder_and_demo_sensor_hil_cases() {
         let address = Address::zero();
-        let recorder = Stm32Profile::nucleo_h7s3l8_recorder("USART1", "PA9", "TIM2")
-            .recorder_hil_case(
-                "nucleo recorder",
-                "bench interface rev A",
-                Counterpart::Board {
-                    family: BoardFamily::Stm32NucleoH7s3l8,
-                    role: HardwareRole::Sensor,
-                    label: "nucleo demo sensor",
-                },
-                sdi12_bringup::RecorderSmokeOptions::full(address),
-            );
-        let sensor = Stm32Profile::nucleo_h7s3l8_sensor("USART1", "PA9", "TIM2")
-            .demo_sensor_hil_case(
-                "nucleo demo sensor",
-                "bench interface rev A",
-                Counterpart::Board {
-                    family: BoardFamily::Stm32NucleoH7s3l8,
-                    role: HardwareRole::Recorder,
-                    label: "nucleo recorder",
-                },
-            );
+        let recorder = Stm32Profile::nucleo_h7s3l8_recorder(
+            "USART1",
+            "PB14 line control / PA10 USART1_RX tap",
+            "TIM2",
+        )
+        .recorder_hil_case(
+            "nucleo recorder",
+            "bench interface rev A",
+            Counterpart::Board {
+                family: BoardFamily::Stm32NucleoH7s3l8,
+                role: HardwareRole::Sensor,
+                label: "nucleo demo sensor",
+            },
+            sdi12_bringup::RecorderSmokeOptions::full(address),
+        );
+        let sensor = Stm32Profile::nucleo_h7s3l8_sensor(
+            "USART1",
+            "PB14 line control / PA10 USART1_RX tap",
+            "TIM2",
+        )
+        .demo_sensor_hil_case(
+            "nucleo demo sensor",
+            "bench interface rev A",
+            Counterpart::Board {
+                family: BoardFamily::Stm32NucleoH7s3l8,
+                role: HardwareRole::Recorder,
+                label: "nucleo recorder",
+            },
+        );
         let mut recorder_commands =
             heapless::String::<{ sdi12_bringup::RECORDER_SMOKE_COMMAND_SEQUENCE_CAPACITY }>::new();
         let mut sensor_commands = heapless::String::<

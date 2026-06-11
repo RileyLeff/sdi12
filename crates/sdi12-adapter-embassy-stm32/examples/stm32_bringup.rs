@@ -13,8 +13,16 @@ use sdi12_core::Address;
 
 fn main() {
     let address = Address::zero();
-    let recorder_profile = Stm32Profile::nucleo_h7s3l8_recorder("USART1", "PA9", "TIM2");
-    let sensor_profile = Stm32Profile::nucleo_h7s3l8_sensor("USART1", "PA9", "TIM2");
+    let recorder_profile = Stm32Profile::nucleo_h7s3l8_recorder(
+        "USART1",
+        "PB14 line control / PA10 USART1_RX tap",
+        "TIM2",
+    );
+    let sensor_profile = Stm32Profile::nucleo_h7s3l8_sensor(
+        "USART1",
+        "PB14 line control / PA10 USART1_RX tap",
+        "TIM2",
+    );
     let recorder_smoke = RecorderSmokeOptions::full(address);
     let demo_sensor = BringupDemoSensor::new(address);
     let mut demo_command_sequence =

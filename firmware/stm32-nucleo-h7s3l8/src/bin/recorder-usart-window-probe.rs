@@ -23,7 +23,7 @@ mod firmware {
         BlockingBus, BusEvent, Duration as BusDuration, FrameMode, MonotonicClock, ReadByte,
     };
 
-    const GPIO_TX_PIN: &str = "PA9";
+    const GPIO_TX_PIN: &str = "PB14";
     const USART_RX_PIN: &str = "PA10";
     const CAPTURE_EVENTS: usize = 64;
     const CAPTURE_WINDOW: BusDuration = BusDuration::from_micros(150_000);
@@ -39,7 +39,7 @@ mod firmware {
     async fn main(_spawner: Spawner) {
         let p = embassy_stm32::init(Default::default());
         let tx = gpio_bitbang_bus(
-            p.PA9,
+            p.PB14,
             LevelMapping::ACTIVE_HIGH_SPACING,
             Level::High,
             Speed::Low,

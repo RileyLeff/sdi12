@@ -291,8 +291,8 @@ Validation procedure:
 1. Confirm whether the chosen USART RX pin can receive true 7E1 and 8N1 at
    1200 baud, or use the GPIO bitbang path for the first measured SDI-12
    exchange.
-2. Build and flash the GPIO recorder/demo-sensor firmware on PA9, or the
-   GPIO-TX/USART-RX recorder/demo-sensor firmware on PA9 plus PA10, or update
+2. Build and flash the GPIO recorder/demo-sensor firmware on PB14, or the
+   GPIO-TX/USART-RX recorder/demo-sensor firmware on PB14 plus PA10, or update
    the examples to the selected pins before flashing.
 3. Measure GPIO bit periods, break generation, marking handoff, and input
    release through the external interface circuit.
@@ -334,13 +334,13 @@ Current confidence:
   shared evidence report. They do not yet bind a real SDI-12 bus.
 - `firmware/stm32-nucleo-h7s3l8` also builds `recorder-gpio` and `sensor-gpio`
   for `thumbv7em-none-eabihf`. They bind
-  PA9 through `gpio_bitbang_bus`, active-high spacing, low-speed GPIO drive, and
+  PB14 through `gpio_bitbang_bus`, active-high spacing, low-speed GPIO drive, and
   input release, then run the shared recorder smoke workload or
   `BringupDemoSensor` responder loop. Both render the shared evidence report so
   the GPIO bus-binding run records the remaining timing/electrical proof gaps.
 - `firmware/stm32-nucleo-h7s3l8` also builds `recorder-usart-rx`,
   `sensor-usart-rx`, and `recorder-usart-window-probe` for
-  `thumbv7em-none-eabihf`. They use PA9 as the line-control GPIO pin and PA10 as
+  `thumbv7em-none-eabihf`. They use PB14 as the line-control GPIO pin and PA10 as
   the USART1 RX tap, exercising the two-pin GPIO-TX/USART-RX composition. The
   window probe sends `?!`, releases the line, and logs USART byte/error events
   in the response window.
@@ -377,7 +377,7 @@ Resume criteria:
 - Use the NUCLEO-H7S3L8 as the first reference target unless hardware findings
   force a different board.
 - Build and flash `recorder-usart-rx`, `sensor-usart-rx`, and
-  `recorder-usart-window-probe` after confirming PA9, PA10, the interface
+  `recorder-usart-window-probe` after confirming PB14, PA10, the interface
   circuit, and probe workflow, then capture break, bit-period, idle, release,
   USART event, and responder-latency measurements.
 - Decide after measurement whether the two-pin USART RX tap is sufficient for

@@ -28,9 +28,9 @@ mod firmware {
     };
     use sdi12_core::Address;
 
-    const GPIO_TX_PIN: &str = "PA9";
+    const GPIO_TX_PIN: &str = "PB14";
     const USART_RX_PIN: &str = "PA10";
-    const DATA_PINS: &str = "PA9 line control / PA10 USART1_RX tap";
+    const DATA_PINS: &str = "PB14 line control / PA10 USART1_RX tap";
     const USART_LABEL: &str = "USART1";
     const TIMER_LABEL: &str = "Embassy time TIM2";
     const INTERFACE_CIRCUIT: &str = "bench interface rev A, GPIO line control plus USART RX tap";
@@ -51,7 +51,7 @@ mod firmware {
         );
         let mut command_sequence = String::<BRINGUP_DEMO_SENSOR_COMMAND_SEQUENCE_CAPACITY>::new();
         let tx = gpio_bitbang_bus(
-            p.PA9,
+            p.PB14,
             LevelMapping::ACTIVE_HIGH_SPACING,
             Level::High,
             Speed::Low,
@@ -108,7 +108,7 @@ mod firmware {
         let evidence = BringupEvidence::new(sensor_case.profile)
             .with_firmware_binary("sensor-usart-rx")
             .with_hal_or_runtime("embassy-stm32 GPIO + USART RX + Embassy time")
-            .with_pinout("PA9 line control, PA10 USART1_RX tap")
+            .with_pinout("PB14 line control, PA10 USART1_RX tap")
             .with_command_sequence(command_sequence);
 
         let mut missing = Vec::<EvidenceField, 32>::new();

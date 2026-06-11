@@ -33,11 +33,11 @@ probe-rs run --chip STM32H7S3L8 \
 
 ## Pins
 
-The GPIO recorder and sensor binaries use PA9 as the SDI-12 data pin with
+The GPIO recorder and sensor binaries use PB14 as the SDI-12 data pin with
 active-high spacing and input release.
 
-The USART-RX composition binaries use PA9 as the line-control GPIO pin and PA10
-as the USART1 RX tap. Connect PA9 through the bench series resistor to the
+The USART-RX composition binaries use PB14 as the line-control GPIO pin and PA10
+as the USART1 RX tap. Connect PB14 through the bench series resistor to the
 shared SDI-12 data node. Connect PA10 as a high-impedance receive tap to the same
 node. Keep common ground with the counterpart board.
 
