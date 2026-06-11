@@ -289,7 +289,13 @@ fn spec_4_4_7_1_same_sensor_invalid_command_does_not_abort_active_concurrent_mea
             )
             .await?;
         let invalid = recorder.transparent_command(b"0Z!", &mut invalid_buf).await;
-        assert!(matches!(invalid, Err(sdi12_recorder::Error::NoResponse)));
+        assert!(matches!(
+            invalid,
+            Err(sdi12_recorder::Error::RetryExhausted {
+                last: sdi12_recorder::RetryCause::ResponseStartTimeout,
+                ..
+            })
+        ));
         recorder
             .wait_for_measurement_ready(&mut session, &mut status_buf)
             .await?;

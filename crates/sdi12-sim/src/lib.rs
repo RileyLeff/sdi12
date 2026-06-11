@@ -205,8 +205,12 @@ impl From<sdi12_recorder::Error<SimError>> for SimError {
         match value {
             sdi12_recorder::Error::Bus(error) => error,
             sdi12_recorder::Error::Protocol(error) => Self::Protocol(error),
-            sdi12_recorder::Error::NoResponse => Self::RecorderNoResponse,
+            sdi12_recorder::Error::NoResponse | sdi12_recorder::Error::RetryExhausted { .. } => {
+                Self::RecorderNoResponse
+            }
             sdi12_recorder::Error::Timeout => Self::RecorderTimeout,
+            sdi12_recorder::Error::ResponseStartTimeout => Self::RecorderNoResponse,
+            sdi12_recorder::Error::InterCharacterTimeout => Self::RecorderNoResponse,
             sdi12_recorder::Error::ParityError => Self::RecorderParityError,
             sdi12_recorder::Error::FramingError => Self::RecorderFramingError,
             sdi12_recorder::Error::BusContention => Self::RecorderBusContention,

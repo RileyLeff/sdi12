@@ -50,6 +50,8 @@ pub enum Error<E> {
     NoResponse,
     RetryExhausted { attempts: u16, last: RetryCause },
     Timeout,
+    ResponseStartTimeout,
+    InterCharacterTimeout,
     ParityError,
     FramingError,
     BusContention,
@@ -64,6 +66,8 @@ pub enum Error<E> {
 pub enum RetryCause {
     NoResponse,
     Timeout,
+    ResponseStartTimeout,
+    InterCharacterTimeout,
     ParityError,
     FramingError,
     BusContention,
@@ -93,6 +97,8 @@ where
                 )
             }
             Self::Timeout => f.write_str("operation timed out"),
+            Self::ResponseStartTimeout => f.write_str("response did not start before the deadline"),
+            Self::InterCharacterTimeout => f.write_str("response inter-character deadline expired"),
             Self::ParityError => f.write_str("parity error"),
             Self::FramingError => f.write_str("framing error"),
             Self::BusContention => f.write_str("bus contention"),
@@ -154,6 +160,14 @@ fn min_duration(left: Duration, right: Duration) -> Duration {
 
 fn max_duration(left: Duration, right: Duration) -> Duration {
     if left >= right { left } else { right }
+}
+
+fn response_byte_timeout_error<E>(bytes_read: usize) -> Error<E> {
+    if bytes_read == 0 {
+        Error::ResponseStartTimeout
+    } else {
+        Error::InterCharacterTimeout
+    }
 }
 
 fn service_request_byte_start_timeout(
@@ -1304,7 +1318,7 @@ where
         loop {
             let byte = match self.read_response_byte(timeout) {
                 Ok(byte) => byte,
-                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(Error::Timeout) => return Err(response_byte_timeout_error(buf.len())),
                 Err(error) => return Err(error),
             };
             buf.push(byte)
@@ -1359,7 +1373,7 @@ where
             };
             let byte = match self.read_response_byte(timeout) {
                 Ok(byte) => byte,
-                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(Error::Timeout) => return Err(response_byte_timeout_error(buf.len())),
                 Err(error) => return Err(error),
             };
             buf.push(byte)
@@ -1374,7 +1388,7 @@ where
         for _ in 0..remaining {
             let byte = match self.read_response_byte(INTER_CHARACTER_RECEIVE_MAX) {
                 Ok(byte) => byte,
-                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(Error::Timeout) => return Err(Error::InterCharacterTimeout),
                 Err(error) => return Err(error),
             };
             buf.push(byte)
@@ -2238,6 +2252,8 @@ where
     where
         F: FnMut(&[u8]) -> ProtocolResult<bool>,
     {
+        let mut retry_attempts = 0u16;
+        let mut last_cause = None;
         for outer in 0..self.retries.outer_attempts {
             let retry_deadline = if initial_break || outer != 0 {
                 Some(self.start_retry_window().await?)
@@ -2251,11 +2267,20 @@ where
                 match self.read_line(buf).await {
                     Ok(()) => match accept(buf.as_slice()) {
                         Ok(true) => return Ok(()),
-                        Ok(false) => {}
-                        Err(error) if is_retryable_protocol_error(error) => {}
+                        Ok(false) => {
+                            retry_attempts = retry_attempts.saturating_add(1);
+                            last_cause = Some(RetryCause::RejectedResponse);
+                        }
+                        Err(error) if is_retryable_protocol_error(error) => {
+                            retry_attempts = retry_attempts.saturating_add(1);
+                            last_cause = Some(RetryCause::Protocol(error));
+                        }
                         Err(error) => return Err(Error::Protocol(error)),
                     },
-                    Err(error) if is_retryable_transaction_error(&error) => {}
+                    Err(error) if is_retryable_transaction_error(&error) => {
+                        retry_attempts = retry_attempts.saturating_add(1);
+                        last_cause = Some(retry_cause_from_error(&error));
+                    }
                     Err(error) => return Err(error),
                 }
 
@@ -2267,7 +2292,7 @@ where
                 }
             }
         }
-        Err(Error::NoResponse)
+        Err(retry_exhausted_error(retry_attempts, last_cause))
     }
 
     async fn transact_extended_text<const BUF: usize, F>(
@@ -2279,6 +2304,8 @@ where
     where
         F: FnMut(&[u8]) -> ProtocolResult<bool>,
     {
+        let mut retry_attempts = 0u16;
+        let mut last_cause = None;
         for _ in 0..self.retries.outer_attempts {
             let retry_deadline = Some(self.start_retry_window().await?);
             let mut inner_remaining = self.retries.inner_attempts;
@@ -2288,11 +2315,20 @@ where
                 match self.read_extended_text_response(buf).await {
                     Ok(()) => match accept(buf.as_slice()) {
                         Ok(true) => return Ok(()),
-                        Ok(false) => {}
-                        Err(error) if is_retryable_protocol_error(error) => {}
+                        Ok(false) => {
+                            retry_attempts = retry_attempts.saturating_add(1);
+                            last_cause = Some(RetryCause::RejectedResponse);
+                        }
+                        Err(error) if is_retryable_protocol_error(error) => {
+                            retry_attempts = retry_attempts.saturating_add(1);
+                            last_cause = Some(RetryCause::Protocol(error));
+                        }
                         Err(error) => return Err(Error::Protocol(error)),
                     },
-                    Err(error) if is_retryable_transaction_error(&error) => {}
+                    Err(error) if is_retryable_transaction_error(&error) => {
+                        retry_attempts = retry_attempts.saturating_add(1);
+                        last_cause = Some(retry_cause_from_error(&error));
+                    }
                     Err(error) => return Err(error),
                 }
 
@@ -2304,7 +2340,7 @@ where
                 }
             }
         }
-        Err(Error::NoResponse)
+        Err(retry_exhausted_error(retry_attempts, last_cause))
     }
 
     async fn start_retry_window(&mut self) -> Result<Duration, B::Error> {
@@ -2385,7 +2421,7 @@ where
         loop {
             let byte = match self.read_response_byte(timeout).await {
                 Ok(byte) => byte,
-                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(Error::Timeout) => return Err(response_byte_timeout_error(buf.len())),
                 Err(error) => return Err(error),
             };
             buf.push(byte)
@@ -2442,7 +2478,7 @@ where
             };
             let byte = match self.read_response_byte(timeout).await {
                 Ok(byte) => byte,
-                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(Error::Timeout) => return Err(response_byte_timeout_error(buf.len())),
                 Err(error) => return Err(error),
             };
             buf.push(byte)
@@ -2457,7 +2493,7 @@ where
         for _ in 0..remaining {
             let byte = match self.read_response_byte(INTER_CHARACTER_RECEIVE_MAX).await {
                 Ok(byte) => byte,
-                Err(Error::Timeout) => return Err(Error::NoResponse),
+                Err(Error::Timeout) => return Err(Error::InterCharacterTimeout),
                 Err(error) => return Err(error),
             };
             buf.push(byte)
@@ -2562,6 +2598,8 @@ fn is_retryable_transaction_error<E>(error: &Error<E>) -> bool {
         Error::NoResponse
         | Error::RetryExhausted { .. }
         | Error::Timeout
+        | Error::ResponseStartTimeout
+        | Error::InterCharacterTimeout
         | Error::ParityError
         | Error::FramingError
         | Error::BusContention => true,
@@ -2579,6 +2617,8 @@ fn retry_cause_from_error<E>(error: &Error<E>) -> RetryCause {
     match error {
         Error::NoResponse => RetryCause::NoResponse,
         Error::Timeout => RetryCause::Timeout,
+        Error::ResponseStartTimeout => RetryCause::ResponseStartTimeout,
+        Error::InterCharacterTimeout => RetryCause::InterCharacterTimeout,
         Error::ParityError => RetryCause::ParityError,
         Error::FramingError => RetryCause::FramingError,
         Error::BusContention => RetryCause::BusContention,
@@ -2594,9 +2634,9 @@ fn retry_cause_from_error<E>(error: &Error<E>) -> RetryCause {
 }
 
 fn retry_exhausted_error<E>(attempts: u16, last: Option<RetryCause>) -> Error<E> {
-    match last {
-        None | Some(RetryCause::NoResponse) => Error::NoResponse,
-        Some(last) => Error::RetryExhausted { attempts, last },
+    Error::RetryExhausted {
+        attempts,
+        last: last.unwrap_or(RetryCause::NoResponse),
     }
 }
 
@@ -2657,6 +2697,7 @@ fn is_retryable_protocol_error(error: ProtocolError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::convert::Infallible;
     use sdi12_adapter_packed_uart::PackedUartBus;
     use sdi12_bus::fake::{FakeBus, ReadOp, WriteOp};
     use sdi12_bus::{BYTE_TIME_7E1_US, IDLE_BEFORE_BREAK_REQUIRED, LineState, SENSOR_WAKE_MAX};
@@ -2690,6 +2731,18 @@ mod tests {
         for &byte in bytes {
             bus.push_read(ReadOp::Byte(sdi12_core::pack_7e1_as_8n1(byte).unwrap()));
         }
+    }
+
+    #[test]
+    fn response_timeout_errors_distinguish_start_from_inter_character() {
+        assert_eq!(
+            response_byte_timeout_error::<Infallible>(0),
+            Error::ResponseStartTimeout
+        );
+        assert_eq!(
+            response_byte_timeout_error::<Infallible>(1),
+            Error::InterCharacterTimeout
+        );
     }
 
     fn unpack_packed_ascii(bytes: &[u8]) -> StdVec<u8> {
@@ -2751,7 +2804,13 @@ mod tests {
 
         let error = recorder.change_address(zero, one, &mut buf).unwrap_err();
 
-        assert_eq!(error, Error::NoResponse);
+        assert_eq!(
+            error,
+            Error::RetryExhausted {
+                attempts: 2,
+                last: RetryCause::ResponseStartTimeout,
+            }
+        );
         assert!(recorder.into_inner().written_bytes().starts_with(b"0A1!"));
     }
 
@@ -3095,7 +3154,13 @@ mod tests {
 
         let error = recorder.acknowledge(address).unwrap_err();
 
-        assert_eq!(error, Error::NoResponse);
+        assert_eq!(
+            error,
+            Error::RetryExhausted {
+                attempts: 2,
+                last: RetryCause::ResponseStartTimeout,
+            }
+        );
         let bus = recorder.into_inner();
         let break_start = bus
             .write_records()
@@ -3152,7 +3217,13 @@ mod tests {
             )
             .unwrap_err();
 
-        assert_eq!(error, Error::NoResponse);
+        assert_eq!(
+            error,
+            Error::RetryExhausted {
+                attempts: 3,
+                last: RetryCause::ResponseStartTimeout,
+            }
+        );
         let bus = recorder.into_inner();
         let first_break = bus
             .write_records()
