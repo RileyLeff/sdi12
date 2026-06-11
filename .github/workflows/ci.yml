@@ -135,6 +135,15 @@ jobs:
           RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_gpio --no-default-features --features firmware-esp32s3-recorder-gpio
           RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_gpio --no-default-features --features firmware-esp32s3-sensor-gpio
 
+      - name: Verify ESP32-S3 ELF target architecture
+        run: |
+          . "$HOME/export-esp.sh"
+          scripts/check-esp32s3-elf.sh \
+            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_recorder_preflight \
+            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_sensor_preflight \
+            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_recorder_gpio \
+            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_sensor_gpio
+
       - name: Check ESP32-S3 facade feature bundle
         run: |
           . "$HOME/export-esp.sh"
