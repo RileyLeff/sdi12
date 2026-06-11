@@ -15,6 +15,7 @@ mod firmware {
         time::{Duration, Instant, Rate},
     };
     use esp_println::println;
+    use heapless::Vec;
     use sdi12_adapter_esp::{
         LevelMapping, RmtLineLevels, RmtSymbol, SemanticLine,
         esp_hal_gpio::{ReleaseMode, gpio_bitbang_bus},
@@ -26,7 +27,8 @@ mod firmware {
     const RX_TAP_PIN: &str = "GPIO5";
     const ESP_RMT_TICK_MHZ: u32 = 1;
     const SAMPLE_US: u64 = 100;
-    const SAMPLE_WINDOW_US: u64 = 35_000;
+    const SAMPLE_WINDOW_US: u64 = 100_000;
+    const MAX_EDGES: usize = 128;
     const SYMBOLS: usize = 64;
 
     #[main]
@@ -86,10 +88,9 @@ mod firmware {
             wait_with_countdown("RMT probe transmit", 5);
             let channel = tx.take().unwrap();
             let transaction = channel.transmit(&pulses[..pulse_count]).unwrap();
+            sample_line(&mut rx_tap);
             let channel = transaction.wait().unwrap();
             tx = Some(channel);
-            println!("RMT command complete; sampling GPIO5 for response edges");
-            sample_line(&mut rx_tap);
         }
     }
 
@@ -111,8 +112,9 @@ mod firmware {
     ) {
         let start = Instant::now();
         let mut last = bus.line_mut().sample().unwrap();
-        println!("t=0 us state={}", state_label(last));
-        let mut changes = 0u32;
+        let initial = last;
+        let mut edges = Vec::<EdgeSample, MAX_EDGES>::new();
+        let mut dropped = 0u32;
 
         while start.elapsed() < Duration::from_micros(SAMPLE_WINDOW_US) {
             let target = Instant::now() + Duration::from_micros(SAMPLE_US);
@@ -120,22 +122,41 @@ mod firmware {
 
             let state = bus.line_mut().sample().unwrap();
             if state != last {
-                changes = changes.wrapping_add(1);
-                println!(
-                    "edge {}: t={} us state={}",
-                    changes,
-                    start.elapsed().as_micros(),
-                    state_label(state)
-                );
+                if edges
+                    .push(EdgeSample {
+                        elapsed_us: start.elapsed().as_micros() as u64,
+                        state,
+                    })
+                    .is_err()
+                {
+                    dropped = dropped.wrapping_add(1);
+                }
                 last = state;
             }
         }
 
+        println!("RMT transaction started; sampled GPIO5 command/response window");
+        println!("t=0 us state={}", state_label(initial));
+        for (index, edge) in edges.iter().enumerate() {
+            println!(
+                "edge {}: t={} us state={}",
+                index + 1,
+                edge.elapsed_us,
+                state_label(edge.state)
+            );
+        }
         println!(
-            "RMT probe sample done: changes={} final_state={}",
-            changes,
+            "RMT probe sample done: changes={} dropped={} final_state={}",
+            edges.len(),
+            dropped,
             state_label(last)
         );
+    }
+
+    #[derive(Clone, Copy)]
+    struct EdgeSample {
+        elapsed_us: u64,
+        state: LineState,
     }
 
     const fn state_label(state: LineState) -> &'static str {

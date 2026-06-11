@@ -36,6 +36,10 @@ name = "recorder-rmt-uart-rx"
 path = "src/bin/recorder-rmt-uart-rx.rs"
 
 [[bin]]
+name = "recorder-uart-window-probe"
+path = "src/bin/recorder-uart-window-probe.rs"
+
+[[bin]]
 name = "sensor-rmt-tx"
 path = "src/bin/sensor-rmt-tx.rs"
 
@@ -50,6 +54,18 @@ path = "src/bin/line-level-probe.rs"
 [[bin]]
 name = "uart-rx-probe"
 path = "src/bin/uart-rx-probe.rs"
+
+[[bin]]
+name = "rmt-response-probe"
+path = "src/bin/rmt-response-probe.rs"
+
+[[bin]]
+name = "uart-listen-probe"
+path = "src/bin/uart-listen-probe.rs"
+
+[[bin]]
+name = "sensor-rmt-manual-probe"
+path = "src/bin/sensor-rmt-manual-probe.rs"
 
 [target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
 esp-backtrace = { workspace = true, features = [
