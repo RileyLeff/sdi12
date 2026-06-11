@@ -10,12 +10,14 @@
 //! Current ESP32-S3 status:
 //! - GPIO bitbang recorder/sensor: owned-board protocol smoke passed.
 //! - RMT-TX/GPIO-RX recorder/sensor: owned-board protocol smoke passed on the
-//!   rev B open-drain pull-up harness.
-//! - RMT-TX/UART-RX recorder: target-builds and is ready for owned-board smoke,
-//!   but is not bench-passed yet.
-//! - RMT-RX edge capture: probe firmware target-builds and feeds hardware
-//!   captures into the host-tested `EdgeDecoder`; not promoted to a production
-//!   sensor-role adapter until owned-board captures prove the lifecycle.
+//!   rev B open-drain pull-up harness and was re-benched after the receive
+//!   boundary refactor.
+//! - RMT-TX/UART-RX recorder: owned-board protocol smoke passed on the rev B
+//!   harness after the receive-boundary refactor.
+//! - RMT-RX edge capture: probe firmware captures real edges and feeds them
+//!   into the host-tested `EdgeDecoder`, but current captures drop the final
+//!   transmitted byte before idle; RMT-RX remains probe/evidence tooling, not a
+//!   production sensor-role adapter.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]

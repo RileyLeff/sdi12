@@ -57,8 +57,8 @@ RMT ownership of the outbound waveform and GPIO ownership of receive timing.
 `recorder-rmt-uart-rx` uses the same GPIO4 RMT transmit wiring, but listens with
 UART1 RX on GPIO5 instead of the GPIO bitbang receiver. This is intended as the
 next recorder/logger robustness path under interrupt load. `RMT-TX + UART-RX`
-is a recorder path, not the current sensor flagship. It target-builds, but still
-needs an owned-board smoke run before being marked bench-passed.
+is a recorder path, not the current sensor flagship. It passed owned-board smoke
+on June 11, 2026.
 
 The current ESP sensor flagship remains `RMT-TX + GPIO-RX`: RMT owns outbound
 waveform timing, while the generic GPIO receiver handles break, idle, command
@@ -68,7 +68,10 @@ byte sampling, and line-release visibility through the separate GPIO5 tap.
 prints raw pulse durations and feeds them into the shared `EdgeDecoder` in both
 ASCII 7E1 and binary 8N1 modes. RMT-RX is the candidate premium sensor/evidence
 path, but it is not promoted to a production adapter until owned-board captures
-show useful command/response, break, idle, and high-volume behavior.
+show complete command/response, break, idle, and high-volume behavior. The first
+owned-board captures on June 11, 2026 showed real edge timing and partial
+decodes, but dropped the final transmitted byte before idle, so RMT-RX remains
+parked at probe status.
 
 For the YEJMKJ ESP32-S3-WROOM-1 board, use the native USB/JTAG `USB` connector
 for flashing and logs. The CH34x-style `COM` connector can enumerate, but it did
@@ -109,6 +112,11 @@ useful before calling the path hardware-complete: RMT idle state, break
 duration, mark-before-command/response duration, bit periods, response latency,
 inter-byte gaps, and release behavior.
 
+On June 11, 2026, the same `RMT-TX + GPIO-RX` path was re-benched after the
+receive-boundary refactor. It passed two full recorder-smoke rounds with
+`attempted=9 succeeded=9 skipped=0`, again covering high-volume ASCII and
+binary frame switching.
+
 ## RMT-TX/UART-RX Recorder
 
 `recorder-rmt-uart-rx` composes RMT waveform generation with the ESP UART RX
@@ -118,13 +126,10 @@ distinguish garbled bytes from silence.
 
 This path has target-build coverage for ESP32-S3 and shares the rev B wiring
 above: GPIO4 through 1 kOhm to the shared node, GPIO5 as the UART RX tap, shared
-4.7 kOhm pull-up to 3V3, and common ground. Hardware smoke validation is still
-pending. A later bench attempt reached a hardware stopping point: the sensor
-logged responses, but the recorder-side GPIO5 tap saw no response edges in
-`rmt-tx-line-probe`, and the known-good `recorder-rmt-tx` GPIO receive path also
-failed with `NoResponse`. Restore the response-direction wiring before
-interpreting `recorder-rmt-uart-rx` results: sensor GPIO4 must drive the shared
-node through its series resistor, and recorder GPIO5 must tap that same node.
+4.7 kOhm pull-up to 3V3, and common ground. On June 11, 2026,
+`recorder-rmt-uart-rx` passed two full smoke rounds against `sensor-rmt-tx` with
+`attempted=9 succeeded=9 skipped=0`, including high-volume ASCII and binary
+frame switching.
 
 `uart-rx-probe` is a raw diagnostic for this path. It sends `?!` with RMT on
 GPIO4, clears local UART echo/error state, and prints raw UART RX events from
@@ -197,8 +202,8 @@ sees edges but UART still reports timeouts.
 
 Full `esp-hal` RMT RX is in probe status for this milestone. The crate has a
 host-tested edge decoder that consumes semantic marking/spacing runs, and
-`rmt-rx-edge-probe` now supplies real RMT RX captures from GPIO5 so the
-promotion decision is grounded in hardware data rather than taste.
+`rmt-rx-edge-probe` supplies real RMT RX captures from GPIO5 so the promotion
+decision is grounded in hardware data rather than taste.
 
 The promotion bar is deliberately higher than "it captured some edges." Before
 shipping RMT-RX as a sensor-role adapter, prove the stateful capture lifecycle
@@ -211,6 +216,8 @@ higher-confidence ESP paths are:
 - `RMT-TX + UART-RX` as the candidate recorder/logger robustness path, where
   UART can provide byte-level parity and framing diagnostics.
 - `RMT-RX + EdgeDecoder` as the candidate premium sensor/evidence path, parked
-  at probe status until captures justify promotion.
+  at probe status until captures justify promotion. The June 11, 2026 captures
+  decoded real break/byte timing but missed the final byte of both response and
+  command transmissions, so the adapter lifecycle is not production-ready.
 
 See `docs/esp_rmt_completion.md` for the current completion gates.

@@ -45,14 +45,29 @@ Passed:
 
 ## Hardware Gate B
 
-Not run in this software pass. Remaining hardware evidence:
+Run on June 11, 2026 with the two ESP32-S3-WROOM-1 boards visible as:
 
-- Re-bench ESP `RMT-TX + UART-RX` recorder smoke.
-- Re-bench ESP `RMT-TX + GPIO-RX` recorder/sensor smoke on the current harness.
-- Include long data and binary high-volume rounds where supported.
-- Run `rmt-rx-edge-probe` against a transmitting counterpart.
-- Decide whether RMT-RX is promoted to a sensor-role adapter now or parked with
-  evidence and a clear reason.
+- sensor/transmitter side: `/dev/cu.usbmodem2101`
+- recorder/probe side: `/dev/cu.usbmodem201101`
 
-Current decision before Gate B: RMT-RX remains probe/evidence tooling, not a
-production sensor-role adapter.
+Results:
+
+- Re-benched ESP `RMT-TX + GPIO-RX` with `sensor-rmt-tx` on `2101` and
+  `recorder-rmt-tx` on `201101`. Two full recorder-smoke rounds passed with
+  `attempted=9 succeeded=9 skipped=0`, including high-volume ASCII and binary.
+- Bench-passed ESP `RMT-TX + UART-RX` with `sensor-rmt-tx` on `2101` and
+  `recorder-rmt-uart-rx` on `201101`. Two full recorder-smoke rounds passed
+  with `attempted=9 succeeded=9 skipped=0`, including high-volume ASCII and
+  binary.
+- Ran `rmt-rx-edge-probe` on `201101` against `rmt-response-probe` on `2101`.
+  The probe captured real RMT RX pulse durations and decoded ASCII `0` plus CR,
+  but consistently missed the final LF byte before idle.
+- Ran `rmt-rx-edge-probe` on `201101` against `rmt-tx-line-probe` on `2101`.
+  The probe captured the 12.5 ms break, 12 ms mark, and decoded `?`, but
+  consistently missed the final `!` byte before idle.
+
+Decision: RMT-RX remains probe/evidence tooling, not a production sensor-role
+adapter. The first hardware captures prove that ESP RMT RX can measure useful
+SDI-12 runs and feed the shared decoder, but the current capture lifecycle is
+not complete enough for sensor-role promotion because final bytes are lost
+before idle.
