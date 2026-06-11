@@ -361,6 +361,12 @@ Current confidence:
   RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release --bin recorder-usart-window-probe
   ```
 
+- On June 11, 2026, the software-only STM32 Goal 4 slice passed the host
+  workspace all-features test suite excluding firmware crates, the target-gated
+  `sdi12-adapter-embassy-stm32` H7 check, both STM32 facade target checks, and
+  target checks for all seven NUCLEO-H7S3L8 firmware bins listed above. No
+  STM32 hardware-bench result is claimed by this software verification.
+
 - STM32 family differences still make a generic implementation unsafe to claim
   without validating specific USART/GPIO/timer resources, pin alternate
   functions, software bitbang jitter, electrical polarity, line release, and
