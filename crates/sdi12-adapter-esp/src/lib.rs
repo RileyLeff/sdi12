@@ -80,6 +80,10 @@ impl EspUartFrameMode {
     }
 }
 
+pub const fn uart_fifo_read_timeout(start_deadline: sdi12_bus::Duration) -> sdi12_bus::Duration {
+    sdi12_bus::byte_completion_timeout(start_deadline)
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct EspProfile {
     pub board: EspBoard,
@@ -921,11 +925,20 @@ pub mod esp_hal_uart {
         }
 
         fn clear_rx_state(&mut self) -> Result<(), EspUartRxBusError> {
+            const DRAIN_BUF_LEN: usize = 16;
+            const DRAIN_ITERATIONS: usize = 16;
+
             let _ = self.uart.check_for_rx_errors();
-            self.uart
-                .apply_config(&config_for_bus_frame_mode(self.mode))
-                .map_err(EspUartRxBusError::Config)?;
-            let _ = self.uart.check_for_rx_errors();
+            let mut buf = [0u8; DRAIN_BUF_LEN];
+            for _ in 0..DRAIN_ITERATIONS {
+                match self.uart.read_buffered(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(_) => {
+                        let _ = self.uart.check_for_rx_errors();
+                    }
+                }
+            }
             Ok(())
         }
 
@@ -946,6 +959,9 @@ pub mod esp_hal_uart {
 
     impl<T> SetFrameMode for EspUartRxBus<'_, T> {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            if self.mode == mode {
+                return Ok(());
+            }
             self.uart
                 .apply_config(&config_for_bus_frame_mode(mode))
                 .map_err(EspUartRxBusError::Config)?;
@@ -984,7 +1000,10 @@ pub mod esp_hal_uart {
         T: Timer,
     {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
-            let deadline = self.timer.now().saturating_add(timeout);
+            let deadline = self
+                .timer
+                .now()
+                .saturating_add(super::uart_fifo_read_timeout(timeout));
             let mut buf = [0u8; 1];
 
             loop {
@@ -1004,7 +1023,10 @@ pub mod esp_hal_uart {
         }
 
         fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
-            let deadline = self.timer.now().saturating_add(timeout);
+            let deadline = self
+                .timer
+                .now()
+                .saturating_add(super::uart_fifo_read_timeout(timeout));
             let mut buf = [0u8; 1];
 
             loop {
@@ -1083,6 +1105,7 @@ pub mod esp_hal_rmt {
         symbols: [RmtSymbol; SYMBOLS],
         pulse_codes: [PulseCode; SYMBOLS],
         half_pulses: usize,
+        buffer_has_bytes: bool,
         pending_drive: Option<LineState>,
         rx_needs_flush: bool,
     }
@@ -1101,6 +1124,7 @@ pub mod esp_hal_rmt {
                 symbols: [RmtSymbol::END; SYMBOLS],
                 pulse_codes: [PulseCode::end_marker(); SYMBOLS],
                 half_pulses: 0,
+                buffer_has_bytes: false,
                 pending_drive: None,
                 rx_needs_flush: false,
             }
@@ -1221,6 +1245,7 @@ pub mod esp_hal_rmt {
             encoder.append_byte(self.mode, byte)?;
             ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
             self.half_pulses = encoder.half_pulses();
+            self.buffer_has_bytes = true;
             Ok(())
         }
 
@@ -1255,6 +1280,7 @@ pub mod esp_hal_rmt {
 
         fn reset_tx_buffer(&mut self) {
             self.half_pulses = 0;
+            self.buffer_has_bytes = false;
             self.pending_drive = None;
             for symbol in self.symbols.iter_mut() {
                 *symbol = RmtSymbol::END;
@@ -1306,7 +1332,9 @@ pub mod esp_hal_rmt {
         R: SetFrameMode,
     {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
-            self.flush()?;
+            if self.buffer_has_bytes {
+                self.flush()?;
+            }
             self.mode = mode;
             self.inner
                 .set_frame_mode(mode)
@@ -1919,6 +1947,22 @@ mod frame_mode_tests {
         assert_eq!(EspUartFrameMode::Binary8N1.data_bits(), 8);
         assert!(!EspUartFrameMode::Binary8N1.uses_even_parity());
         assert_eq!(EspUartFrameMode::Binary8N1.stop_bits(), 1);
+    }
+
+    #[test]
+    fn uart_fifo_read_timeout_includes_byte_completion_allowance() {
+        assert_eq!(
+            uart_fifo_read_timeout(sdi12_bus::INTER_CHARACTER_MAX),
+            sdi12_bus::Duration::from_micros(
+                sdi12_bus::INTER_CHARACTER_MAX.as_micros() + sdi12_bus::BYTE_TIME_7E1_US
+            )
+        );
+        assert_eq!(
+            uart_fifo_read_timeout(sdi12_bus::RESPONSE_START_MAX),
+            sdi12_bus::Duration::from_micros(
+                sdi12_bus::RESPONSE_START_MAX.as_micros() + sdi12_bus::BYTE_TIME_7E1_US
+            )
+        );
     }
 
     #[test]
