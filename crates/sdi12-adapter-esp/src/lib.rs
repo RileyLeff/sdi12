@@ -13,8 +13,9 @@
 //!   rev B open-drain pull-up harness.
 //! - RMT-TX/UART-RX recorder: target-builds and is ready for owned-board smoke,
 //!   but is not bench-passed yet.
-//! - Edge-stream decoding: host-tested protocol foundation for future RMT RX,
-//!   not a hardware RMT RX adapter yet.
+//! - RMT-RX edge capture: probe firmware target-builds and feeds hardware
+//!   captures into the host-tested `EdgeDecoder`; not promoted to a production
+//!   sensor-role adapter until owned-board captures prove the lifecycle.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -665,6 +666,119 @@ impl sdi12_waveform::TimedRunSink for RmtSymbolEncoder<'_> {
     }
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ExpectedRmtEcho<const SYMBOLS: usize> {
+    symbols: [RmtSymbol; SYMBOLS],
+    half_pulses: usize,
+    truncated: bool,
+}
+
+impl<const SYMBOLS: usize> ExpectedRmtEcho<SYMBOLS> {
+    pub const fn new() -> Self {
+        Self {
+            symbols: [RmtSymbol::END; SYMBOLS],
+            half_pulses: 0,
+            truncated: false,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.half_pulses = 0;
+        self.truncated = false;
+        for symbol in self.symbols.iter_mut() {
+            *symbol = RmtSymbol::END;
+        }
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.half_pulses == 0
+    }
+
+    pub const fn half_pulses(&self) -> usize {
+        self.half_pulses
+    }
+
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub fn symbols(&self) -> &[RmtSymbol] {
+        if SYMBOLS == 0 {
+            &self.symbols[..0]
+        } else if self.half_pulses == 0 {
+            &self.symbols[..1]
+        } else {
+            let count = rmt_symbols_for_half_pulses(self.half_pulses).min(SYMBOLS);
+            &self.symbols[..count]
+        }
+    }
+
+    pub fn record_symbols(&mut self, levels: RmtLineLevels, symbols: &[RmtSymbol]) {
+        for symbol in symbols {
+            if symbol.length1 == 0 {
+                break;
+            }
+            if self
+                .record_half(levels, RmtHalfPulse::new(symbol.level1, symbol.length1))
+                .is_err()
+            {
+                self.truncated = true;
+                break;
+            }
+
+            if symbol.length2 == 0 {
+                break;
+            }
+            if self
+                .record_half(levels, RmtHalfPulse::new(symbol.level2, symbol.length2))
+                .is_err()
+            {
+                self.truncated = true;
+                break;
+            }
+        }
+
+        self.finish_symbols(levels);
+    }
+
+    fn record_half(
+        &mut self,
+        levels: RmtLineLevels,
+        half: RmtHalfPulse,
+    ) -> Result<(), RmtEncodeError> {
+        if SYMBOLS == 0 {
+            return Err(RmtEncodeError::BufferTooSmall);
+        }
+
+        let mut encoder = RmtSymbolEncoder::resume(levels, &mut self.symbols, self.half_pulses);
+        encoder.append_state_ticks(levels.state_for_level(half.level), u64::from(half.ticks))?;
+        self.half_pulses = encoder.half_pulses();
+        Ok(())
+    }
+
+    fn finish_symbols(&mut self, levels: RmtLineLevels) {
+        if self.half_pulses == 0 {
+            if let Some(first) = self.symbols.first_mut() {
+                *first = RmtSymbol::END;
+            }
+            return;
+        }
+
+        if RmtSymbolEncoder::resume(levels, &mut self.symbols, self.half_pulses)
+            .finish()
+            .is_err()
+        {
+            self.truncated = true;
+        }
+    }
+}
+
+impl<const SYMBOLS: usize> Default for ExpectedRmtEcho<SYMBOLS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn encode_recorder_wake_symbols(
     levels: RmtLineLevels,
     out: &mut [RmtSymbol],
@@ -956,8 +1070,8 @@ pub mod esp_hal_rmt {
 
     use super::{
         ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
-        ESP_RMT_RECORDER_BREAK_TICKS, RmtEncodeError, RmtLevel, RmtLineLevels, RmtSymbol,
-        RmtSymbolEncoder, rmt_max_state_ticks_for_symbols, rmt_symbols_for_half_pulses,
+        ESP_RMT_RECORDER_BREAK_TICKS, ExpectedRmtEcho, RmtEncodeError, RmtLevel, RmtLineLevels,
+        RmtSymbol, RmtSymbolEncoder, rmt_max_state_ticks_for_symbols, rmt_symbols_for_half_pulses,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -981,9 +1095,10 @@ pub mod esp_hal_rmt {
         mode: FrameMode,
         symbols: [RmtSymbol; SYMBOLS],
         pulse_codes: [PulseCode; SYMBOLS],
+        expected_echo: ExpectedRmtEcho<SYMBOLS>,
         half_pulses: usize,
-        buffer_has_bytes: bool,
         pending_drive: Option<LineState>,
+        pending_rx_mode: Option<FrameMode>,
         rx_needs_flush: bool,
     }
 
@@ -1000,9 +1115,10 @@ pub mod esp_hal_rmt {
                 mode: FrameMode::Ascii7E1,
                 symbols: [RmtSymbol::END; SYMBOLS],
                 pulse_codes: [PulseCode::end_marker(); SYMBOLS],
+                expected_echo: ExpectedRmtEcho::new(),
                 half_pulses: 0,
-                buffer_has_bytes: false,
                 pending_drive: None,
+                pending_rx_mode: Some(FrameMode::Ascii7E1),
                 rx_needs_flush: false,
             }
         }
@@ -1032,6 +1148,22 @@ pub mod esp_hal_rmt {
             self.mode
         }
 
+        pub fn expected_local_waveform(&self) -> &[RmtSymbol] {
+            self.expected_echo.symbols()
+        }
+
+        pub const fn expected_local_waveform_half_pulses(&self) -> usize {
+            self.expected_echo.half_pulses()
+        }
+
+        pub const fn expected_local_waveform_truncated(&self) -> bool {
+            self.expected_echo.truncated()
+        }
+
+        pub fn clear_expected_local_waveform(&mut self) {
+            self.expected_echo.clear();
+        }
+
         pub fn inner_ref(&self) -> &R {
             &self.inner
         }
@@ -1053,7 +1185,33 @@ pub mod esp_hal_rmt {
             self.pulse_codes[1] = PulseCode::end_marker();
             self.transmit_pulse_codes(2)?;
             self.reset_tx_buffer();
+            self.expected_echo.clear();
             Ok(())
+        }
+
+        pub fn prepare_rx_after_local_tx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: Flush + SetFrameMode,
+        {
+            if self.half_pulses > 0 {
+                self.flush()?;
+            }
+            if let Some(mode) = self.pending_rx_mode.take() {
+                self.inner
+                    .set_frame_mode(mode)
+                    .map_err(EspRmtTxBusError::Inner)?;
+            }
+            if self.rx_needs_flush {
+                self.inner.flush().map_err(EspRmtTxBusError::Inner)?;
+                self.rx_needs_flush = false;
+            }
+            Ok(())
+        }
+
+        fn begin_local_tx_if_prepared(&mut self) {
+            if self.half_pulses == 0 && !self.rx_needs_flush {
+                self.expected_echo.clear();
+            }
         }
 
         fn append_pending_state(
@@ -1066,6 +1224,7 @@ pub mod esp_hal_rmt {
             let Some(state) = self.pending_drive else {
                 return Ok(false);
             };
+            self.begin_local_tx_if_prepared();
             let mut encoder =
                 RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
             encoder.append_state_ticks(state, rmt_ticks_from_duration(duration))?;
@@ -1116,13 +1275,13 @@ pub mod esp_hal_rmt {
         where
             R: ErrorType,
         {
+            self.begin_local_tx_if_prepared();
             self.pending_drive = None;
             let mut encoder =
                 RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
             encoder.append_byte(self.mode, byte)?;
             ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
             self.half_pulses = encoder.half_pulses();
-            self.buffer_has_bytes = true;
             Ok(())
         }
 
@@ -1141,23 +1300,8 @@ pub mod esp_hal_rmt {
             }
         }
 
-        fn flush_before_rx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
-        where
-            R: Flush,
-        {
-            if self.half_pulses > 0 {
-                self.flush()?;
-            }
-            if self.rx_needs_flush {
-                self.inner.flush().map_err(EspRmtTxBusError::Inner)?;
-                self.rx_needs_flush = false;
-            }
-            Ok(())
-        }
-
         fn reset_tx_buffer(&mut self) {
             self.half_pulses = 0;
-            self.buffer_has_bytes = false;
             self.pending_drive = None;
             for symbol in self.symbols.iter_mut() {
                 *symbol = RmtSymbol::END;
@@ -1185,6 +1329,8 @@ pub mod esp_hal_rmt {
 
             match transaction.wait() {
                 Ok(tx) => {
+                    self.expected_echo
+                        .record_symbols(self.levels, &self.symbols[..symbol_count]);
                     self.tx = Some(tx);
                     self.rx_needs_flush = true;
                     Ok(())
@@ -1206,16 +1352,12 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> SetFrameMode for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: SetFrameMode,
+        R: ErrorType,
     {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
-            if self.buffer_has_bytes {
-                self.flush()?;
-            }
             self.mode = mode;
-            self.inner
-                .set_frame_mode(mode)
-                .map_err(EspRmtTxBusError::Inner)
+            self.pending_rx_mode = Some(mode);
+            Ok(())
         }
     }
 
@@ -1231,14 +1373,10 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> ReleaseLine for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ReleaseLine + Flush,
+        R: ReleaseLine + Flush + SetFrameMode,
     {
         fn release_line(&mut self) -> Result<(), Self::Error> {
-            self.flush()?;
-            if self.rx_needs_flush {
-                self.inner.flush().map_err(EspRmtTxBusError::Inner)?;
-                self.rx_needs_flush = false;
-            }
+            self.prepare_rx_after_local_tx()?;
             self.inner.release_line().map_err(EspRmtTxBusError::Inner)
         }
     }
@@ -1276,17 +1414,17 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> ReadByte for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ReadByte + Flush,
+        R: ReadByte + Flush + SetFrameMode,
     {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
-            self.flush_before_rx()?;
+            self.prepare_rx_after_local_tx()?;
             self.inner
                 .read_byte(timeout)
                 .map_err(EspRmtTxBusError::Inner)
         }
 
         fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
-            self.flush_before_rx()?;
+            self.prepare_rx_after_local_tx()?;
             self.inner
                 .read_event(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -1319,10 +1457,10 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> DetectBreak for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: DetectBreak + Flush,
+        R: DetectBreak + Flush + SetFrameMode,
     {
         fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
-            self.flush_before_rx()?;
+            self.prepare_rx_after_local_tx()?;
             self.inner
                 .wait_for_break(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -1331,10 +1469,10 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> DetectIdle for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: DetectIdle + Flush,
+        R: DetectIdle + Flush + SetFrameMode,
     {
         fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
-            self.flush_before_rx()?;
+            self.prepare_rx_after_local_tx()?;
             self.inner
                 .wait_for_idle(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -1343,10 +1481,10 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> WaitForEvent for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: WaitForEvent + Flush,
+        R: WaitForEvent + Flush + SetFrameMode,
     {
         fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
-            self.flush_before_rx()?;
+            self.prepare_rx_after_local_tx()?;
             self.inner
                 .wait_for_event(timeout)
                 .map_err(EspRmtTxBusError::Inner)
@@ -1693,6 +1831,7 @@ pub const VALIDATION_STEPS: &[&str] = &[
     "validate UART 1200-baud 7E1 support or choose packed 8N1",
     "bench RMT-TX recorder against GPIO sensor before RMT-TX sensor pairings",
     "capture RMT or GPIO break generation and release timing",
+    "capture ESP RMT RX edge streams through the shared EdgeDecoder before promoting RMT-RX",
     "capture ASCII and high-volume binary frame timing",
     "verify parity/framing event handling or documented retry fallback",
     "validate responder break/idle detection under interrupt load",
@@ -2225,6 +2364,62 @@ mod frame_mode_tests {
 
         assert_eq!(run.state, sdi12_bus::LineState::Spacing);
         assert_eq!(run.duration, sdi12_bus::Duration::from_micros(17));
+    }
+
+    #[test]
+    fn expected_rmt_echo_accumulates_successful_tx_waveforms() {
+        let mut echo = ExpectedRmtEcho::<8>::new();
+
+        echo.record_symbols(
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+            &[
+                RmtSymbol::new(RmtLevel::High, 10, RmtLevel::Low, 20),
+                RmtSymbol::END,
+            ],
+        );
+        echo.record_symbols(
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+            &[
+                RmtSymbol::new(RmtLevel::Low, 5, RmtLevel::High, 15),
+                RmtSymbol::END,
+            ],
+        );
+
+        let halves = collect_halves::<8>(echo.symbols());
+        assert_eq!(echo.half_pulses(), 3);
+        assert!(!echo.truncated());
+        assert_eq!(halves[0], RmtHalfPulse::new(RmtLevel::High, 10));
+        assert_eq!(halves[1], RmtHalfPulse::new(RmtLevel::Low, 25));
+        assert_eq!(halves[2], RmtHalfPulse::new(RmtLevel::High, 15));
+    }
+
+    #[test]
+    fn expected_rmt_echo_reports_truncation_without_losing_prior_waveform() {
+        let mut echo = ExpectedRmtEcho::<2>::new();
+
+        echo.record_symbols(
+            RmtLineLevels::ACTIVE_HIGH_MARKING,
+            &[
+                RmtSymbol::new(RmtLevel::High, 10, RmtLevel::Low, 20),
+                RmtSymbol::new(RmtLevel::High, 30, RmtLevel::Low, 40),
+                RmtSymbol::END,
+            ],
+        );
+
+        let halves = collect_halves::<4>(echo.symbols());
+        assert_eq!(echo.half_pulses(), 2);
+        assert!(echo.truncated());
+        assert_eq!(
+            halves.as_slice(),
+            &[
+                RmtHalfPulse::new(RmtLevel::High, 10),
+                RmtHalfPulse::new(RmtLevel::Low, 20)
+            ]
+        );
+
+        echo.clear();
+        assert!(echo.is_empty());
+        assert!(!echo.truncated());
     }
 
     fn collect_halves<const N: usize>(symbols: &[RmtSymbol]) -> heapless::Vec<RmtHalfPulse, N> {

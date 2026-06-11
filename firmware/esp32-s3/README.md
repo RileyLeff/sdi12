@@ -31,6 +31,8 @@ RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-response-probe
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-rx-edge-probe
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-listen-probe
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin line-level-probe
@@ -54,8 +56,19 @@ RMT ownership of the outbound waveform and GPIO ownership of receive timing.
 
 `recorder-rmt-uart-rx` uses the same GPIO4 RMT transmit wiring, but listens with
 UART1 RX on GPIO5 instead of the GPIO bitbang receiver. This is intended as the
-next recorder/logger robustness path under interrupt load. It target-builds, but
-still needs an owned-board smoke run before being marked bench-passed.
+next recorder/logger robustness path under interrupt load. `RMT-TX + UART-RX`
+is a recorder path, not the current sensor flagship. It target-builds, but still
+needs an owned-board smoke run before being marked bench-passed.
+
+The current ESP sensor flagship remains `RMT-TX + GPIO-RX`: RMT owns outbound
+waveform timing, while the generic GPIO receiver handles break, idle, command
+byte sampling, and line-release visibility through the separate GPIO5 tap.
+
+`rmt-rx-edge-probe` uses ESP RMT RX on GPIO5 as a passive edge-capture tool. It
+prints raw pulse durations and feeds them into the shared `EdgeDecoder` in both
+ASCII 7E1 and binary 8N1 modes. RMT-RX is the candidate premium sensor/evidence
+path, but it is not promoted to a production adapter until owned-board captures
+show useful command/response, break, idle, and high-volume behavior.
 
 For the YEJMKJ ESP32-S3-WROOM-1 board, use the native USB/JTAG `USB` connector
 for flashing and logs. The CH34x-style `COM` connector can enumerate, but it did
@@ -182,15 +195,22 @@ sees edges but UART still reports timeouts.
 
 ## Full RMT RX Decision
 
-Full `esp-hal` RMT RX is intentionally deferred for this milestone. The crate
-already has a host-tested edge decoder that can consume semantic
-marking/spacing runs, but the hardware adapter would still need a stateful
-capture lifecycle around `esp-hal` RMT RX transactions, finite receive buffers,
-idle-end thresholds, and break/idle semantics. The higher-value ESP recorder
-path is therefore RMT-TX plus GPIO or UART RX: RMT owns outbound timing, while
-GPIO keeps break/idle detection available and UART can provide byte-level
-parity/framing diagnostics. Revisit full RMT RX after the UART RX tap has bench
-evidence and we have timing captures that show an RMT capture adapter would add
-real robustness rather than extra moving parts.
+Full `esp-hal` RMT RX is in probe status for this milestone. The crate has a
+host-tested edge decoder that consumes semantic marking/spacing runs, and
+`rmt-rx-edge-probe` now supplies real RMT RX captures from GPIO5 so the
+promotion decision is grounded in hardware data rather than taste.
+
+The promotion bar is deliberately higher than "it captured some edges." Before
+shipping RMT-RX as a sensor-role adapter, prove the stateful capture lifecycle
+around finite RMT buffers, idle-end thresholds, break/idle semantics, frame-mode
+changes, and high-volume binary traffic. Until that evidence exists, the
+higher-confidence ESP paths are:
+
+- `RMT-TX + GPIO-RX` for recorder and sensor bring-up, with GPIO handling break,
+  idle, byte sampling, and response visibility.
+- `RMT-TX + UART-RX` as the candidate recorder/logger robustness path, where
+  UART can provide byte-level parity and framing diagnostics.
+- `RMT-RX + EdgeDecoder` as the candidate premium sensor/evidence path, parked
+  at probe status until captures justify promotion.
 
 See `docs/esp_rmt_completion.md` for the current completion gates.

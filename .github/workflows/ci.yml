@@ -133,6 +133,7 @@ jobs:
           - recorder-rmt-uart-rx
           - recorder-uart-window-probe
           - rmt-response-probe
+          - rmt-rx-edge-probe
           - line-level-probe
           - uart-listen-probe
           - uart-rx-probe

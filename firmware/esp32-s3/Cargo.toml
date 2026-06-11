@@ -60,6 +60,10 @@ name = "rmt-response-probe"
 path = "src/bin/rmt-response-probe.rs"
 
 [[bin]]
+name = "rmt-rx-edge-probe"
+path = "src/bin/rmt-rx-edge-probe.rs"
+
+[[bin]]
 name = "uart-listen-probe"
 path = "src/bin/uart-listen-probe.rs"
 
