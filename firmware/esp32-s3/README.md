@@ -27,6 +27,14 @@ RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-tx-line-probe
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-uart-window-probe
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-response-probe
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-listen-probe
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin line-level-probe
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-rx-probe
 ```
 
@@ -115,6 +123,26 @@ Use this sequence after rewiring or bumping the bench harness. Replace the port
 names with the two Espressif USB/JTAG serial devices shown by
 `espflash board-info`.
 
+First prove the response-direction wiring with a passive recorder-side tap. This
+is intentionally simpler than a full transaction: one board emits `0\r\n` from
+the real RMT response path, while the other samples GPIO5 without driving GPIO4.
+
+```sh
+espflash flash --port /dev/cu.usbmodem2101 target/xtensa-esp32s3-none-elf/release/rmt-response-probe
+espflash flash --port /dev/cu.usbmodem201101 target/xtensa-esp32s3-none-elf/release/line-level-probe
+espflash monitor --port /dev/cu.usbmodem2101
+espflash monitor --port /dev/cu.usbmodem201101
+```
+
+The response probe should print `RMT response probe sent 0CRLF`. The recorder
+line-level probe must show edges during the same 5-second sample windows. If it
+reports `changes=0 final_state=marking`, keep fixing the response-direction
+wiring: sensor GPIO4 must drive the shared node through its series resistor,
+and recorder GPIO5 must tap that same node.
+
+After the passive tap sees response edges, prove the full command/response
+shared-node path with the sensor firmware and line probe:
+
 ```sh
 espflash flash --port /dev/cu.usbmodem2101 target/xtensa-esp32s3-none-elf/release/sensor-rmt-tx
 espflash flash --port /dev/cu.usbmodem201101 target/xtensa-esp32s3-none-elf/release/rmt-tx-line-probe
@@ -138,8 +166,19 @@ espflash monitor --port /dev/cu.usbmodem201101
 
 The expected full-smoke summary is `attempted=9 succeeded=9 skipped=0`. Once
 that passes again on the current harness, flash `recorder-rmt-uart-rx` on the
-same recorder-side board and repeat the monitor flow. Use `uart-rx-probe` only
-when `recorder-rmt-uart-rx` fails after the line probe and GPIO recorder pass.
+same recorder-side board and repeat the monitor flow:
+
+```sh
+espflash flash --port /dev/cu.usbmodem201101 target/xtensa-esp32s3-none-elf/release/recorder-uart-window-probe
+espflash monitor --port /dev/cu.usbmodem201101
+espflash flash --port /dev/cu.usbmodem201101 target/xtensa-esp32s3-none-elf/release/recorder-rmt-uart-rx
+espflash monitor --port /dev/cu.usbmodem201101
+```
+
+`recorder-uart-window-probe` should capture timestamped UART events after `?!`
+with the same `EspRmtTxBus<EspUartRxBus>` stack as the recorder. Use
+`uart-listen-probe` with `rmt-response-probe` only when the passive GPIO tap
+sees edges but UART still reports timeouts.
 
 ## Full RMT RX Decision
 
