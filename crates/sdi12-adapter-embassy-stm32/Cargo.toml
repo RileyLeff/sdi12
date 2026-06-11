@@ -9,7 +9,6 @@ description = "STM32 SDI-12 adapter bring-up crate for Embassy STM32 UART/GPIO/t
 [features]
 default = []
 std = []
-async = ["sdi12-bus/async", "dep:embassy-time"]
 evidence = ["dep:sdi12-bringup"]
 embassy-stm32-gpio = ["dep:embassy-stm32", "dep:embassy-time"]
 embassy-stm32-usart = ["dep:embassy-stm32"]

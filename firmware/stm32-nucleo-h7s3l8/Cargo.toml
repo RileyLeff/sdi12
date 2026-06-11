@@ -49,7 +49,6 @@ embassy-time = { workspace = true, features = [
 heapless.workspace = true
 panic-probe = { workspace = true, features = ["print-defmt"] }
 sdi12-adapter-embassy-stm32 = { workspace = true, features = [
-    "async",
     "evidence",
     "embassy-stm32-h7s3l8",
 ] }
