@@ -22,7 +22,11 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Check no default features
-        run: cargo check --workspace --no-default-features
+        run: |
+          cargo check --workspace --no-default-features \
+            --exclude sdi12-firmware-esp32-s3 \
+            --exclude sdi12-firmware-rp-pico \
+            --exclude sdi12-firmware-stm32-nucleo-h7s3l8
 
       - name: Check lower crates without default features
         run: |
@@ -46,28 +50,25 @@ jobs:
           cargo check -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --no-default-features --features evidence,pio-programs
           cargo check -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --no-default-features --features evidence
 
-      - name: Build RP Pico-family firmware examples
+      - name: Build RP Pico-family firmware bins
         run: |
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_waveform --no-default-features --features firmware-rp2040-waveform
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_sensor --no-default-features --features firmware-rp2040-sensor
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_recorder --no-default-features --features firmware-rp2040-recorder,firmware-usb-supervision
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv6m-none-eabi --example rp_pico_sensor --no-default-features --features firmware-rp2040-sensor,firmware-usb-supervision
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_waveform --no-default-features --features firmware-rp235x-waveform
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_recorder --no-default-features --features firmware-rp235x-recorder
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_sensor --no-default-features --features firmware-rp235x-sensor
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_recorder --no-default-features --features firmware-rp235x-recorder,firmware-usb-supervision
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-rp --target thumbv8m.main-none-eabihf --example rp_pico_sensor --no-default-features --features firmware-rp235x-sensor,firmware-usb-supervision
+          for bin in waveform usb-smoke blink-smoke line-smoke pio-self-test recorder sensor recorder-gpio gpio-listen sensor-gpio; do
+            RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release -p sdi12-firmware-rp-pico --target thumbv6m-none-eabi --bin "$bin" --no-default-features --features rp2040,usb-supervision
+            RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build --release -p sdi12-firmware-rp-pico --target thumbv8m.main-none-eabihf --bin "$bin" --no-default-features --features rp235x,usb-supervision
+          done
 
-      - name: Build STM32 NUCLEO-H7S3L8 preflight firmware examples
+      - name: Check STM32 NUCLEO-H7S3L8 firmware bins
         run: |
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_preflight --no-default-features --features firmware-h7s3l8-recorder-preflight
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_preflight --no-default-features --features firmware-h7s3l8-sensor-preflight
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_recorder_gpio --no-default-features --features firmware-h7s3l8-recorder-gpio
-          RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo build -p sdi12-adapter-embassy-stm32 --target thumbv7em-none-eabihf --example stm32_nucleo_sensor_gpio --no-default-features --features firmware-h7s3l8-sensor-gpio
+          for bin in recorder-preflight sensor-preflight recorder-gpio sensor-gpio; do
+            RUSTC=$(rustup which --toolchain stable rustc) RUSTC_WRAPPER= rustup run stable cargo check -p sdi12-firmware-stm32-nucleo-h7s3l8 --target thumbv7em-none-eabihf --bin "$bin" --no-default-features --features h7s3l8
+          done
 
       - name: Test all features
-        run: cargo test --workspace --all-features
+        run: |
+          cargo test --workspace --all-features \
+            --exclude sdi12-firmware-esp32-s3 \
+            --exclude sdi12-firmware-rp-pico \
+            --exclude sdi12-firmware-stm32-nucleo-h7s3l8
 
       - name: Test simulator all features
         run: cargo test -p sdi12-sim --all-features
@@ -82,10 +83,15 @@ jobs:
           cargo run -p sdi12-adapter-esp --example esp_bringup --all-features
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --all-features \
+            --exclude sdi12-firmware-esp32-s3 \
+            --exclude sdi12-firmware-rp-pico \
+            --exclude sdi12-firmware-stm32-nucleo-h7s3l8 \
+            -- -D warnings
 
       - name: Check facade feature bundle
-        run: cargo check -p sdi12 --features std,recorder,sensor,bitbang,embedded-io,packed-uart,serialport,async,serde,defmt
+        run: cargo check -p sdi12 --features std,recorder,sensor,bitbang,embedded-io,packed-uart,serialport,async,serde,defmt,waveform
 
       - name: Run facade examples
         run: |
@@ -112,8 +118,24 @@ jobs:
         run: cargo test -p sdi12-sim --all-features
 
   esp32s3-preflight:
-    name: ESP32-S3 preflight firmware
+    name: ESP32-S3 firmware (${{ matrix.bin }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        bin:
+          - recorder-preflight
+          - sensor-preflight
+          - recorder-gpio
+          - sensor-gpio
+          - recorder-rmt-tx
+          - sensor-rmt-tx
+          - recorder-rmt-uart-rx
+          - recorder-uart-window-probe
+          - rmt-response-probe
+          - line-level-probe
+          - uart-listen-probe
+          - uart-rx-probe
 
     steps:
       - name: Checkout
@@ -127,24 +149,17 @@ jobs:
           cargo install espup --locked
           espup install --targets esp32s3 --export-file "$HOME/export-esp.sh"
 
-      - name: Build ESP32-S3 preflight and GPIO firmware examples
+      - name: Build ESP32-S3 firmware bin
         run: |
           . "$HOME/export-esp.sh"
-          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_preflight --no-default-features --features firmware-esp32s3-recorder-preflight
-          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_preflight --no-default-features --features firmware-esp32s3-sensor-preflight
-          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_recorder_gpio --no-default-features --features firmware-esp32s3-recorder-gpio
-          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release -p sdi12-adapter-esp --target xtensa-esp32s3-none-elf --example esp32s3_sensor_gpio --no-default-features --features firmware-esp32s3-sensor-gpio
+          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin "${{ matrix.bin }}"
 
       - name: Verify ESP32-S3 ELF target architecture
         run: |
           . "$HOME/export-esp.sh"
-          scripts/check-esp32s3-elf.sh \
-            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_recorder_preflight \
-            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_sensor_preflight \
-            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_recorder_gpio \
-            target/xtensa-esp32s3-none-elf/release/examples/esp32s3_sensor_gpio
+          scripts/check-esp32s3-elf.sh "target/xtensa-esp32s3-none-elf/release/${{ matrix.bin }}"
 
       - name: Check ESP32-S3 facade feature bundle
         run: |
           . "$HOME/export-esp.sh"
-          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3
+          RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check -Z build-std=core --release -p sdi12 --target xtensa-esp32s3-none-elf --no-default-features --features bringup,recorder,sensor,esp32s3

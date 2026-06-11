@@ -1,6 +1,8 @@
 mod support;
 
-use sdi12_bus::{INTER_CHARACTER_MAX, RECORDER_FLOWCHART_RETRY_WINDOW};
+use sdi12_bus::{
+    BusEvent, Duration, FrameMode, INTER_CHARACTER_MAX, LineState, RECORDER_FLOWCHART_RETRY_WINDOW,
+};
 use sdi12_core::Address;
 use sdi12_sim::scaffold::StaticSensor;
 use sdi12_sim::{
@@ -9,6 +11,57 @@ use sdi12_sim::{
 };
 
 use support::assertions::count_endpoint_byte_sequence;
+
+#[test]
+fn sub_byte_faults_exercise_shared_waveform_decoder() {
+    let mut runs = [sdi12_waveform::TimedRun::EMPTY; 32];
+    let mut encoder = sdi12_waveform::TimedRunEncoder::new(&mut runs);
+    let raw_with_bad_parity = sdi12_core::pack_7e1_as_8n1(b'0').unwrap() ^ 0b1000_0000;
+    sdi12_waveform::append_8n1_frame(&mut encoder, raw_with_bad_parity).unwrap();
+    let parity_events = decode_waveform(encoder.as_slice(), FrameMode::Ascii7E1);
+    assert_eq!(parity_events.as_slice(), &[BusEvent::ParityError]);
+
+    let mut runs = [sdi12_waveform::TimedRun::EMPTY; 16];
+    let mut encoder = sdi12_waveform::TimedRunEncoder::new(&mut runs);
+    sdi12_waveform::append_bit(&mut encoder, false).unwrap();
+    for _ in 0..8 {
+        sdi12_waveform::append_bit(&mut encoder, false).unwrap();
+    }
+    sdi12_waveform::append_bit(&mut encoder, false).unwrap();
+    let framing_events = decode_waveform(encoder.as_slice(), FrameMode::Binary8N1);
+    assert_eq!(framing_events.as_slice(), &[BusEvent::FramingError]);
+
+    let glitch_runs = [
+        sdi12_waveform::TimedRun::new(LineState::Marking, Duration::from_millis(1)),
+        sdi12_waveform::TimedRun::new(LineState::Spacing, Duration::from_micros(20)),
+        sdi12_waveform::TimedRun::new(LineState::Marking, Duration::from_millis(90)),
+    ];
+    let mut decoder = sdi12_waveform::EdgeDecoder::<16>::new(FrameMode::Ascii7E1);
+    decoder.set_glitch_filter(Duration::from_micros(25));
+    let mut glitch_events = heapless::Vec::<BusEvent, 4>::new();
+    for run in glitch_runs {
+        decoder
+            .feed_run(run.state, run.duration, |event| {
+                glitch_events.push(event).map_err(|_| ())
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        glitch_events.as_slice(),
+        &[BusEvent::Idle(Duration::from_millis(90))]
+    );
+}
+
+fn decode_waveform(
+    runs: &[sdi12_waveform::TimedRun],
+    mode: FrameMode,
+) -> heapless::Vec<BusEvent, 8> {
+    let mut events = heapless::Vec::new();
+    sdi12_waveform::EdgeDecoder::<32>::new(mode)
+        .decode_runs(runs, |event| events.push(event).map_err(|_| ()))
+        .unwrap();
+    events
+}
 
 fn run_seeded_delay_fault_projection() -> sdi12_sim::TraceProjection {
     let address = Address::zero();

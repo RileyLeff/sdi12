@@ -19,6 +19,7 @@ esp32s3 = ["esp-hal-gpio", "esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
 sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
+sdi12-waveform.workspace = true
 
 [target.'cfg(any(target_arch = "xtensa", target_arch = "riscv32"))'.dependencies]
 esp-hal = { workspace = true, optional = true }

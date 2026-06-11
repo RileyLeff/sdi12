@@ -28,13 +28,32 @@ extern crate std;
 use std::time::{Duration as StdDuration, Instant};
 
 use sdi12_bus::{
-    BIT_TIME_US, BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush,
-    FrameMode, LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent,
-    WriteByte,
+    BIT_TIME_US, BusEvent, BusProvenance, Delay, DetectBreak, DetectIdle, DriveLine, Duration,
+    EchoProvenance, ErrorType, Flush, FrameMode, LineState, MonotonicClock, ReadByte, ReleaseLine,
+    ReleaseProvenance, SetFrameMode, WaitForEvent, WriteByte,
 };
 
 const HALF_BIT_US: u64 = BIT_TIME_US / 2;
 const DEFAULT_POLL_US: u64 = BIT_TIME_US / 8;
+
+pub const fn gpio_bus_provenance(release_behavior: ReleaseProvenance) -> BusProvenance {
+    BusProvenance::software_gpio(release_behavior)
+}
+
+pub const GPIO_INPUT_RELEASE_PROVENANCE: BusProvenance =
+    gpio_bus_provenance(ReleaseProvenance::HighImpedance);
+
+pub const GPIO_DRIVE_MARKING_RELEASE_PROVENANCE: BusProvenance =
+    gpio_bus_provenance(ReleaseProvenance::DriveMarking);
+
+pub const GPIO_SPLIT_TAP_PROVENANCE: BusProvenance = BusProvenance::new(
+    sdi12_bus::TxTimingProvenance::SoftwareTimed,
+    sdi12_bus::RxTimingProvenance::SoftwareSampled,
+    sdi12_bus::DetectionProvenance::SoftwareMeasured,
+    sdi12_bus::DetectionProvenance::SoftwareMeasured,
+    ReleaseProvenance::HighImpedance,
+    EchoProvenance::Suppressed,
+);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Error<E> {
@@ -732,6 +751,28 @@ mod tests {
         let (line, _) = bus.into_parts();
         assert_eq!(line.driven, [LineState::Spacing, LineState::Marking]);
         assert_eq!(line.released, 1);
+    }
+
+    #[test]
+    fn provenance_reports_software_timed_gpio_capabilities() {
+        let provenance = gpio_bus_provenance(ReleaseProvenance::HighImpedance);
+
+        assert_eq!(
+            provenance.tx_timing,
+            sdi12_bus::TxTimingProvenance::SoftwareTimed
+        );
+        assert_eq!(
+            provenance.rx_timing,
+            sdi12_bus::RxTimingProvenance::SoftwareSampled
+        );
+        assert_eq!(
+            provenance.break_detection,
+            sdi12_bus::DetectionProvenance::SoftwareMeasured
+        );
+        assert_eq!(
+            provenance.release_behavior,
+            ReleaseProvenance::HighImpedance
+        );
     }
 
     #[test]

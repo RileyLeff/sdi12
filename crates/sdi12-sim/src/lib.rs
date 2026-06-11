@@ -90,8 +90,8 @@ use core::task::{Context, Poll, Waker};
 use sdi12_bus::{
     AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncFlush, AsyncMonotonicClock,
     AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent, AsyncWriteByte,
-    BYTE_TIME_7E1_US, BusEvent, Duration, ErrorType, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
-    LineState, MARK_BEFORE_RESPONSE,
+    BYTE_TIME_7E1_US, BusEvent, BusProvenance, Duration, ErrorType, FrameMode,
+    IDLE_BEFORE_BREAK_REQUIRED, LineState, MARK_BEFORE_RESPONSE,
 };
 use sdi12_core::Address;
 use sdi12_recorder::AsyncRecorder;
@@ -114,6 +114,8 @@ const SIM_ASCII_RESPONSE_BYTES: usize = 16 * (sdi12_core::MAX_EXTENDED_TEXT_LINE
 const SIM_BINARY_RESPONSE_BYTES: usize = sdi12_core::MAX_HIGH_VOLUME_BINARY_PAYLOAD + 6;
 const SERVICE_REQUEST_RESPONSE_BYTES: u64 = 3;
 const SERVICE_REQUEST_SCHEDULE_MARGIN: Duration = Duration::from_micros(2);
+
+pub const SIM_PROVENANCE: BusProvenance = BusProvenance::deterministic_virtual();
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 #[non_exhaustive]
@@ -3660,5 +3662,10 @@ mod tests {
         }
 
         assert!(sim.elapsed() > Duration::from_millis(2_000));
+    }
+
+    #[test]
+    fn simulation_provenance_is_deterministic_virtual() {
+        assert_eq!(SIM_PROVENANCE, BusProvenance::deterministic_virtual());
     }
 }

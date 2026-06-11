@@ -22,4 +22,5 @@ serde = { version = "1", features = ["derive"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"
+sdi12-waveform.workspace = true
 trybuild.workspace = true

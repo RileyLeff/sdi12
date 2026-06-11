@@ -32,6 +32,10 @@ pub enum EspBackend {
         uart: &'static str,
         timer: &'static str,
     },
+    RmtUartRx {
+        rmt_channel: &'static str,
+        uart: &'static str,
+    },
     PackedUartGpioTimer {
         uart: &'static str,
         timer: &'static str,
@@ -282,6 +286,10 @@ pub const ESP_RMT_BYTE_HALF_PULSES: usize = 10;
 pub const ESP_RMT_RECORDER_COMMAND_PREFIX_HALF_PULSES: usize = 2;
 pub const ESP_RMT_SENSOR_RESPONSE_PREFIX_HALF_PULSES: usize = 1;
 
+pub const fn rmt_ticks_from_duration(duration: sdi12_bus::Duration) -> u64 {
+    duration.as_micros()
+}
+
 const _: () = assert!(sdi12_bus::BIT_TIME_US <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::MARK_BEFORE_COMMAND.as_micros() <= u16::MAX as u64);
@@ -442,6 +450,15 @@ impl From<sdi12_bus::protocol::Error> for RmtEncodeError {
     }
 }
 
+fn map_waveform_encode_error(
+    error: sdi12_waveform::WaveformEncodeError<RmtEncodeError>,
+) -> RmtEncodeError {
+    match error {
+        sdi12_waveform::WaveformEncodeError::Sink(error) => error,
+        sdi12_waveform::WaveformEncodeError::Protocol(error) => RmtEncodeError::Protocol(error),
+    }
+}
+
 pub struct RmtSymbolEncoder<'a> {
     levels: RmtLineLevels,
     symbols: &'a mut [RmtSymbol],
@@ -486,20 +503,15 @@ impl<'a> RmtSymbolEncoder<'a> {
     }
 
     pub fn append_bit(&mut self, bit: bool) -> Result<(), RmtEncodeError> {
-        let state = if bit {
-            sdi12_bus::LineState::Marking
-        } else {
-            sdi12_bus::LineState::Spacing
-        };
-        self.append_state(state, ESP_RMT_BIT_TICKS)
+        self.with_rollback(|encoder| {
+            sdi12_waveform::append_bit(encoder, bit).map_err(map_waveform_encode_error)
+        })
     }
 
     pub fn append_8n1(&mut self, raw: u8) -> Result<(), RmtEncodeError> {
-        self.append_bit(false)?;
-        for bit in 0..8 {
-            self.append_bit(raw & (1 << bit) != 0)?;
-        }
-        self.append_bit(true)
+        self.with_rollback(|encoder| {
+            sdi12_waveform::append_8n1_frame(encoder, raw).map_err(map_waveform_encode_error)
+        })
     }
 
     pub fn append_byte(
@@ -507,11 +519,9 @@ impl<'a> RmtSymbolEncoder<'a> {
         mode: sdi12_bus::FrameMode,
         byte: u8,
     ) -> Result<(), RmtEncodeError> {
-        let raw = match mode {
-            sdi12_bus::FrameMode::Ascii7E1 => sdi12_bus::protocol::pack_7e1_as_8n1(byte)?,
-            sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => byte,
-        };
-        self.with_rollback(|encoder| encoder.append_8n1(raw))
+        self.with_rollback(|encoder| {
+            sdi12_waveform::append_byte(encoder, mode, byte).map_err(map_waveform_encode_error)
+        })
     }
 
     pub fn append_bytes(
@@ -519,10 +529,9 @@ impl<'a> RmtSymbolEncoder<'a> {
         mode: sdi12_bus::FrameMode,
         bytes: &[u8],
     ) -> Result<(), RmtEncodeError> {
-        for &byte in bytes {
-            self.append_byte(mode, byte)?;
-        }
-        Ok(())
+        self.with_rollback(|encoder| {
+            sdi12_waveform::append_bytes(encoder, mode, bytes).map_err(map_waveform_encode_error)
+        })
     }
 
     pub fn finish(self) -> Result<usize, RmtEncodeError> {
@@ -644,16 +653,24 @@ impl<'a> RmtSymbolEncoder<'a> {
     }
 }
 
+impl sdi12_waveform::TimedRunSink for RmtSymbolEncoder<'_> {
+    type Error = RmtEncodeError;
+
+    fn push_run(
+        &mut self,
+        state: sdi12_bus::LineState,
+        duration: sdi12_bus::Duration,
+    ) -> Result<(), Self::Error> {
+        self.append_state_ticks(state, rmt_ticks_from_duration(duration))
+    }
+}
+
 pub fn encode_recorder_wake_symbols(
     levels: RmtLineLevels,
     out: &mut [RmtSymbol],
 ) -> Result<usize, RmtEncodeError> {
     let mut encoder = RmtSymbolEncoder::new(levels, out);
-    encoder.append_state(sdi12_bus::LineState::Spacing, ESP_RMT_RECORDER_BREAK_TICKS)?;
-    encoder.append_state(
-        sdi12_bus::LineState::Marking,
-        ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
-    )?;
+    sdi12_waveform::encode_recorder_wake(&mut encoder).map_err(map_waveform_encode_error)?;
     encoder.finish()
 }
 
@@ -663,12 +680,8 @@ pub fn encode_recorder_command_symbols(
     out: &mut [RmtSymbol],
 ) -> Result<usize, RmtEncodeError> {
     let mut encoder = RmtSymbolEncoder::new(levels, out);
-    encoder.append_state(sdi12_bus::LineState::Spacing, ESP_RMT_RECORDER_BREAK_TICKS)?;
-    encoder.append_state(
-        sdi12_bus::LineState::Marking,
-        ESP_RMT_RECORDER_COMMAND_MARK_TICKS,
-    )?;
-    encoder.append_bytes(sdi12_bus::FrameMode::Ascii7E1, command)?;
+    sdi12_waveform::encode_recorder_command(&mut encoder, command)
+        .map_err(map_waveform_encode_error)?;
     encoder.finish()
 }
 
@@ -679,160 +692,24 @@ pub fn encode_sensor_response_symbols(
     out: &mut [RmtSymbol],
 ) -> Result<usize, RmtEncodeError> {
     let mut encoder = RmtSymbolEncoder::new(levels, out);
-    encoder.append_state(
-        sdi12_bus::LineState::Marking,
-        ESP_RMT_SENSOR_RESPONSE_MARK_TICKS,
-    )?;
-    encoder.append_bytes(mode, response)?;
+    sdi12_waveform::encode_sensor_response(&mut encoder, mode, response)
+        .map_err(map_waveform_encode_error)?;
     encoder.finish()
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct EdgeRun {
-    pub state: sdi12_bus::LineState,
-    pub duration: sdi12_bus::Duration,
-}
+pub type EdgeRun = sdi12_waveform::TimedRun;
+pub type EdgeDecoder = sdi12_waveform::EdgeDecoder<128>;
+pub type EdgeDecodeError<E> = sdi12_waveform::EdgeDecodeError<E>;
 
-impl EdgeRun {
-    pub const fn new(state: sdi12_bus::LineState, duration: sdi12_bus::Duration) -> Self {
-        Self { state, duration }
-    }
-
-    pub const fn from_rmt_half(
-        levels: RmtLineLevels,
-        half: RmtHalfPulse,
-        tick_micros: u64,
-    ) -> Self {
-        Self {
-            state: levels.state_for_level(half.level),
-            duration: sdi12_bus::Duration::from_micros(
-                (half.ticks as u64).saturating_mul(tick_micros),
-            ),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum EdgeDecodeError<E> {
-    Emit(E),
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct EdgeDecoder {
-    mode: sdi12_bus::FrameMode,
-}
-
-impl EdgeDecoder {
-    pub const fn new(mode: sdi12_bus::FrameMode) -> Self {
-        Self { mode }
-    }
-
-    pub const fn frame_mode(&self) -> sdi12_bus::FrameMode {
-        self.mode
-    }
-
-    pub fn set_frame_mode(&mut self, mode: sdi12_bus::FrameMode) {
-        self.mode = mode;
-    }
-
-    pub fn decode_runs<E>(
-        &self,
-        runs: &[EdgeRun],
-        mut emit: impl FnMut(sdi12_bus::BusEvent) -> Result<(), E>,
-    ) -> Result<(), EdgeDecodeError<E>> {
-        let mut cursor = 0u64;
-        let mut previous = sdi12_bus::LineState::Marking;
-        let mut next_frame_start = 0u64;
-
-        for run in runs {
-            let run_start = cursor;
-            cursor = cursor.saturating_add(run.duration.as_micros());
-
-            if run.state == sdi12_bus::LineState::Spacing
-                && run.duration >= sdi12_bus::BREAK_RECOGNIZE_ALWAYS
-            {
-                emit(sdi12_bus::BusEvent::Break(run.duration)).map_err(EdgeDecodeError::Emit)?;
-            }
-
-            if previous == sdi12_bus::LineState::Marking
-                && run.state == sdi12_bus::LineState::Spacing
-                && run_start >= next_frame_start
-                && run.duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS
-            {
-                if let Some(event) = decode_frame_at(self.mode, runs, run_start) {
-                    emit(event).map_err(EdgeDecodeError::Emit)?;
-                    next_frame_start = run_start.saturating_add(frame_duration_us(self.mode));
-                }
-            }
-
-            previous = run.state;
-        }
-
-        Ok(())
-    }
-}
-
-fn decode_frame_at(
-    mode: sdi12_bus::FrameMode,
-    runs: &[EdgeRun],
-    start_us: u64,
-) -> Option<sdi12_bus::BusEvent> {
-    if sample_bit(runs, start_us, 0)? != sdi12_bus::LineState::Spacing {
-        return None;
-    }
-
-    let data_bits = match mode {
-        sdi12_bus::FrameMode::Ascii7E1 => 7,
-        sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => 8,
-    };
-    let mut byte = 0u8;
-    for bit in 0..data_bits {
-        if sample_bit(runs, start_us, bit + 1)? == sdi12_bus::LineState::Marking {
-            byte |= 1 << bit;
-        }
-    }
-
-    match mode {
-        sdi12_bus::FrameMode::Ascii7E1 => {
-            let parity = sample_bit(runs, start_us, 8)? == sdi12_bus::LineState::Marking;
-            if parity != (byte.count_ones() % 2 != 0) {
-                return Some(sdi12_bus::BusEvent::ParityError);
-            }
-            if sample_bit(runs, start_us, 9)? != sdi12_bus::LineState::Marking {
-                return Some(sdi12_bus::BusEvent::FramingError);
-            }
-        }
-        sdi12_bus::FrameMode::PackedAscii7E1Over8N1 | sdi12_bus::FrameMode::Binary8N1 => {
-            if sample_bit(runs, start_us, 9)? != sdi12_bus::LineState::Marking {
-                return Some(sdi12_bus::BusEvent::FramingError);
-            }
-        }
-    }
-
-    Some(sdi12_bus::BusEvent::Byte(byte))
-}
-
-fn sample_bit(runs: &[EdgeRun], start_us: u64, bit_index: u8) -> Option<sdi12_bus::LineState> {
-    let sample_at = start_us
-        .saturating_add(sdi12_bus::BIT_TIME_US / 2)
-        .saturating_add(u64::from(bit_index).saturating_mul(sdi12_bus::BIT_TIME_US));
-    sample_state_at(runs, sample_at)
-}
-
-fn sample_state_at(runs: &[EdgeRun], sample_at: u64) -> Option<sdi12_bus::LineState> {
-    let mut cursor = 0u64;
-    for run in runs {
-        let next = cursor.saturating_add(run.duration.as_micros());
-        if sample_at < next {
-            return Some(run.state);
-        }
-        cursor = next;
-    }
-    None
-}
-
-fn frame_duration_us(_mode: sdi12_bus::FrameMode) -> u64 {
-    sdi12_bus::BIT_TIME_US.saturating_mul(10)
+pub const fn edge_run_from_rmt_half(
+    levels: RmtLineLevels,
+    half: RmtHalfPulse,
+    tick_micros: u64,
+) -> EdgeRun {
+    EdgeRun::new(
+        levels.state_for_level(half.level),
+        sdi12_bus::Duration::from_micros((half.ticks as u64).saturating_mul(tick_micros)),
+    )
 }
 
 #[cfg(all(
@@ -1635,6 +1512,19 @@ impl EspProfile {
         )
     }
 
+    pub const fn esp32_s3_wroom1_rmt_uart_recorder(
+        data_pin: &'static str,
+        rmt_channel: &'static str,
+        uart: &'static str,
+    ) -> Self {
+        Self::new(
+            EspBoard::Esp32S3Wroom1,
+            EspBackend::RmtUartRx { rmt_channel, uart },
+            data_pin,
+            Role::Recorder,
+        )
+    }
+
     pub const fn esp32_s3_wroom1_uart_sensor(
         uart: &'static str,
         data_pin: &'static str,
@@ -1694,6 +1584,7 @@ impl EspProfile {
     pub const fn evidence_backend(self) -> &'static str {
         match self.backend {
             EspBackend::UartGpioTimer { .. } => "UART/GPIO/timer",
+            EspBackend::RmtUartRx { .. } => "RMT/UART-RX",
             EspBackend::PackedUartGpioTimer { .. } => "packed UART/GPIO/timer",
             EspBackend::RmtGpio { .. } => "RMT/GPIO",
             EspBackend::TimerGpioBitbang { .. } => "timer/GPIO bitbang",
@@ -1705,6 +1596,9 @@ impl EspProfile {
             EspBackend::UartGpioTimer { uart, timer } => {
                 sdi12_bringup::evidence::BackendDetail::EspUartGpioTimer { uart, timer }
             }
+            EspBackend::RmtUartRx { rmt_channel, uart } => {
+                sdi12_bringup::evidence::BackendDetail::EspRmtUartRx { rmt_channel, uart }
+            }
             EspBackend::PackedUartGpioTimer { uart, timer } => {
                 sdi12_bringup::evidence::BackendDetail::EspPackedUartGpioTimer { uart, timer }
             }
@@ -1713,6 +1607,33 @@ impl EspProfile {
             }
             EspBackend::TimerGpioBitbang { timer } => {
                 sdi12_bringup::evidence::BackendDetail::EspTimerGpioBitbang { timer }
+            }
+        }
+    }
+
+    pub const fn evidence_capabilities(self) -> sdi12_bus::BusProvenance {
+        match self.backend {
+            EspBackend::UartGpioTimer { .. } | EspBackend::PackedUartGpioTimer { .. } => {
+                sdi12_bus::BusProvenance::byte_stream(sdi12_bus::EchoProvenance::Drained)
+            }
+            EspBackend::RmtUartRx { .. } => sdi12_bus::BusProvenance::new(
+                sdi12_bus::TxTimingProvenance::HardwareWaveform,
+                sdi12_bus::RxTimingProvenance::PeripheralByte,
+                sdi12_bus::DetectionProvenance::NotSupported,
+                sdi12_bus::DetectionProvenance::NotSupported,
+                sdi12_bus::ReleaseProvenance::HighImpedance,
+                sdi12_bus::EchoProvenance::Drained,
+            ),
+            EspBackend::RmtGpio { .. } => sdi12_bus::BusProvenance::new(
+                sdi12_bus::TxTimingProvenance::HardwareWaveform,
+                sdi12_bus::RxTimingProvenance::SoftwareSampled,
+                sdi12_bus::DetectionProvenance::SoftwareMeasured,
+                sdi12_bus::DetectionProvenance::SoftwareMeasured,
+                sdi12_bus::ReleaseProvenance::HighImpedance,
+                sdi12_bus::EchoProvenance::Suppressed,
+            ),
+            EspBackend::TimerGpioBitbang { .. } => {
+                sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
             }
         }
     }
@@ -1735,6 +1656,7 @@ impl EspProfile {
         .with_data_pin(self.data_pin)
         .with_interface_circuit(interface_circuit)
         .with_counterpart(counterpart)
+        .with_capabilities(self.evidence_capabilities())
     }
 
     pub const fn recorder_hil_case(
@@ -1806,6 +1728,14 @@ mod evidence_tests {
         assert_eq!(profile.target_triple, Some("xtensa-esp32s3-none-elf"));
         assert_eq!(profile.data_pin, Some("GPIO4"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+        assert_eq!(
+            profile.capabilities.tx_timing,
+            sdi12_bus::TxTimingProvenance::HardwareWaveform
+        );
+        assert_eq!(
+            profile.capabilities.rx_timing,
+            sdi12_bus::RxTimingProvenance::SoftwareSampled
+        );
     }
 
     #[test]
@@ -1852,6 +1782,37 @@ mod evidence_tests {
     }
 
     #[test]
+    fn esp_rmt_uart_profile_reports_composed_capabilities() {
+        let profile =
+            EspProfile::esp32_s3_wroom1_rmt_uart_recorder("GPIO4 TX / GPIO5 RX", "RMT0", "UART1")
+                .evidence_profile(
+                    "esp rmt uart recorder",
+                    "bench interface rev B",
+                    Counterpart::KnownGoodSensor("esp sensor"),
+                );
+
+        assert_eq!(profile.backend, Some("RMT/UART-RX"));
+        assert_eq!(
+            profile.backend_detail,
+            Some(sdi12_bringup::evidence::BackendDetail::EspRmtUartRx {
+                rmt_channel: "RMT0",
+                uart: "UART1",
+            })
+        );
+        assert_eq!(
+            profile.capabilities,
+            sdi12_bus::BusProvenance::new(
+                sdi12_bus::TxTimingProvenance::HardwareWaveform,
+                sdi12_bus::RxTimingProvenance::PeripheralByte,
+                sdi12_bus::DetectionProvenance::NotSupported,
+                sdi12_bus::DetectionProvenance::NotSupported,
+                sdi12_bus::ReleaseProvenance::HighImpedance,
+                sdi12_bus::EchoProvenance::Drained,
+            )
+        );
+    }
+
+    #[test]
     fn esp_gpio_profile_constructors_use_timer_bitbang_backend() {
         let recorder = EspProfile::esp32_s3_wroom1_gpio_recorder("GPIO4", "esp-hal Delay")
             .evidence_profile(
@@ -1877,6 +1838,10 @@ mod evidence_tests {
                     timer: "esp-hal Delay",
                 }
             )
+        );
+        assert_eq!(
+            recorder.capabilities,
+            sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
         );
         assert_eq!(sensor.data_pin, Some("GPIO4"));
     }
@@ -2252,7 +2217,7 @@ mod frame_mode_tests {
 
     #[test]
     fn edge_runs_convert_from_rmt_levels_with_mapping() {
-        let run = EdgeRun::from_rmt_half(
+        let run = edge_run_from_rmt_half(
             RmtLineLevels::ACTIVE_HIGH_MARKING,
             RmtHalfPulse::new(RmtLevel::Low, 17),
             ESP_RMT_TICK_US.into(),

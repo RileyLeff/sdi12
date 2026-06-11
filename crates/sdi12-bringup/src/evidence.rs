@@ -7,7 +7,7 @@
 use core::fmt;
 use heapless::{String, Vec};
 use sdi12_bus::{
-    BIT_TIME_US, BREAK_MIN, Duration, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE,
+    BIT_TIME_US, BREAK_MIN, BusProvenance, Duration, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE,
     RECORDER_RELEASE_MAX, RESPONSE_START_MAX, SENSOR_RELEASE_MAX,
 };
 
@@ -83,6 +83,7 @@ pub enum BackendDetail<'a> {
     EspUartGpioTimer { uart: &'a str, timer: &'a str },
     EspPackedUartGpioTimer { uart: &'a str, timer: &'a str },
     EspRmtGpio { rmt_channel: &'a str },
+    EspRmtUartRx { rmt_channel: &'a str, uart: &'a str },
     EspTimerGpioBitbang { timer: &'a str },
     Other(&'a str),
 }
@@ -99,6 +100,7 @@ pub struct HardwareProfile<'a> {
     pub data_pin: Option<&'a str>,
     pub interface_circuit: Option<&'a str>,
     pub counterpart: Counterpart<'a>,
+    pub capabilities: BusProvenance,
 }
 
 impl<'a> HardwareProfile<'a> {
@@ -119,6 +121,7 @@ impl<'a> HardwareProfile<'a> {
             data_pin: None,
             interface_circuit: None,
             counterpart: Counterpart::Unknown,
+            capabilities: BusProvenance::UNKNOWN,
         }
     }
 
@@ -149,6 +152,11 @@ impl<'a> HardwareProfile<'a> {
 
     pub const fn with_counterpart(mut self, counterpart: Counterpart<'a>) -> Self {
         self.counterpart = counterpart;
+        self
+    }
+
+    pub const fn with_capabilities(mut self, capabilities: BusProvenance) -> Self {
+        self.capabilities = capabilities;
         self
     }
 }
@@ -806,6 +814,7 @@ impl EvidenceCheckSummary {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct EvidenceReport<'a> {
     pub summary: EvidenceCheckSummary,
+    pub capabilities: BusProvenance,
     pub missing_required_fields: &'a [EvidenceField],
     pub timing_limit_issues: &'a [TimingLimitIssue],
     pub electrical_limit_issues: &'a [ElectricalLimitIssue],
@@ -820,6 +829,7 @@ impl<'a> EvidenceReport<'a> {
     ) -> Self {
         Self {
             summary,
+            capabilities: BusProvenance::UNKNOWN,
             missing_required_fields,
             timing_limit_issues,
             electrical_limit_issues,
@@ -828,6 +838,11 @@ impl<'a> EvidenceReport<'a> {
 
     pub const fn passed(&self) -> bool {
         self.summary.passed()
+    }
+
+    pub const fn with_capabilities(mut self, capabilities: BusProvenance) -> Self {
+        self.capabilities = capabilities;
+        self
     }
 }
 
@@ -1139,6 +1154,7 @@ impl<'a> BringupEvidence<'a> {
             timing_issues.as_slice(),
             electrical_issues.as_slice(),
         )
+        .with_capabilities(self.profile.capabilities)
     }
 
     pub fn check_for_recorder_options<
@@ -1184,6 +1200,7 @@ impl<'a> BringupEvidence<'a> {
             timing_issues.as_slice(),
             electrical_issues.as_slice(),
         )
+        .with_capabilities(self.profile.capabilities)
     }
 }
 
@@ -1244,6 +1261,7 @@ impl<'a> RecorderHilCase<'a> {
             timing_issues.as_slice(),
             electrical_issues.as_slice(),
         )
+        .with_capabilities(evidence.profile.capabilities)
     }
 }
 
@@ -1323,6 +1341,7 @@ impl<'a> SensorHilCase<'a> {
             timing_issues.as_slice(),
             electrical_issues.as_slice(),
         )
+        .with_capabilities(evidence.profile.capabilities)
     }
 
     pub fn check_demo_sensor_evidence<
@@ -1375,6 +1394,7 @@ impl<'a> SensorHilCase<'a> {
             timing_issues.as_slice(),
             electrical_issues.as_slice(),
         )
+        .with_capabilities(evidence.profile.capabilities)
     }
 }
 
@@ -1482,6 +1502,36 @@ pub fn write_evidence_report<W: fmt::Write>(
         "electrical limit issues",
         report.summary.electrical_limit_issues,
         report.electrical_limit_issues,
+    )?;
+    write_capability_provenance_section(out, report.capabilities)
+}
+
+fn write_capability_provenance_section<W: fmt::Write>(
+    out: &mut W,
+    capabilities: BusProvenance,
+) -> fmt::Result {
+    writeln!(out, "capability provenance:")?;
+    writeln!(out, "  - TX timing: {}", capabilities.tx_timing.label())?;
+    writeln!(out, "  - RX timing: {}", capabilities.rx_timing.label())?;
+    writeln!(
+        out,
+        "  - break detection: {}",
+        capabilities.break_detection.label()
+    )?;
+    writeln!(
+        out,
+        "  - idle detection: {}",
+        capabilities.idle_detection.label()
+    )?;
+    writeln!(
+        out,
+        "  - release behavior: {}",
+        capabilities.release_behavior.label()
+    )?;
+    writeln!(
+        out,
+        "  - echo handling: {}",
+        capabilities.echo_handling.label()
     )
 }
 
@@ -1690,6 +1740,7 @@ fn hardware_profiles_match(left: &HardwareProfile<'_>, right: &HardwareProfile<'
         && left.data_pin == right.data_pin
         && left.interface_circuit == right.interface_circuit
         && counterpart_matches(left.counterpart, right.counterpart)
+        && left.capabilities == right.capabilities
 }
 
 fn board_family_matches(left: BoardFamily<'_>, right: BoardFamily<'_>) -> bool {
@@ -1805,6 +1856,9 @@ fn backend_detail_is_valid_for_profile(profile: &HardwareProfile<'_>) -> bool {
         (BoardFamily::Esp32S3Wroom1, Some(BackendDetail::EspRmtGpio { rmt_channel })) => {
             backend == "RMT/GPIO" && non_empty(rmt_channel)
         }
+        (BoardFamily::Esp32S3Wroom1, Some(BackendDetail::EspRmtUartRx { rmt_channel, uart })) => {
+            backend == "RMT/UART-RX" && non_empty(rmt_channel) && non_empty(uart)
+        }
         (BoardFamily::Esp32S3Wroom1, Some(BackendDetail::EspTimerGpioBitbang { timer })) => {
             backend == "timer/GPIO bitbang" && non_empty(timer)
         }
@@ -1883,7 +1937,7 @@ mod tests {
             .with_firmware_binary("rp-recorder-smoke")
             .with_hal_or_runtime("embassy-rp")
             .with_pinout("GP16 data")
-            .with_wiring("shared ground, current-limited 12 V")
+            .with_wiring("shared ground, protocol-level bench interface")
             .with_command_sequence(
                 "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!",
             )
@@ -1912,7 +1966,7 @@ mod tests {
             .with_firmware_binary("rp-sensor-smoke")
             .with_hal_or_runtime("embassy-rp")
             .with_pinout("GP16 data")
-            .with_wiring("shared ground, current-limited 12 V")
+            .with_wiring("shared ground, protocol-level bench interface")
             .with_command_sequence(
                 "?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!",
             )
@@ -2295,6 +2349,8 @@ mod tests {
 
         assert!(text.as_str().contains("hardware evidence: OUT_OF_LIMITS"));
         assert!(text.as_str().contains("total issues: 3"));
+        assert!(text.as_str().contains("capability provenance:"));
+        assert!(text.as_str().contains("TX timing: not supported"));
         assert!(text.as_str().contains("  - binary bit period"));
         assert!(
             text.as_str()
@@ -2304,6 +2360,35 @@ mod tests {
             text.as_str()
                 .contains("loaded bus power too low (measured 9000 mV, minimum 9600 mV)")
         );
+    }
+
+    #[test]
+    fn evidence_report_preserves_profile_capability_provenance() {
+        let capabilities = BusProvenance::new(
+            sdi12_bus::TxTimingProvenance::HardwareWaveform,
+            sdi12_bus::RxTimingProvenance::PeripheralByte,
+            sdi12_bus::DetectionProvenance::NotSupported,
+            sdi12_bus::DetectionProvenance::NotSupported,
+            sdi12_bus::ReleaseProvenance::HighImpedance,
+            sdi12_bus::EchoProvenance::Drained,
+        );
+        let profile = recorder_profile().with_capabilities(capabilities);
+        let case = RecorderHilCase::new(profile, RecorderSmokeOptions::minimal(Address::zero()));
+        let mut evidence = complete_recorder_evidence();
+        evidence.profile = profile;
+
+        let mut missing = Vec::<EvidenceField, 32>::new();
+        let mut timing = Vec::<TimingLimitIssue, 8>::new();
+        let mut electrical = Vec::<ElectricalLimitIssue, 8>::new();
+        let report =
+            case.check_evidence_report(&evidence, &mut missing, &mut timing, &mut electrical);
+
+        assert_eq!(report.capabilities, capabilities);
+        let mut text = String::<1024>::new();
+        write_evidence_report(&mut text, &report).unwrap();
+        assert!(text.as_str().contains("TX timing: hardware waveform"));
+        assert!(text.as_str().contains("RX timing: peripheral byte"));
+        assert!(text.as_str().contains("echo handling: drained"));
     }
 
     #[test]
@@ -2323,7 +2408,7 @@ mod tests {
         assert!(report.summary.missing_required_fields > report.missing_required_fields.len());
         assert_eq!(report.missing_required_fields.len(), 2);
 
-        let mut text = String::<256>::new();
+        let mut text = String::<512>::new();
         write_evidence_report(&mut text, &report).unwrap();
 
         assert!(text.as_str().contains("hardware evidence: INCOMPLETE"));

@@ -141,6 +141,27 @@ impl RpPioProfile {
         rp_data_pin_label(self.data_pin)
     }
 
+    pub const fn evidence_capabilities(self) -> sdi12_bus::BusProvenance {
+        let (break_detection, idle_detection) = match self.role {
+            Role::Recorder => (
+                sdi12_bus::DetectionProvenance::NotSupported,
+                sdi12_bus::DetectionProvenance::NotSupported,
+            ),
+            Role::Sensor => (
+                sdi12_bus::DetectionProvenance::HardwareThreshold,
+                sdi12_bus::DetectionProvenance::HardwareThreshold,
+            ),
+        };
+        sdi12_bus::BusProvenance::new(
+            sdi12_bus::TxTimingProvenance::HardwareWaveform,
+            sdi12_bus::RxTimingProvenance::PeripheralByte,
+            break_detection,
+            idle_detection,
+            sdi12_bus::ReleaseProvenance::HighImpedance,
+            sdi12_bus::EchoProvenance::Suppressed,
+        )
+    }
+
     pub const fn evidence_profile(
         self,
         label: &'static str,
@@ -159,7 +180,8 @@ impl RpPioProfile {
         })
         .with_target_triple(self.evidence_target_triple())
         .with_interface_circuit(interface_circuit)
-        .with_counterpart(counterpart);
+        .with_counterpart(counterpart)
+        .with_capabilities(self.evidence_capabilities());
 
         match self.evidence_data_pin() {
             Some(data_pin) => profile.with_data_pin(data_pin),
@@ -227,6 +249,10 @@ impl RpGpioProfile {
         rp_data_pin_label(self.data_pin)
     }
 
+    pub const fn evidence_capabilities(self) -> sdi12_bus::BusProvenance {
+        sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+    }
+
     pub const fn evidence_profile(
         self,
         label: &'static str,
@@ -245,7 +271,8 @@ impl RpGpioProfile {
         })
         .with_target_triple(self.evidence_target_triple())
         .with_interface_circuit(interface_circuit)
-        .with_counterpart(counterpart);
+        .with_counterpart(counterpart)
+        .with_capabilities(self.evidence_capabilities());
 
         match self.evidence_data_pin() {
             Some(data_pin) => profile.with_data_pin(data_pin),
@@ -2367,6 +2394,14 @@ mod evidence_tests {
         assert_eq!(profile.target_triple, Some("thumbv8m.main-none-eabihf"));
         assert_eq!(profile.data_pin, Some("GP16"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+        assert_eq!(
+            profile.capabilities.tx_timing,
+            sdi12_bus::TxTimingProvenance::HardwareWaveform
+        );
+        assert_eq!(
+            profile.capabilities.break_detection,
+            sdi12_bus::DetectionProvenance::NotSupported
+        );
     }
 
     #[test]
@@ -2390,6 +2425,28 @@ mod evidence_tests {
         assert_eq!(profile.target_triple, Some("thumbv6m-none-eabi"));
         assert_eq!(profile.data_pin, Some("GP16"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+        assert_eq!(
+            profile.capabilities,
+            sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+        );
+    }
+
+    #[test]
+    fn rp_pio_sensor_reports_threshold_detector_provenance() {
+        let profile = RpPioProfile::sensor(RpBoard::Pico, 16).evidence_profile(
+            "pico sensor",
+            "bench interface rev A",
+            Counterpart::KnownGoodRecorder("bench recorder"),
+        );
+
+        assert_eq!(
+            profile.capabilities.break_detection,
+            sdi12_bus::DetectionProvenance::HardwareThreshold
+        );
+        assert_eq!(
+            profile.capabilities.idle_detection,
+            sdi12_bus::DetectionProvenance::HardwareThreshold
+        );
     }
 
     #[test]

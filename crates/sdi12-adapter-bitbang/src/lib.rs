@@ -21,9 +21,19 @@ extern crate std;
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::OutputPin;
 use sdi12_bus::{
-    BIT_TIME_US, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode, LineState, SetFrameMode,
-    WriteByte,
+    BIT_TIME_US, BusProvenance, Delay, DetectionProvenance, DriveLine, Duration, EchoProvenance,
+    ErrorType, Flush, FrameMode, LineState, ReleaseProvenance, RxTimingProvenance, SetFrameMode,
+    TxTimingProvenance, WriteByte,
 };
+
+pub const BITBANG_TX_PROVENANCE: BusProvenance = BusProvenance::new(
+    TxTimingProvenance::SoftwareTimed,
+    RxTimingProvenance::NotSupported,
+    DetectionProvenance::NotSupported,
+    DetectionProvenance::NotSupported,
+    ReleaseProvenance::DriveMarking,
+    EchoProvenance::NotApplicable,
+);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Error<E> {
@@ -276,6 +286,22 @@ mod tests {
         assert_eq!(
             pin.states,
             [true, true, true, true, true, true, true, true, false, false,]
+        );
+    }
+
+    #[test]
+    fn provenance_reports_tx_only_bitbang_capabilities() {
+        assert_eq!(
+            BITBANG_TX_PROVENANCE.tx_timing,
+            TxTimingProvenance::SoftwareTimed
+        );
+        assert_eq!(
+            BITBANG_TX_PROVENANCE.rx_timing,
+            RxTimingProvenance::NotSupported
+        );
+        assert_eq!(
+            BITBANG_TX_PROVENANCE.release_behavior,
+            ReleaseProvenance::DriveMarking
         );
     }
 

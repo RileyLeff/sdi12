@@ -1,0 +1,19 @@
+[package]
+name = "sdi12-waveform"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Hardware-neutral SDI-12 timed waveform encoder and edge decoder"
+
+[features]
+default = []
+std = ["sdi12-core/std", "sdi12-bus/std"]
+
+[dependencies]
+heapless.workspace = true
+sdi12-bus.workspace = true
+sdi12-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

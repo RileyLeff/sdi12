@@ -372,6 +372,24 @@ impl Stm32Profile {
         }
     }
 
+    pub const fn evidence_capabilities(self) -> sdi12_bus::BusProvenance {
+        match self.backend {
+            Stm32Backend::UsartGpioTimer { .. } | Stm32Backend::PackedUartGpioTimer { .. } => {
+                sdi12_bus::BusProvenance::new(
+                    sdi12_bus::TxTimingProvenance::PeripheralByte,
+                    sdi12_bus::RxTimingProvenance::PeripheralByte,
+                    sdi12_bus::DetectionProvenance::NotSupported,
+                    sdi12_bus::DetectionProvenance::NotSupported,
+                    sdi12_bus::ReleaseProvenance::ExternalAdapter,
+                    sdi12_bus::EchoProvenance::Drained,
+                )
+            }
+            Stm32Backend::TimerGpioBitbang { .. } => {
+                sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+            }
+        }
+    }
+
     pub const fn evidence_profile(
         self,
         label: &'static str,
@@ -390,6 +408,7 @@ impl Stm32Profile {
         .with_data_pin(self.data_pin)
         .with_interface_circuit(interface_circuit)
         .with_counterpart(counterpart)
+        .with_capabilities(self.evidence_capabilities())
     }
 
     pub const fn recorder_hil_case(
@@ -461,6 +480,14 @@ mod evidence_tests {
         assert_eq!(profile.target_triple, Some("thumbv7em-none-eabihf"));
         assert_eq!(profile.data_pin, Some("PA9"));
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
+        assert_eq!(
+            profile.capabilities.tx_timing,
+            sdi12_bus::TxTimingProvenance::PeripheralByte
+        );
+        assert_eq!(
+            profile.capabilities.rx_timing,
+            sdi12_bus::RxTimingProvenance::PeripheralByte
+        );
     }
 
     #[test]
@@ -505,6 +532,10 @@ mod evidence_tests {
         assert_eq!(
             bitbang.backend_detail,
             Some(sdi12_bringup::evidence::BackendDetail::Stm32TimerGpioBitbang { timer: "TIM4" },)
+        );
+        assert_eq!(
+            bitbang.capabilities,
+            sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
         );
     }
 

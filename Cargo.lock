@@ -2237,6 +2237,7 @@ dependencies = [
  "sdi12-core",
  "sdi12-recorder",
  "sdi12-sensor",
+ "sdi12-waveform",
 ]
 
 [[package]]
@@ -2303,6 +2304,7 @@ dependencies = [
  "sdi12-bringup",
  "sdi12-bus",
  "sdi12-core",
+ "sdi12-waveform",
 ]
 
 [[package]]
@@ -2471,9 +2473,20 @@ dependencies = [
  "sdi12-core",
  "sdi12-recorder",
  "sdi12-sensor",
+ "sdi12-waveform",
  "serde",
  "serde_json",
  "trybuild",
+]
+
+[[package]]
+name = "sdi12-waveform"
+version = "0.1.0"
+dependencies = [
+ "heapless 0.9.3",
+ "proptest",
+ "sdi12-bus",
+ "sdi12-core",
 ]
 
 [[package]]

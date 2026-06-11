@@ -15,6 +15,7 @@ std = [
     "sdi12-bus/std",
     "sdi12-recorder?/std",
     "sdi12-sensor?/std",
+    "sdi12-waveform?/std",
     "sdi12-adapter-bitbang?/std",
     "sdi12-adapter-embedded-io?/std",
     "sdi12-adapter-embassy-rp?/std",
@@ -41,6 +42,7 @@ async = [
 recorder = ["dep:sdi12-recorder"]
 sensor = ["dep:sdi12-sensor"]
 bringup = ["dep:sdi12-bringup"]
+waveform = ["dep:sdi12-waveform"]
 bitbang = ["dep:sdi12-adapter-bitbang"]
 embedded-io = ["dep:sdi12-adapter-embedded-io"]
 embassy-rp-pio = ["dep:sdi12-adapter-embassy-rp", "sdi12-adapter-embassy-rp/pio-programs"]
@@ -70,6 +72,7 @@ sdi12-core.workspace = true
 sdi12-bus.workspace = true
 sdi12-recorder = { workspace = true, optional = true }
 sdi12-sensor = { workspace = true, optional = true }
+sdi12-waveform = { workspace = true, optional = true }
 sdi12-adapter-bitbang = { workspace = true, optional = true }
 sdi12-adapter-embedded-io = { workspace = true, optional = true }
 sdi12-adapter-embassy-rp = { workspace = true, optional = true }

@@ -11,12 +11,16 @@
 #![deny(unsafe_code)]
 
 use sdi12_bus::{
-    BAUD_RATE, Delay, DriveLine, Duration, ErrorType, Flush, FrameMode, LineState, MonotonicClock,
-    ReadByte, ReleaseLine, SetFrameMode, WriteByte, byte_completion_timeout,
+    BAUD_RATE, BusProvenance, Delay, DriveLine, Duration, EchoProvenance, ErrorType, Flush,
+    FrameMode, LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WriteByte,
+    byte_completion_timeout,
 };
 use serialport::{ClearBuffer, DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::io::{Read, Write};
 use std::time::{Duration as StdDuration, Instant};
+
+pub const SERIALPORT_PROVENANCE: BusProvenance =
+    BusProvenance::byte_stream(EchoProvenance::Drained);
 
 #[doc(hidden)]
 pub trait HostSerialPort: Read + Write + Send {
@@ -623,6 +627,22 @@ mod tests {
             StdDuration::from_micros(
                 sdi12_bus::INTER_CHARACTER_MAX.as_micros() + sdi12_bus::BYTE_TIME_7E1_US
             )
+        );
+    }
+
+    #[test]
+    fn provenance_reports_host_serial_byte_path() {
+        assert_eq!(
+            SERIALPORT_PROVENANCE.tx_timing,
+            sdi12_bus::TxTimingProvenance::PeripheralByte
+        );
+        assert_eq!(
+            SERIALPORT_PROVENANCE.break_detection,
+            sdi12_bus::DetectionProvenance::NotSupported
+        );
+        assert_eq!(
+            SERIALPORT_PROVENANCE.echo_handling,
+            sdi12_bus::EchoProvenance::Drained
         );
     }
 

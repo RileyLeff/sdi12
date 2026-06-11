@@ -13,7 +13,13 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 
-use sdi12_bus::{Duration, ErrorType, Flush, FrameMode, ReadByte, SetFrameMode, WriteByte};
+use sdi12_bus::{
+    BusProvenance, Duration, EchoProvenance, ErrorType, Flush, FrameMode, ReadByte, SetFrameMode,
+    WriteByte,
+};
+
+pub const EMBEDDED_IO_PROVENANCE: BusProvenance =
+    BusProvenance::byte_stream(EchoProvenance::Unknown);
 
 #[derive(Debug, Clone)]
 pub struct EmbeddedIoBus<T> {
@@ -257,6 +263,22 @@ mod tests {
         assert_eq!(bus.frame_mode(), FrameMode::Ascii7E1);
         bus.set_frame_mode(FrameMode::Binary8N1).unwrap();
         assert_eq!(bus.frame_mode(), FrameMode::Binary8N1);
+    }
+
+    #[test]
+    fn provenance_reports_byte_stream_only_capabilities() {
+        assert_eq!(
+            EMBEDDED_IO_PROVENANCE.tx_timing,
+            sdi12_bus::TxTimingProvenance::PeripheralByte
+        );
+        assert_eq!(
+            EMBEDDED_IO_PROVENANCE.break_detection,
+            sdi12_bus::DetectionProvenance::NotSupported
+        );
+        assert_eq!(
+            EMBEDDED_IO_PROVENANCE.echo_handling,
+            sdi12_bus::EchoProvenance::Unknown
+        );
     }
 
     #[cfg(all(feature = "async", feature = "std"))]

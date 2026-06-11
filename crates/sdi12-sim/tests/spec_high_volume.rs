@@ -308,6 +308,37 @@ fn spec_5_2_high_volume_binary_switches_to_8n1_and_decodes_all_supported_types()
 }
 
 #[test]
+fn receive_boundary_preserves_7e1_command_and_8n1_binary_response_modes() {
+    let address = Address::zero();
+    let mut binary_buf = heapless::Vec::<u8, 128>::new();
+    let mut sim = Simulation::builder()
+        .sensor(MixedBinaryTypeSensor::new(address))
+        .trace(Trace::in_memory())
+        .build();
+
+    let report: Result<(), SimError> = sim.run(async |recorder| {
+        let _data = recorder
+            .collect_binary::<10, 1, 128>(address, &mut binary_buf)
+            .await?;
+        Ok::<_, SimError>(())
+    });
+
+    report.unwrap();
+    let trace = sim.trace();
+    assert_recorder_command_bytes_with_mode(&trace, b"0HB!", FrameMode::Ascii7E1);
+    assert_recorder_command_bytes_with_mode(&trace, b"0DB0!", FrameMode::Ascii7E1);
+    assert_endpoint_completed_byte_with_mode(&trace, 1, FrameMode::Binary8N1);
+    assert!(trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Mode(0, SemanticFrameMode::Binary8N1)
+    )));
+    assert!(trace.semantic().events.iter().any(|event| matches!(
+        event,
+        SemanticTraceEvent::Mode(1, SemanticFrameMode::Binary8N1)
+    )));
+}
+
+#[test]
 fn spec_5_2_high_volume_binary_max_payload_collects_1000_byte_packet() {
     let address = Address::zero();
     let mut buf = heapless::Vec::<u8, 1024>::new();

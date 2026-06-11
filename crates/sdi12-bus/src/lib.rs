@@ -116,6 +116,197 @@ pub enum LineState {
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum TxTimingProvenance {
+    NotSupported,
+    SoftwareTimed,
+    HardwareWaveform,
+    PeripheralByte,
+    DeterministicVirtual,
+}
+
+impl TxTimingProvenance {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not supported",
+            Self::SoftwareTimed => "software timed",
+            Self::HardwareWaveform => "hardware waveform",
+            Self::PeripheralByte => "peripheral byte",
+            Self::DeterministicVirtual => "deterministic virtual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum RxTimingProvenance {
+    NotSupported,
+    SoftwareSampled,
+    PeripheralByte,
+    HardwareEdge,
+    DeterministicVirtual,
+}
+
+impl RxTimingProvenance {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not supported",
+            Self::SoftwareSampled => "software sampled",
+            Self::PeripheralByte => "peripheral byte",
+            Self::HardwareEdge => "hardware edge",
+            Self::DeterministicVirtual => "deterministic virtual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum DetectionProvenance {
+    NotSupported,
+    SoftwareThreshold,
+    SoftwareMeasured,
+    HardwareThreshold,
+    HardwareMeasured,
+    DeterministicVirtual,
+}
+
+impl DetectionProvenance {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not supported",
+            Self::SoftwareThreshold => "software threshold",
+            Self::SoftwareMeasured => "software measured",
+            Self::HardwareThreshold => "hardware threshold",
+            Self::HardwareMeasured => "hardware measured",
+            Self::DeterministicVirtual => "deterministic virtual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ReleaseProvenance {
+    NotSupported,
+    DriveMarking,
+    HighImpedance,
+    PeripheralControlled,
+    ExternalAdapter,
+    DeterministicVirtual,
+}
+
+impl ReleaseProvenance {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not supported",
+            Self::DriveMarking => "drive marking",
+            Self::HighImpedance => "high impedance",
+            Self::PeripheralControlled => "peripheral controlled",
+            Self::ExternalAdapter => "external adapter",
+            Self::DeterministicVirtual => "deterministic virtual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum EchoProvenance {
+    Unknown,
+    NotApplicable,
+    NotHandled,
+    Suppressed,
+    Drained,
+    Verified,
+    DeterministicVirtual,
+}
+
+impl EchoProvenance {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::NotApplicable => "not applicable",
+            Self::NotHandled => "not handled",
+            Self::Suppressed => "suppressed",
+            Self::Drained => "drained",
+            Self::Verified => "verified",
+            Self::DeterministicVirtual => "deterministic virtual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct BusProvenance {
+    pub tx_timing: TxTimingProvenance,
+    pub rx_timing: RxTimingProvenance,
+    pub break_detection: DetectionProvenance,
+    pub idle_detection: DetectionProvenance,
+    pub release_behavior: ReleaseProvenance,
+    pub echo_handling: EchoProvenance,
+}
+
+impl BusProvenance {
+    pub const UNKNOWN: Self = Self {
+        tx_timing: TxTimingProvenance::NotSupported,
+        rx_timing: RxTimingProvenance::NotSupported,
+        break_detection: DetectionProvenance::NotSupported,
+        idle_detection: DetectionProvenance::NotSupported,
+        release_behavior: ReleaseProvenance::NotSupported,
+        echo_handling: EchoProvenance::Unknown,
+    };
+
+    pub const fn new(
+        tx_timing: TxTimingProvenance,
+        rx_timing: RxTimingProvenance,
+        break_detection: DetectionProvenance,
+        idle_detection: DetectionProvenance,
+        release_behavior: ReleaseProvenance,
+        echo_handling: EchoProvenance,
+    ) -> Self {
+        Self {
+            tx_timing,
+            rx_timing,
+            break_detection,
+            idle_detection,
+            release_behavior,
+            echo_handling,
+        }
+    }
+
+    pub const fn deterministic_virtual() -> Self {
+        Self::new(
+            TxTimingProvenance::DeterministicVirtual,
+            RxTimingProvenance::DeterministicVirtual,
+            DetectionProvenance::DeterministicVirtual,
+            DetectionProvenance::DeterministicVirtual,
+            ReleaseProvenance::DeterministicVirtual,
+            EchoProvenance::DeterministicVirtual,
+        )
+    }
+
+    pub const fn byte_stream(echo_handling: EchoProvenance) -> Self {
+        Self::new(
+            TxTimingProvenance::PeripheralByte,
+            RxTimingProvenance::PeripheralByte,
+            DetectionProvenance::NotSupported,
+            DetectionProvenance::NotSupported,
+            ReleaseProvenance::ExternalAdapter,
+            echo_handling,
+        )
+    }
+
+    pub const fn software_gpio(release_behavior: ReleaseProvenance) -> Self {
+        Self::new(
+            TxTimingProvenance::SoftwareTimed,
+            RxTimingProvenance::SoftwareSampled,
+            DetectionProvenance::SoftwareMeasured,
+            DetectionProvenance::SoftwareMeasured,
+            release_behavior,
+            EchoProvenance::Suppressed,
+        )
+    }
+}
+
+impl Default for BusProvenance {
+    fn default() -> Self {
+        Self::UNKNOWN
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum FrameMode {
     Ascii7E1,
     PackedAscii7E1Over8N1,

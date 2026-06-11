@@ -48,8 +48,11 @@ mod firmware {
         let peripherals = esp_hal::init(config);
         let address = Address::zero();
         let options = RecorderSmokeOptions::full(address);
-        let profile =
-            EspProfile::esp32_s3_wroom1_uart_recorder(UART_LABEL, UART_RX_PIN, TIMER_LABEL);
+        let profile = EspProfile::esp32_s3_wroom1_rmt_uart_recorder(
+            "GPIO4 TX / GPIO5 RX",
+            RMT_TX_CHANNEL,
+            UART_LABEL,
+        );
         let recorder_case = profile.recorder_hil_case(
             "esp32-s3 rmt-tx uart-rx recorder",
             INTERFACE_CIRCUIT,

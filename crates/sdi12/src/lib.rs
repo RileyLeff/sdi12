@@ -13,7 +13,7 @@
 //! responder runtime methods on [`Responder`] plus [`AsyncResponder`] for
 //! handlers that need to await peripheral work. Enable `bringup` for shared
 //! hardware smoke flows and a demo sensor profile. Optional ecosystem features
-//! such as `std`, `serde`, `defmt`, `async`, and adapter features such as
+//! such as `std`, `serde`, `defmt`, `async`, `waveform`, and adapter features such as
 //! `packed-uart`, `bitbang`, `gpio`, `linux-gpio`, `rppal`, `serialport`, and
 //! family bring-up features such as `embassy-rp-pio`, `embassy-rp2040`,
 //! `embassy-rp235x`, `embassy-stm32-uart`, `esp-gpio`, `esp-uart`, and
@@ -34,6 +34,9 @@ pub use sdi12_sensor as sensor;
 
 #[cfg(feature = "bringup")]
 pub use sdi12_bringup as bringup;
+
+#[cfg(feature = "waveform")]
+pub use sdi12_waveform as waveform;
 
 #[cfg(feature = "packed-uart")]
 pub use sdi12_adapter_packed_uart as packed_uart;

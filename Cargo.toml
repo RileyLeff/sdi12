@@ -17,6 +17,7 @@ members = [
     "crates/sdi12-recorder",
     "crates/sdi12-sim",
     "crates/sdi12-sensor",
+    "crates/sdi12-waveform",
     "firmware/esp32-s3",
     "firmware/rp-pico",
     "firmware/stm32-nucleo-h7s3l8",
@@ -61,6 +62,7 @@ sdi12-core = { path = "crates/sdi12-core", version = "0.1.0", default-features =
 sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = false }
 sdi12-recorder = { path = "crates/sdi12-recorder", version = "0.1.0", default-features = false }
 sdi12-sensor = { path = "crates/sdi12-sensor", version = "0.1.0", default-features = false }
+sdi12-waveform = { path = "crates/sdi12-waveform", version = "0.1.0", default-features = false }
 sdi12-adapter-bitbang = { path = "crates/sdi12-adapter-bitbang", version = "0.1.0", default-features = false }
 sdi12-adapter-embedded-io = { path = "crates/sdi12-adapter-embedded-io", version = "0.1.0", default-features = false }
 sdi12-adapter-embassy-rp = { path = "crates/sdi12-adapter-embassy-rp", version = "0.1.0", default-features = false }
