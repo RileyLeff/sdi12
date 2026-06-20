@@ -104,8 +104,6 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::ops::AsyncFnOnce;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::task::Wake;
 
 type ResponderFuture = Pin<Box<dyn Future<Output = Result<Infallible, SimError>>>>;
 
@@ -2155,7 +2153,7 @@ impl Simulation {
         let recorder_future = operation(&mut recorder);
         let mut recorder_future = std::pin::pin!(recorder_future);
         let waker = noop_waker();
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(waker);
         let mut recorder_result = None;
 
         for step in 0..self.limits.max_steps {
@@ -2497,14 +2495,8 @@ fn no_break_window_after_service_request(
     }
 }
 
-struct NoopWake;
-
-impl Wake for NoopWake {
-    fn wake(self: Arc<Self>) {}
-}
-
-fn noop_waker() -> Waker {
-    Waker::from(Arc::new(NoopWake))
+fn noop_waker() -> &'static Waker {
+    Waker::noop()
 }
 
 #[cfg(feature = "scaffold")]
@@ -3394,7 +3386,7 @@ mod tests {
         let mut endpoint = SimEndpoint::new(endpoint_id, Rc::clone(&shared));
         let mut input = Box::pin(endpoint.wait_for_responder_input(Some(no_break_until), None));
         let waker = noop_waker();
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(waker);
 
         assert!(input.as_mut().poll(&mut context).is_pending());
         shared.borrow_mut().advance_to(byte_completed).unwrap();

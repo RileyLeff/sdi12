@@ -65,18 +65,12 @@ impl SensorHandler for DemoSensor {
     }
 }
 
-struct NoopWaker;
-
-impl std::task::Wake for NoopWaker {
-    fn wake(self: std::sync::Arc<Self>) {}
-}
-
 fn block_on<F>(future: F) -> F::Output
 where
     F: std::future::Future,
 {
-    let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
-    let mut context = std::task::Context::from_waker(&waker);
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
     let mut future = std::boxed::Box::pin(future);
     loop {
         match future.as_mut().poll(&mut context) {
