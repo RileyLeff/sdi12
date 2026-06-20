@@ -17,6 +17,7 @@ mod firmware {
     use esp_println::println;
     use sdi12_adapter_esp::{
         EdgeDecoder, RmtHalfPulse, RmtLevel, RmtLineLevels, edge_run_from_rmt_half,
+        feed_rmt_half_to_edge_decoder, finish_rmt_rx_capture,
     };
     use sdi12_bus::{BusEvent, FrameMode, LineState};
 
@@ -26,6 +27,7 @@ mod firmware {
     const RMT_TICK_US: u64 = 1;
     const RMT_RX_IDLE_TICKS: u16 = 20_000;
     const RMT_RX_FILTER_TICKS: u8 = 4;
+    const RMT_RX_MEM_BLOCKS: u8 = 4;
     const CAPTURE_CODES: usize = 256;
 
     #[main]
@@ -36,7 +38,8 @@ mod firmware {
         let rx_config = RxChannelConfig::default()
             .with_clk_divider(1)
             .with_filter_threshold(RMT_RX_FILTER_TICKS)
-            .with_idle_threshold(RMT_RX_IDLE_TICKS);
+            .with_idle_threshold(RMT_RX_IDLE_TICKS)
+            .with_memsize(RMT_RX_MEM_BLOCKS);
         let mut rx = rmt
             .channel4
             .configure_rx(&rx_config)
@@ -48,6 +51,7 @@ mod firmware {
             "ESP32-S3 RMT-RX edge probe: rx_tap={} channel={} tick={}us idle_threshold={}us filter={}us",
             RX_TAP_PIN, RMT_RX_CHANNEL, RMT_TICK_US, RMT_RX_IDLE_TICKS, RMT_RX_FILTER_TICKS
         );
+        println!("RMT RX memory blocks={}", RMT_RX_MEM_BLOCKS);
         println!(
             "expected wiring: {} as high-impedance receive tap on the shared node; shared node biased marking/high",
             RX_TAP_PIN
@@ -141,8 +145,13 @@ mod firmware {
                 break;
             }
             let half = RmtHalfPulse::new(rmt_level(code.level1()), code.length1());
-            let run = edge_run_from_rmt_half(RmtLineLevels::ACTIVE_HIGH_MARKING, half, RMT_TICK_US);
-            if let Err(error) = decoder.feed_run(run.state, run.duration, &mut emit) {
+            if let Err(error) = feed_rmt_half_to_edge_decoder(
+                &mut decoder,
+                RmtLineLevels::ACTIVE_HIGH_MARKING,
+                half,
+                RMT_TICK_US,
+                &mut emit,
+            ) {
                 println!(
                     "{} decode error after half {}: {:?}",
                     label, half_count, error
@@ -155,8 +164,13 @@ mod firmware {
                 break;
             }
             let half = RmtHalfPulse::new(rmt_level(code.level2()), code.length2());
-            let run = edge_run_from_rmt_half(RmtLineLevels::ACTIVE_HIGH_MARKING, half, RMT_TICK_US);
-            if let Err(error) = decoder.feed_run(run.state, run.duration, &mut emit) {
+            if let Err(error) = feed_rmt_half_to_edge_decoder(
+                &mut decoder,
+                RmtLineLevels::ACTIVE_HIGH_MARKING,
+                half,
+                RMT_TICK_US,
+                &mut emit,
+            ) {
                 println!(
                     "{} decode error after half {}: {:?}",
                     label, half_count, error
@@ -166,7 +180,11 @@ mod firmware {
             half_count += 1;
         }
 
-        if let Err(error) = decoder.poll(decoder.elapsed(), &mut emit) {
+        if let Err(error) = finish_rmt_rx_capture(
+            &mut decoder,
+            sdi12_bus::Duration::from_micros(RMT_RX_IDLE_TICKS as u64 * RMT_TICK_US),
+            &mut emit,
+        ) {
             println!("{} decode poll error: {:?}", label, error);
         }
         println!(

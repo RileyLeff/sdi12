@@ -71,7 +71,12 @@ path, but it is not promoted to a production adapter until owned-board captures
 show complete command/response, break, idle, and high-volume behavior. The first
 owned-board captures on June 11, 2026 showed real edge timing and partial
 decodes, but dropped the final transmitted byte before idle, so RMT-RX remains
-parked at probe status.
+parked at probe status. On June 20, 2026, `uart-listen-probe` decoded
+`rmt-response-probe` as `0x30 0x0d 0x0a` on the same GPIO5 tap, while RMT RX
+with four memory blocks still lost the final data pulse code in steady state
+and decoded the final byte as `0x7a`. The probe now models terminal marking
+idle correctly when the final data run is present, but it cannot safely
+reconstruct pulse codes the ESP RMT RX capture path does not report.
 
 For the YEJMKJ ESP32-S3-WROOM-1 board, use the native USB/JTAG `USB` connector
 for flashing and logs. The CH34x-style `COM` connector can enumerate, but it did
@@ -218,6 +223,8 @@ higher-confidence ESP paths are:
 - `RMT-RX + EdgeDecoder` as the candidate premium sensor/evidence path, parked
   at probe status until captures justify promotion. The June 11, 2026 captures
   decoded real break/byte timing but missed the final byte of both response and
-  command transmissions, so the adapter lifecycle is not production-ready.
+  command transmissions. The June 20, 2026 retest isolated this to final-pulse
+  loss in the RMT RX capture path, not missing bytes on the wire, so the adapter
+  lifecycle is not production-ready.
 
 See `docs/esp_rmt_completion.md` for the current completion gates.

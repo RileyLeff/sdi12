@@ -15,9 +15,9 @@
 //! - RMT-TX/UART-RX recorder: owned-board protocol smoke passed on the rev B
 //!   harness after the receive-boundary refactor.
 //! - RMT-RX edge capture: probe firmware captures real edges and feeds them
-//!   into the host-tested `EdgeDecoder`, but current captures drop the final
-//!   transmitted byte before idle; RMT-RX remains probe/evidence tooling, not a
-//!   production sensor-role adapter.
+//!   into the host-tested `EdgeDecoder`, but current owned-board captures lose
+//!   the final pulse code before idle in steady state; RMT-RX remains
+//!   probe/evidence tooling, not a production sensor-role adapter.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -826,6 +826,32 @@ pub const fn edge_run_from_rmt_half(
         levels.state_for_level(half.level),
         sdi12_bus::Duration::from_micros((half.ticks as u64).saturating_mul(tick_micros)),
     )
+}
+
+pub fn feed_rmt_half_to_edge_decoder<const RUNS: usize, E>(
+    decoder: &mut sdi12_waveform::EdgeDecoder<RUNS>,
+    levels: RmtLineLevels,
+    half: RmtHalfPulse,
+    tick_micros: u64,
+    emit: impl FnMut(sdi12_bus::BusEvent) -> Result<(), E>,
+) -> Result<(), sdi12_waveform::EdgeDecodeError<E>> {
+    let run = edge_run_from_rmt_half(levels, half, tick_micros);
+    decoder.feed_run(run.state, run.duration, emit)
+}
+
+/// Finish an ESP RMT RX capture that ended because the SDI-12 line returned to
+/// marking idle.
+///
+/// ESP RMT RX may omit the final idle half-pulse from the captured symbols. The
+/// terminal marking run must still be supplied to the edge decoder so a final
+/// stop bit can be sampled. This cannot reconstruct a data pulse that RMT RX
+/// failed to report before the terminal idle run.
+pub fn finish_rmt_rx_capture<const RUNS: usize, E>(
+    decoder: &mut sdi12_waveform::EdgeDecoder<RUNS>,
+    terminal_idle: sdi12_bus::Duration,
+    emit: impl FnMut(sdi12_bus::BusEvent) -> Result<(), E>,
+) -> Result<(), sdi12_waveform::EdgeDecodeError<E>> {
+    decoder.feed_run(sdi12_bus::LineState::Marking, terminal_idle, emit)
 }
 
 #[cfg(all(
@@ -2369,6 +2395,89 @@ mod frame_mode_tests {
     }
 
     #[test]
+    fn rmt_rx_capture_terminal_idle_completes_final_ascii_byte() {
+        let missing_final_marking_half = [
+            RmtHalfPulse::new(RmtLevel::Low, 4165),
+            RmtHalfPulse::new(RmtLevel::High, 1666),
+            RmtHalfPulse::new(RmtLevel::Low, 1666),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 833),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 833),
+            RmtHalfPulse::new(RmtLevel::High, 1666),
+            RmtHalfPulse::new(RmtLevel::Low, 2499),
+            RmtHalfPulse::new(RmtLevel::High, 1666),
+            RmtHalfPulse::new(RmtLevel::Low, 1666),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 833),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 3332),
+        ];
+
+        let without_terminal_idle = decode_rmt_halves(
+            sdi12_bus::FrameMode::Ascii7E1,
+            &missing_final_marking_half,
+            sdi12_bus::Duration::zero(),
+        );
+        assert_eq!(
+            without_terminal_idle.as_slice(),
+            &[
+                sdi12_bus::BusEvent::Byte(b'0'),
+                sdi12_bus::BusEvent::Byte(b'\r')
+            ]
+        );
+
+        let with_terminal_idle = decode_rmt_halves(
+            sdi12_bus::FrameMode::Ascii7E1,
+            &missing_final_marking_half,
+            sdi12_bus::Duration::from_millis(20),
+        );
+        assert_eq!(
+            with_terminal_idle.as_slice(),
+            &[
+                sdi12_bus::BusEvent::Byte(b'0'),
+                sdi12_bus::BusEvent::Byte(b'\r'),
+                sdi12_bus::BusEvent::Byte(b'\n')
+            ]
+        );
+    }
+
+    #[test]
+    fn rmt_rx_capture_missing_final_pulse_code_is_not_reconstructable() {
+        let missing_final_pulse_code = [
+            RmtHalfPulse::new(RmtLevel::Low, 4165),
+            RmtHalfPulse::new(RmtLevel::High, 1666),
+            RmtHalfPulse::new(RmtLevel::Low, 1666),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 833),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 833),
+            RmtHalfPulse::new(RmtLevel::High, 1666),
+            RmtHalfPulse::new(RmtLevel::Low, 2499),
+            RmtHalfPulse::new(RmtLevel::High, 1666),
+            RmtHalfPulse::new(RmtLevel::Low, 1666),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+            RmtHalfPulse::new(RmtLevel::Low, 833),
+            RmtHalfPulse::new(RmtLevel::High, 833),
+        ];
+
+        let events = decode_rmt_halves(
+            sdi12_bus::FrameMode::Ascii7E1,
+            &missing_final_pulse_code,
+            sdi12_bus::Duration::from_millis(20),
+        );
+
+        assert_eq!(
+            events.as_slice(),
+            &[
+                sdi12_bus::BusEvent::Byte(b'0'),
+                sdi12_bus::BusEvent::Byte(b'\r'),
+                sdi12_bus::BusEvent::Byte(b'z')
+            ]
+        );
+    }
+
+    #[test]
     fn expected_rmt_echo_accumulates_successful_tx_waveforms() {
         let mut echo = ExpectedRmtEcho::<8>::new();
 
@@ -2451,6 +2560,30 @@ mod frame_mode_tests {
         EdgeDecoder::new(mode)
             .decode_runs(runs, |event| events.push(event).map_err(|_| ()))
             .unwrap();
+        events
+    }
+
+    fn decode_rmt_halves(
+        mode: sdi12_bus::FrameMode,
+        halves: &[RmtHalfPulse],
+        terminal_idle: sdi12_bus::Duration,
+    ) -> heapless::Vec<sdi12_bus::BusEvent, 16> {
+        let mut events = heapless::Vec::new();
+        let mut decoder = EdgeDecoder::new(mode);
+        for half in halves {
+            feed_rmt_half_to_edge_decoder(
+                &mut decoder,
+                RmtLineLevels::ACTIVE_HIGH_MARKING,
+                *half,
+                ESP_RMT_TICK_US.into(),
+                |event| events.push(event).map_err(|_| ()),
+            )
+            .unwrap();
+        }
+        finish_rmt_rx_capture(&mut decoder, terminal_idle, |event| {
+            events.push(event).map_err(|_| ())
+        })
+        .unwrap();
         events
     }
 

@@ -451,8 +451,11 @@ Current confidence:
 - `sdi12-adapter-esp` also includes a pure host-tested edge-stream decoder for
   future RMT RX work. It consumes semantic marking/spacing runs, emits break,
   byte, parity, and framing events for ASCII 7E1 and binary 8N1, and can convert
-  RMT half-pulses through the selected line-level mapping. This is decoder
-  groundwork, not a validated RMT RX hardware adapter yet.
+  RMT half-pulses through the selected line-level mapping. It also has
+  regression coverage for ESP RMT RX capture-end behavior: terminal marking
+  idle can complete a final stop bit when the final data run is captured, but a
+  missing final data pulse code cannot be reconstructed safely. This is decoder
+  groundwork and evidence tooling, not a validated RMT RX hardware adapter yet.
 - `firmware/esp32-s3` builds `recorder-rmt-tx` and `sensor-rmt-tx` for
   `xtensa-esp32s3-none-elf`. These are hybrid RMT-TX/GPIO-RX examples: GPIO4
   is owned by RMT channel 0 for outbound waveforms, while GPIO5 is a separate
@@ -462,8 +465,8 @@ Current confidence:
   generic GPIO adapter ownership of receive timing.
 - `firmware/esp32-s3` builds `recorder-rmt-uart-rx` for
   `xtensa-esp32s3-none-elf`. It keeps RMT TX on GPIO4 but uses UART1 RX on
-  GPIO5 for recorder byte reception and error events. It is target-built and
-  ready for owned-board smoke validation; it is not bench-passed yet.
+  GPIO5 for recorder byte reception and error events. It passed owned-board
+  recorder smoke on June 11, 2026 and was reconfirmed on June 20, 2026.
 - `firmware/esp32-s3` also builds `uart-rx-probe`, which sends `?!` with RMT on
   GPIO4 and prints raw UART RX events from GPIO5 after clearing local echo and
   UART error state.
@@ -488,6 +491,17 @@ Current confidence:
   the ESP RMT-TX/GPIO-RX protocol path on the owned-board harness; downstream
   voltage, power, protection, and field-interface-circuit design remain outside
   the Rust protocol milestone.
+- On June 20, 2026, the same two ESP32-S3-WROOM-1 boards were reconnected on
+  native USB ports `/dev/cu.usbmodem1101` and `/dev/cu.usbmodem201101`.
+  `recorder-rmt-tx` again passed multiple full smoke rounds against
+  `sensor-rmt-tx`, and `recorder-rmt-uart-rx` also passed multiple full smoke
+  rounds, both including high-volume ASCII and binary frame switching. The
+  same session ran `rmt-response-probe` against `uart-listen-probe` and
+  `rmt-rx-edge-probe`: UART decoded `0x30 0x0d 0x0a` on GPIO5, while RMT RX
+  with four memory blocks still lost the final data pulse code in steady state
+  and decoded the final byte as `0x7a`. This parks RMT-RX as evidence tooling
+  until a lower-level streaming/threshold reader or HAL fix can prove complete
+  captures.
 - For the YEJMKJ ESP32-S3-WROOM-1 dev boards used in that run, the native
   USB/JTAG `USB` connector reliably flashed and logged firmware. The `COM`
   connector enumerated through a CH34x-style path but failed app flash writes in
@@ -511,6 +525,9 @@ Current confidence:
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-uart-rx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-tx-line-probe
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-response-probe
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-rx-edge-probe
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-listen-probe
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin uart-rx-probe
   ```
 
@@ -543,20 +560,10 @@ Resume criteria:
   the owned-board RMT smoke from protocol pass to hardware-complete evidence.
   Measure RMT idle output, break duration, bit periods, release behavior,
   inter-byte gaps, and responder latency.
-- Run `recorder-rmt-uart-rx` against the validated RMT/GPIO or GPIO sensor path
-  before claiming the UART RX tap as bench-passed.
-- Before rerunning UART RX, restore and verify the response-direction wiring:
-  sensor GPIO4 through its series resistor to the shared node, and recorder
-  GPIO5 tapped to that same node. A later June 10, 2026 rerun showed
-  `rmt-tx-line-probe` saw no response edges on recorder GPIO5 while the sensor
-  logged responses, and the known-good `recorder-rmt-tx` path also failed with
-  `NoResponse` on the same wiring.
-- Recovery order for that blocker: first run `sensor-rmt-tx` plus
-  `rmt-tx-line-probe` and require response edges on recorder GPIO5; then rerun
-  `recorder-rmt-tx` and require `attempted=9 succeeded=9 skipped=0`; only then
-  rerun `recorder-rmt-uart-rx`. Use `uart-rx-probe` if UART RX fails after the
-  line probe and GPIO recorder both pass.
-- Defer a full `esp-hal` RMT RX hardware adapter until after UART RX tap bench
-  validation. The host-tested edge decoder is the protocol foundation, but a
-  real RMT RX adapter still needs a capture lifecycle, finite-buffer policy, and
-  break/idle semantics proven on hardware.
+- Keep `recorder-rmt-uart-rx` in the bench regression set when changing ESP RMT
+  TX or receive-boundary code; it is now a smoke-passed recorder path.
+- Defer a full `esp-hal` RMT RX hardware adapter until the final-pulse-code
+  capture loss is resolved. The host-tested edge decoder is the protocol
+  foundation, but a real RMT RX adapter still needs a lower-level capture
+  lifecycle or HAL support that can expose every pulse code, plus finite-buffer
+  policy and break/idle semantics proven on hardware.

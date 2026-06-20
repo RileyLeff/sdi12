@@ -27,8 +27,14 @@ are not part of the Rust protocol adapter completion claim.
   codes on GPIO5, prints measured high/low durations, and feeds those runs into
   the shared `EdgeDecoder` in ASCII 7E1 and binary 8N1 modes. On June 11,
   2026, it captured real response and command waveforms, but the current probe
-  lifecycle consistently dropped the final transmitted byte before idle. It is
-  evidence tooling, not a validated production RMT RX adapter.
+  lifecycle consistently dropped the final transmitted byte before idle. On
+  June 20, 2026, the probe was retested against `rmt-response-probe` with four
+  RMT RX memory blocks. `uart-listen-probe` decoded the same wire signal as
+  `0x30 0x0d 0x0a`, proving the transmitter and wiring were good. RMT RX could
+  decode `0\r\n` only when the hardware capture included the final LF spacing
+  run. In steady state it still returned only seven pulse codes, omitting the
+  final pulse code and decoding the last byte as `0x7a`. It is evidence
+  tooling, not a validated production RMT RX adapter.
 
 ## RMT RX Decision
 
@@ -38,9 +44,11 @@ The RMT RX hardware API is a pulse-capture transaction API. A production-quality
 SDI-12 adapter would need a stateful capture lifecycle, finite-buffer policy,
 idle-end threshold handling, semantic conversion from captured half-pulses to
 marking/spacing runs, and integration with responder break/idle semantics. The
-existing edge decoder is the right protocol core for that, and
-`rmt-rx-edge-probe` now supplies real hardware captures for the promotion
-decision. The production adapter itself still needs bench evidence.
+existing edge decoder is the right protocol core for that, and the adapter now
+has host tests for ESP RMT capture-end semantics. The current blocker is below
+that layer: the safe `esp-hal` blocking RMT RX transaction can end without
+returning the final data pulse code before terminal marking idle. That loss
+cannot be reconstructed generally for arbitrary command, CRC, or binary bytes.
 
 For this milestone, `RMT-TX/GPIO-RX` and `RMT-TX/UART-RX` are the preferred ESP
 paths:
@@ -51,8 +59,10 @@ paths:
 - UART RX can provide byte-level parity/framing diagnostics under interrupt
   load for recorder use.
 - RMT RX plus `EdgeDecoder` is the candidate premium sensor/evidence path, but
-  remains parked. The first captures prove useful edge timing and partial decode
-  behavior, but not complete command/response reception.
+  remains parked. The captures prove useful edge timing and show that terminal
+  marking idle can complete a final stop bit when the final data run is present,
+  but the steady-state final-pulse-code loss prevents complete
+  command/response reception.
 
 Promote full RMT RX only after `rmt-rx-edge-probe` captures show that the
 stateful capture lifecycle can cover the protocol behavior cleanly and that it
@@ -77,7 +87,9 @@ harness:
 5. Run `rmt-rx-edge-probe` against a transmitting counterpart and decide whether
    RMT-RX is promoted to a sensor-role adapter now or parked with evidence and a
    clear reason. Status: parked after June 11, 2026 captures dropped the final
-   byte of response and command transmissions.
+   byte of response and command transmissions; reconfirmed on June 20, 2026 as
+   final-pulse-code loss from the ESP RMT RX capture path, with UART proving the
+   bytes were present on the wire.
 6. Keep this document, the adapter capability matrix, and platform validation
    notes aligned with the measured status.
 

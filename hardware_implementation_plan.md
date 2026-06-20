@@ -451,8 +451,9 @@ Final optional gate:
 - Run host tests before hardware gates.
 - Run target builds before flashing.
 - Use review rounds at goal boundaries.
-- Exclude Claude from routine review workflows unless Riley explicitly
-  re-enables it.
+- Include Codex/GPT, Claude, and Gemini in review rounds when available; exclude
+  a reviewer only when Riley asks or a service limit/tool outage requires a
+  degraded round.
 
 ## Hardware Gate Rule
 
@@ -470,4 +471,3 @@ At every gate, record:
 - timing observations if available;
 - what the result proves;
 - what remains unknown.
-
