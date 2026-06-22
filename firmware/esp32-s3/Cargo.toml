@@ -36,12 +36,28 @@ name = "recorder-rmt-uart-rx"
 path = "src/bin/recorder-rmt-uart-rx.rs"
 
 [[bin]]
+name = "recorder-rmt-rx"
+path = "src/bin/recorder-rmt-rx.rs"
+
+[[bin]]
+name = "recorder-rmt-rx-event-probe"
+path = "src/bin/recorder-rmt-rx-event-probe.rs"
+
+[[bin]]
 name = "recorder-uart-window-probe"
 path = "src/bin/recorder-uart-window-probe.rs"
 
 [[bin]]
 name = "sensor-rmt-tx"
 path = "src/bin/sensor-rmt-tx.rs"
+
+[[bin]]
+name = "sensor-rmt-rx"
+path = "src/bin/sensor-rmt-rx.rs"
+
+[[bin]]
+name = "sensor-rmt-rx-command-probe"
+path = "src/bin/sensor-rmt-rx-command-probe.rs"
 
 [[bin]]
 name = "rmt-tx-line-probe"
@@ -60,8 +76,20 @@ name = "rmt-response-probe"
 path = "src/bin/rmt-response-probe.rs"
 
 [[bin]]
+name = "rmt-ident-response-probe"
+path = "src/bin/rmt-ident-response-probe.rs"
+
+[[bin]]
 name = "rmt-rx-edge-probe"
 path = "src/bin/rmt-rx-edge-probe.rs"
+
+[[bin]]
+name = "rmt-rx-bus-probe"
+path = "src/bin/rmt-rx-bus-probe.rs"
+
+[[bin]]
+name = "rmt-rx-ascii-response-probe"
+path = "src/bin/rmt-rx-ascii-response-probe.rs"
 
 [[bin]]
 name = "uart-listen-probe"

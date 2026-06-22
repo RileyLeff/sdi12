@@ -16,6 +16,7 @@ mod firmware {
     use sdi12_bus::{BusEvent, Duration as BusDuration, Flush, ReadByte};
 
     const UART_RX_PIN: &str = "GPIO5";
+    const MAX_EVENTS: usize = 40;
 
     #[main]
     fn main() -> ! {
@@ -30,12 +31,12 @@ mod firmware {
             "ESP32-S3 UART listen probe: uart_rx={} frame=1200 7E1",
             UART_RX_PIN
         );
-        println!("pair with rmt-response-probe; expected bytes are 0x30, 0x0d, 0x0a");
+        println!("pair with rmt-response-probe or rmt-ident-response-probe");
 
         loop {
             rx_tap.flush().unwrap();
             println!("UART listen window start");
-            for index in 0..8 {
+            for index in 0..MAX_EVENTS {
                 match rx_tap
                     .read_event(BusDuration::from_micros(250_000))
                     .unwrap()

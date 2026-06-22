@@ -14,12 +14,12 @@
 //!   boundary refactor.
 //! - RMT-TX/UART-RX recorder: owned-board protocol smoke passed on the rev B
 //!   harness after the receive-boundary refactor.
-//! - RMT-RX edge capture: probe firmware captures real edges and feeds them
-//!   into the host-tested `EdgeDecoder`, but current owned-board captures lose
-//!   the final pulse code before idle in steady state; RMT-RX remains
-//!   probe/evidence tooling, not a production sensor-role adapter.
+//! - RMT-RX edge capture: owned-board protocol smoke passed with the local
+//!   streaming `esp-hal` RX patch. The blocking path is hardware-proven; the
+//!   async path is opt-in and built on the same streaming transaction model.
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![allow(async_fn_in_trait)]
 #![deny(unsafe_code)]
 
 pub use sdi12_adapter_gpio::{GpioBus, LevelMapping, SemanticLine, Timer};
@@ -281,16 +281,32 @@ pub const ESP_RMT_MARK_BEFORE_COMMAND_TICKS: u16 =
 pub const ESP_RMT_RECORDER_COMMAND_MARK_TICKS: u16 =
     sdi12_bus::RECORDER_FLOWCHART_MARK_BEFORE_COMMAND.as_micros() as u16;
 pub const ESP_RMT_SENSOR_RESPONSE_MARK_TICKS: u16 =
-    sdi12_bus::SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE.as_micros() as u16;
+    sdi12_bus::MARK_BEFORE_RESPONSE.as_micros() as u16;
 pub const ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS: u16 =
     sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() as u16;
 pub const ESP_RMT_MAX_PULSE_TICKS: u16 = 0x7fff;
 pub const ESP_RMT_BYTE_HALF_PULSES: usize = 10;
 pub const ESP_RMT_RECORDER_COMMAND_PREFIX_HALF_PULSES: usize = 2;
 pub const ESP_RMT_SENSOR_RESPONSE_PREFIX_HALF_PULSES: usize = 1;
+pub const ESP_RMT_RX_TICK_US: u16 = 3;
+pub const ESP_RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS: u16 = 30_000;
+pub const ESP_RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS: u16 = 5_200;
+pub const ESP_RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS: u16 = 1_700;
+pub const ESP_RMT_RX_BINARY_TERMINAL_IDLE_THRESHOLD_TICKS: u16 = 3_400;
+pub const ESP_RMT_RX_FILTER_THRESHOLD_TICKS: u8 = 17;
+pub const ESP_RMT_TX_STREAMING_MEMORY_BLOCKS: u8 = 4;
+pub const ESP_RMT_RX_STREAMING_MEMORY_BLOCKS: u8 = 4;
 
 pub const fn rmt_ticks_from_duration(duration: sdi12_bus::Duration) -> u64 {
     duration.as_micros()
+}
+
+pub fn response_mark_delay_after_terminal_marking(
+    terminal_marking: sdi12_bus::Duration,
+) -> sdi12_bus::Duration {
+    let post_stop_marking =
+        terminal_marking.saturating_sub(sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US));
+    sdi12_bus::MARK_BEFORE_RESPONSE.saturating_sub(post_stop_marking)
 }
 
 const _: () = assert!(sdi12_bus::BIT_TIME_US <= u16::MAX as u64);
@@ -298,8 +314,7 @@ const _: () = assert!(sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() <= u16::MA
 const _: () = assert!(sdi12_bus::MARK_BEFORE_COMMAND.as_micros() <= u16::MAX as u64);
 const _: () =
     assert!(sdi12_bus::RECORDER_FLOWCHART_MARK_BEFORE_COMMAND.as_micros() <= u16::MAX as u64);
-const _: () =
-    assert!(sdi12_bus::SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE.as_micros() <= u16::MAX as u64);
+const _: () = assert!(sdi12_bus::MARK_BEFORE_RESPONSE.as_micros() <= u16::MAX as u64);
 const _: () = assert!(sdi12_bus::BREAK_RECOGNIZE_ALWAYS.as_micros() <= u16::MAX as u64);
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -1086,10 +1101,23 @@ pub mod esp_hal_uart {
     feature = "esp-hal-rmt"
 ))]
 pub mod esp_hal_rmt {
+    #[cfg(feature = "async")]
+    use esp_hal::Async;
+    #[cfg(feature = "async")]
+    use esp_hal::rmt::AsyncRxStreamingTransaction;
     use esp_hal::{
         Blocking,
         gpio::Level,
-        rmt::{Channel, Error as HalRmtError, PulseCode, RxChannelConfig, Tx, TxChannelConfig},
+        rmt::{
+            Channel, Error as HalRmtError, PulseCode, Rx, RxChannelConfig, RxStreamDebugSnapshot,
+            RxStreamPoll, RxStreamingTransaction, Tx, TxChannelConfig,
+        },
+    };
+    use sdi12_adapter_gpio::Timer;
+    #[cfg(feature = "async")]
+    use sdi12_bus::{
+        AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncFlush, AsyncMonotonicClock,
+        AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent,
     };
     use sdi12_bus::{
         BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
@@ -1099,8 +1127,201 @@ pub mod esp_hal_rmt {
     use super::{
         ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, ESP_RMT_MARK_BEFORE_COMMAND_TICKS,
         ESP_RMT_RECORDER_BREAK_TICKS, ExpectedRmtEcho, RmtEncodeError, RmtLevel, RmtLineLevels,
-        RmtSymbol, RmtSymbolEncoder, rmt_max_state_ticks_for_symbols, rmt_symbols_for_half_pulses,
+        RmtSymbol, RmtSymbolEncoder, edge_run_from_rmt_half, finish_rmt_rx_capture,
+        rmt_max_state_ticks_for_symbols, rmt_symbols_for_half_pulses,
     };
+
+    /// ESP RMT RX tick period used by the streaming backend.
+    ///
+    /// A 3 us RX tick is still much smaller than SDI-12's 833 us bit cells,
+    /// while allowing one 15-bit RMT idle threshold to cover the full no-break
+    /// awake window. That avoids a capture restart boundary while a recorder
+    /// may legally send the follow-up command.
+    pub const RMT_RX_TICK_US: u16 = super::ESP_RMT_RX_TICK_US;
+
+    /// Long RMT RX idle cutoff for streaming captures.
+    ///
+    /// This is intentionally longer than SDI-12's 87 ms idle-before-break
+    /// window so post-response no-break commands cannot land on a receiver
+    /// cancel/re-arm boundary.
+    pub const RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS: u16 =
+        super::ESP_RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS;
+
+    /// Capture idle cutoff for short response-start waits.
+    pub const RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS: u16 =
+        super::ESP_RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS;
+
+    /// Short RMT RX idle cutoff used after byte capture is under way.
+    ///
+    /// This is long enough for same-level runs seen in valid SDI-12 command
+    /// bytes after adjacent runs merge, but short enough for an RMT-backed
+    /// sensor to complete the command's final byte and begin its response
+    /// inside the response-start window when using the spec response mark.
+    pub const RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS: u16 =
+        super::ESP_RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS;
+
+    /// Terminal idle cutoff for 8N1-like frames.
+    ///
+    /// A legal 8N1 byte can hold the line in one state for nine consecutive
+    /// bit cells: start plus eight zero bits for `0x00`, or eight one bits
+    /// plus stop for `0xff`. The shorter ASCII cutoff would split such bytes
+    /// mid-frame, so binary/packed modes use this wider threshold.
+    pub const RMT_RX_BINARY_TERMINAL_IDLE_THRESHOLD_TICKS: u16 =
+        super::ESP_RMT_RX_BINARY_TERMINAL_IDLE_THRESHOLD_TICKS;
+
+    /// RMT RX glitch filter at [`RMT_RX_TICK_US`].
+    ///
+    /// SDI-12's shortest legitimate bit cell is roughly 833 us, so filtering
+    /// pulses shorter than 50 us rejects bench wiring noise without masking
+    /// protocol edges.
+    pub const RMT_RX_FILTER_THRESHOLD_TICKS: u8 = super::ESP_RMT_RX_FILTER_THRESHOLD_TICKS;
+
+    /// Default RMT TX memory blocks for SDI-12 waveform generation.
+    ///
+    /// ESP32-S3 has a fixed TX/RX channel split; assigning the SDI-12 TX
+    /// channel the TX-side memory region lets ordinary command and response
+    /// frames transmit without relying on mid-frame refill timing.
+    pub const RMT_TX_STREAMING_MEMORY_BLOCKS: u8 = super::ESP_RMT_TX_STREAMING_MEMORY_BLOCKS;
+
+    /// Default RMT RX memory blocks for streaming SDI-12 capture.
+    ///
+    /// Four blocks gives the software drain path enough ring-buffer headroom
+    /// for long responses and logging-heavy probes while still leaving plenty
+    /// of RMT memory for the paired TX channel on ESP32-S3-class devices.
+    pub const RMT_RX_STREAMING_MEMORY_BLOCKS: u8 = super::ESP_RMT_RX_STREAMING_MEMORY_BLOCKS;
+
+    /// Extra wall-clock allowance for RMT captures that have already been
+    /// armed in the SDI-12 response-start window.
+    ///
+    /// RMT may not surface short responses until terminal idle finalizes the
+    /// capture. The idle threshold still enforces that an edge arrived before
+    /// the protocol response-start deadline; this allowance gives the hardware
+    /// capture time to finish and hand the decoder a complete short packet.
+    pub const RMT_RX_POST_TX_CAPTURE_COMPLETION_MAX: Duration = Duration::from_millis(750);
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum RmtRxBufferError {
+        EventQueueFull,
+        RunQueueFull,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum EspRmtRxBusError {
+        Rmt(HalRmtError),
+        Protocol(sdi12_bus::protocol::Error),
+        DecodeBufferTooSmall,
+        DecodeNonMonotonicTime,
+        Buffer(RmtRxBufferError),
+        ChannelTaken,
+    }
+
+    impl EspRmtRxBusError {
+        fn from_decode_error(error: super::EdgeDecodeError<RmtRxBufferError>) -> Self {
+            match error {
+                super::EdgeDecodeError::Emit(error) => Self::Buffer(error),
+                super::EdgeDecodeError::BufferTooSmall => Self::DecodeBufferTooSmall,
+                super::EdgeDecodeError::NonMonotonicTime => Self::DecodeNonMonotonicTime,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    enum RmtRxReadIdleMode {
+        Terminal,
+        CaptureUntilPayloadStart,
+    }
+
+    #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+    pub struct EspRmtRxHardwareStats {
+        pub stream_completed: bool,
+        pub stream_total: usize,
+        pub hw_offset: usize,
+        pub memsize_codes: usize,
+        pub rx_enabled: bool,
+        pub mem_owner: bool,
+        pub idle_threshold: u16,
+        pub raw_end: bool,
+        pub raw_error: bool,
+        pub raw_threshold: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+    pub struct EspRmtRxDebugStats {
+        pub stream_starts: u32,
+        pub stream_cancels: u32,
+        pub stream_aborts: u32,
+        pub threshold_updates: u32,
+        pub polls_pending: u32,
+        pub polls_drained: u32,
+        pub polls_end: u32,
+        pub polls_error: u32,
+        pub timeout_aborts: u32,
+        pub terminal_idle_feeds: u32,
+        pub raw_pulse_codes: u32,
+        pub raw_half_pulses: u32,
+        pub last_poll_total: usize,
+        pub last_idle_threshold_ticks: Option<u16>,
+        pub last_hardware: EspRmtRxHardwareStats,
+    }
+
+    #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+    pub struct EspRmtRxCaptureStats {
+        pub active: bool,
+        pub threshold_updates: u32,
+        pub polls_pending: u32,
+        pub polls_drained: u32,
+        pub polls_end: u32,
+        pub polls_error: u32,
+        pub raw_pulse_codes: u32,
+        pub raw_half_pulses: u32,
+        pub last_poll_total: usize,
+        pub last_idle_threshold_ticks: Option<u16>,
+        pub last_hardware: EspRmtRxHardwareStats,
+    }
+
+    pub trait ArmRxAfterLocalTx: ErrorType {
+        fn arm_rx_after_local_tx(&mut self) -> Result<(), Self::Error>;
+
+        fn take_response_mark_delay_override(&mut self) -> Option<Duration> {
+            None
+        }
+    }
+
+    pub trait PrepareLocalTx: ErrorType {
+        fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error>;
+    }
+
+    impl<L, T> ArmRxAfterLocalTx for sdi12_adapter_gpio::GpioBus<L, T>
+    where
+        L: sdi12_adapter_gpio::SemanticLine,
+    {
+        fn arm_rx_after_local_tx(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    impl<L, T> PrepareLocalTx for sdi12_adapter_gpio::GpioBus<L, T>
+    where
+        L: sdi12_adapter_gpio::SemanticLine,
+    {
+        fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "esp-hal-uart")]
+    impl<T> ArmRxAfterLocalTx for super::esp_hal_uart::EspUartRxBus<'_, T> {
+        fn arm_rx_after_local_tx(&mut self) -> Result<(), Self::Error> {
+            self.flush()
+        }
+    }
+
+    #[cfg(feature = "esp-hal-uart")]
+    impl<T> PrepareLocalTx for super::esp_hal_uart::EspUartRxBus<'_, T> {
+        fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error> {
+            self.flush()
+        }
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub enum EspRmtTxBusError<E> {
@@ -1110,9 +1331,1586 @@ pub mod esp_hal_rmt {
         ChannelTaken,
     }
 
+    pub struct EspRmtRxBus<'d, T, const EVENTS: usize, const RUNS: usize> {
+        rx: Option<Channel<'d, Blocking, Rx>>,
+        stream: Option<RxStreamingTransaction<'d>>,
+        timer: T,
+        levels: RmtLineLevels,
+        tick_micros: u64,
+        mode: FrameMode,
+        terminal_idle: Duration,
+        poll_interval: Duration,
+        initial_mark_required: Option<Duration>,
+        initial_mark_accumulated: Duration,
+        response_mark_delay_override: Option<Duration>,
+        read_idle_mode: RmtRxReadIdleMode,
+        current_idle_threshold_ticks: Option<u16>,
+        decoder: sdi12_waveform::EdgeDecoder<RUNS>,
+        events: heapless::Deque<BusEvent, EVENTS>,
+        trace_events: heapless::Deque<BusEvent, EVENTS>,
+        runs: heapless::Deque<super::EdgeRun, RUNS>,
+        trace_runs: heapless::Deque<super::EdgeRun, RUNS>,
+        debug_stats: EspRmtRxDebugStats,
+        current_capture_stats: EspRmtRxCaptureStats,
+        last_completed_capture_stats: EspRmtRxCaptureStats,
+        last_timeout_capture_stats: EspRmtRxCaptureStats,
+    }
+
+    impl<'d, T, const EVENTS: usize, const RUNS: usize> EspRmtRxBus<'d, T, EVENTS, RUNS> {
+        pub fn new(rx: Channel<'d, Blocking, Rx>, timer: T, levels: RmtLineLevels) -> Self {
+            Self {
+                rx: Some(rx),
+                stream: None,
+                timer,
+                levels,
+                tick_micros: u64::from(RMT_RX_TICK_US),
+                mode: FrameMode::Ascii7E1,
+                terminal_idle: Duration::from_micros(
+                    u64::from(RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS)
+                        .saturating_mul(u64::from(RMT_RX_TICK_US)),
+                ),
+                poll_interval: Duration::from_micros(sdi12_bus::BIT_TIME_US / 4),
+                initial_mark_required: None,
+                initial_mark_accumulated: Duration::zero(),
+                response_mark_delay_override: None,
+                read_idle_mode: RmtRxReadIdleMode::Terminal,
+                current_idle_threshold_ticks: None,
+                decoder: sdi12_waveform::EdgeDecoder::with_initial_state(
+                    FrameMode::Ascii7E1,
+                    LineState::Marking,
+                ),
+                events: heapless::Deque::new(),
+                trace_events: heapless::Deque::new(),
+                runs: heapless::Deque::new(),
+                trace_runs: heapless::Deque::new(),
+                debug_stats: EspRmtRxDebugStats::default(),
+                current_capture_stats: EspRmtRxCaptureStats::default(),
+                last_completed_capture_stats: EspRmtRxCaptureStats::default(),
+                last_timeout_capture_stats: EspRmtRxCaptureStats::default(),
+            }
+        }
+
+        pub fn into_parts(self) -> (Channel<'d, Blocking, Rx>, T) {
+            (
+                self.rx
+                    .expect("RMT RX channel should be present outside active transactions"),
+                self.timer,
+            )
+        }
+
+        pub const fn frame_mode(&self) -> FrameMode {
+            self.mode
+        }
+
+        pub const fn terminal_idle(&self) -> Duration {
+            self.terminal_idle
+        }
+
+        pub fn set_terminal_idle(&mut self, duration: Duration) {
+            self.terminal_idle = duration;
+        }
+
+        pub const fn tick_micros(&self) -> u64 {
+            self.tick_micros
+        }
+
+        pub fn set_tick_micros(&mut self, tick_micros: u64) {
+            self.tick_micros = tick_micros.max(1);
+        }
+
+        pub const fn poll_interval(&self) -> Duration {
+            self.poll_interval
+        }
+
+        pub fn set_poll_interval(&mut self, interval: Duration) {
+            self.poll_interval = if interval.as_micros() == 0 {
+                Duration::from_micros(1)
+            } else {
+                interval
+            };
+        }
+
+        pub fn timer_mut(&mut self) -> &mut T {
+            &mut self.timer
+        }
+
+        pub fn debug_trace_runs(&self) -> impl Iterator<Item = &super::EdgeRun> {
+            self.trace_runs.iter()
+        }
+
+        pub fn debug_trace_events(&self) -> impl Iterator<Item = &BusEvent> {
+            self.trace_events.iter()
+        }
+
+        pub const fn debug_initial_mark_required(&self) -> Option<Duration> {
+            self.initial_mark_required
+        }
+
+        pub const fn debug_initial_mark_accumulated(&self) -> Duration {
+            self.initial_mark_accumulated
+        }
+
+        pub const fn debug_rx_stats(&self) -> EspRmtRxDebugStats {
+            self.debug_stats
+        }
+
+        pub const fn debug_current_capture_stats(&self) -> EspRmtRxCaptureStats {
+            self.current_capture_stats
+        }
+
+        pub const fn debug_last_completed_capture_stats(&self) -> EspRmtRxCaptureStats {
+            self.last_completed_capture_stats
+        }
+
+        pub const fn debug_last_timeout_capture_stats(&self) -> EspRmtRxCaptureStats {
+            self.last_timeout_capture_stats
+        }
+
+        pub fn debug_reset_rx_stats(&mut self) {
+            self.debug_stats = EspRmtRxDebugStats::default();
+            self.current_capture_stats = EspRmtRxCaptureStats::default();
+            self.last_completed_capture_stats = EspRmtRxCaptureStats::default();
+            self.last_timeout_capture_stats = EspRmtRxCaptureStats::default();
+        }
+
+        fn clear_decoded(&mut self) {
+            self.events.clear();
+            self.trace_events.clear();
+            self.runs.clear();
+            self.trace_runs.clear();
+            self.initial_mark_required = None;
+            self.initial_mark_accumulated = Duration::zero();
+            self.response_mark_delay_override = None;
+            self.read_idle_mode = RmtRxReadIdleMode::Terminal;
+            self.reset_decoder();
+        }
+
+        fn clear_decoded_preserving_trace(&mut self) {
+            self.events.clear();
+            self.trace_events.clear();
+            self.runs.clear();
+            self.initial_mark_required = None;
+            self.initial_mark_accumulated = Duration::zero();
+            self.response_mark_delay_override = None;
+            self.read_idle_mode = RmtRxReadIdleMode::Terminal;
+            self.reset_decoder();
+        }
+
+        pub fn require_initial_marking_before_decode(&mut self, duration: Duration) {
+            self.cancel_stream();
+            self.clear_decoded();
+            if duration.as_micros() > 0 {
+                self.initial_mark_required = Some(duration);
+                self.read_idle_mode = RmtRxReadIdleMode::CaptureUntilPayloadStart;
+            }
+        }
+
+        fn reset_decoder(&mut self) {
+            self.decoder =
+                sdi12_waveform::EdgeDecoder::with_initial_state(self.mode, LineState::Marking);
+        }
+
+        fn cancel_stream(&mut self) {
+            if let Some(stream) = self.stream.take() {
+                self.rx = Some(stream.cancel());
+                self.current_idle_threshold_ticks = None;
+                self.debug_stats.stream_cancels = self.debug_stats.stream_cancels.saturating_add(1);
+            }
+        }
+
+        fn abort_stream_capture(&mut self) {
+            self.debug_stats.stream_aborts = self.debug_stats.stream_aborts.saturating_add(1);
+            self.cancel_stream();
+            self.clear_decoded_preserving_trace();
+        }
+
+        fn ensure_stream_started(
+            &mut self,
+            idle_threshold_ticks: u16,
+        ) -> Result<(), EspRmtRxBusError> {
+            if let Some(stream) = self.stream.as_mut() {
+                if self.current_idle_threshold_ticks != Some(idle_threshold_ticks) {
+                    stream.set_idle_threshold(idle_threshold_ticks);
+                    self.current_idle_threshold_ticks = Some(idle_threshold_ticks);
+                    self.debug_stats.threshold_updates =
+                        self.debug_stats.threshold_updates.saturating_add(1);
+                    self.debug_stats.last_idle_threshold_ticks = Some(idle_threshold_ticks);
+                    self.current_capture_stats.threshold_updates = self
+                        .current_capture_stats
+                        .threshold_updates
+                        .saturating_add(1);
+                    self.current_capture_stats.last_idle_threshold_ticks =
+                        Some(idle_threshold_ticks);
+                }
+                return Ok(());
+            }
+            let mut rx = self.rx.take().ok_or(EspRmtRxBusError::ChannelTaken)?;
+            rx.set_idle_threshold(idle_threshold_ticks);
+            self.stream = Some(rx.receive_streaming());
+            self.current_idle_threshold_ticks = Some(idle_threshold_ticks);
+            self.debug_stats.stream_starts = self.debug_stats.stream_starts.saturating_add(1);
+            self.debug_stats.last_idle_threshold_ticks = Some(idle_threshold_ticks);
+            self.current_capture_stats = EspRmtRxCaptureStats {
+                active: true,
+                last_idle_threshold_ticks: Some(idle_threshold_ticks),
+                ..EspRmtRxCaptureStats::default()
+            };
+            Ok(())
+        }
+
+        fn poll_stream_once(
+            &mut self,
+            idle_threshold_ticks: u16,
+        ) -> Result<RxStreamPoll, EspRmtRxBusError> {
+            self.ensure_stream_started(idle_threshold_ticks)?;
+            let mut stream = self.stream.take().ok_or(EspRmtRxBusError::ChannelTaken)?;
+            self.record_hardware_snapshot(stream.debug_snapshot());
+            let poll = match stream.poll_drain(|code| self.feed_pulse_code(code)) {
+                Ok(poll) => poll,
+                Err(error) => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.rx = Some(stream.cancel());
+                    self.current_idle_threshold_ticks = None;
+                    self.reset_decoder();
+                    self.debug_stats.polls_error = self.debug_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.polls_error =
+                        self.current_capture_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                    return Err(error);
+                }
+            };
+
+            match poll {
+                RxStreamPoll::Pending => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_pending =
+                        self.debug_stats.polls_pending.saturating_add(1);
+                    self.current_capture_stats.polls_pending =
+                        self.current_capture_stats.polls_pending.saturating_add(1);
+                    self.stream = Some(stream);
+                }
+                RxStreamPoll::Drained { total } => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_drained =
+                        self.debug_stats.polls_drained.saturating_add(1);
+                    self.debug_stats.last_poll_total = total;
+                    self.current_capture_stats.polls_drained =
+                        self.current_capture_stats.polls_drained.saturating_add(1);
+                    self.current_capture_stats.last_poll_total = total;
+                    self.stream = Some(stream);
+                }
+                RxStreamPoll::End { total } => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_end = self.debug_stats.polls_end.saturating_add(1);
+                    self.debug_stats.last_poll_total = total;
+                    self.current_capture_stats.polls_end =
+                        self.current_capture_stats.polls_end.saturating_add(1);
+                    self.current_capture_stats.last_poll_total = total;
+                    self.feed_terminal_idle()?;
+                    self.reset_decoder();
+                    self.rx = Some(stream.into_channel());
+                    self.current_idle_threshold_ticks = None;
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                }
+                RxStreamPoll::Error { total } => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_error = self.debug_stats.polls_error.saturating_add(1);
+                    self.debug_stats.last_poll_total = total;
+                    self.current_capture_stats.polls_error =
+                        self.current_capture_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.last_poll_total = total;
+                    self.feed_terminal_idle()?;
+                    self.reset_decoder();
+                    self.rx = Some(stream.into_channel());
+                    self.current_idle_threshold_ticks = None;
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                    return Err(EspRmtRxBusError::Rmt(HalRmtError::ReceiverError));
+                }
+            }
+
+            Ok(poll)
+        }
+
+        fn record_hardware_snapshot(&mut self, snapshot: RxStreamDebugSnapshot) {
+            let hardware = EspRmtRxHardwareStats {
+                stream_completed: snapshot.completed,
+                stream_total: snapshot.total,
+                hw_offset: snapshot.hw_offset,
+                memsize_codes: snapshot.memsize_codes,
+                rx_enabled: snapshot.rx_enabled,
+                mem_owner: snapshot.mem_owner,
+                idle_threshold: snapshot.idle_threshold,
+                raw_end: snapshot.raw_end,
+                raw_error: snapshot.raw_error,
+                raw_threshold: snapshot.raw_threshold,
+            };
+            self.debug_stats.last_hardware = hardware;
+            self.current_capture_stats.last_hardware = hardware;
+        }
+
+        fn feed_pulse_code(&mut self, code: PulseCode) -> Result<(), EspRmtRxBusError> {
+            self.debug_stats.raw_pulse_codes = self.debug_stats.raw_pulse_codes.saturating_add(1);
+            self.current_capture_stats.raw_pulse_codes =
+                self.current_capture_stats.raw_pulse_codes.saturating_add(1);
+            if code.length1() == 0 {
+                return Ok(());
+            }
+            self.feed_half(rmt_half_from_hal(code.level1(), code.length1()))?;
+            if code.length2() == 0 {
+                return Ok(());
+            }
+            self.feed_half(rmt_half_from_hal(code.level2(), code.length2()))
+        }
+
+        fn feed_half(&mut self, half: super::RmtHalfPulse) -> Result<(), EspRmtRxBusError> {
+            self.debug_stats.raw_half_pulses = self.debug_stats.raw_half_pulses.saturating_add(1);
+            self.current_capture_stats.raw_half_pulses =
+                self.current_capture_stats.raw_half_pulses.saturating_add(1);
+            let run = edge_run_from_rmt_half(self.levels, half, self.tick_micros);
+            self.push_trace_run(run);
+            if self.consume_initial_mark_qualifier(run)? {
+                return Ok(());
+            }
+            self.feed_run(run)
+        }
+
+        fn feed_run(&mut self, run: super::EdgeRun) -> Result<(), EspRmtRxBusError> {
+            if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                && run.state == LineState::Spacing
+                && run.duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS
+            {
+                self.read_idle_mode = RmtRxReadIdleMode::Terminal;
+            }
+            self.push_run(run)?;
+            let events = &mut self.events;
+            let trace_events = &mut self.trace_events;
+            self.decoder
+                .feed_run(run.state, run.duration, |event| {
+                    if trace_events.is_full() {
+                        let _ = trace_events.pop_front();
+                    }
+                    let _ = trace_events.push_back(event);
+                    events
+                        .push_back(event)
+                        .map_err(|_| RmtRxBufferError::EventQueueFull)
+                })
+                .map_err(EspRmtRxBusError::from_decode_error)
+        }
+
+        fn consume_initial_mark_qualifier(
+            &mut self,
+            run: super::EdgeRun,
+        ) -> Result<bool, EspRmtRxBusError> {
+            let Some(required) = self.initial_mark_required else {
+                return Ok(false);
+            };
+
+            match run.state {
+                LineState::Marking => {
+                    self.initial_mark_accumulated =
+                        self.initial_mark_accumulated.saturating_add(run.duration);
+                    if self.initial_mark_accumulated >= required {
+                        let qualified_mark =
+                            super::EdgeRun::new(LineState::Marking, self.initial_mark_accumulated);
+                        self.initial_mark_required = None;
+                        self.initial_mark_accumulated = Duration::zero();
+                        self.reset_decoder();
+                        self.feed_run(qualified_mark)?;
+                    }
+                }
+                LineState::Spacing => {
+                    if run.duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+                        self.initial_mark_required = None;
+                        self.initial_mark_accumulated = Duration::zero();
+                        self.reset_decoder();
+                        self.feed_run(run)?;
+                        return Ok(true);
+                    }
+                    self.initial_mark_accumulated = Duration::zero();
+                }
+            }
+
+            Ok(true)
+        }
+
+        fn feed_terminal_idle(&mut self) -> Result<(), EspRmtRxBusError> {
+            self.debug_stats.terminal_idle_feeds =
+                self.debug_stats.terminal_idle_feeds.saturating_add(1);
+            let terminal_idle = self.terminal_idle_duration();
+            self.response_mark_delay_override = Some(
+                super::response_mark_delay_after_terminal_marking(terminal_idle),
+            );
+            self.push_run(super::EdgeRun::new(LineState::Marking, terminal_idle))?;
+            let events = &mut self.events;
+            let trace_events = &mut self.trace_events;
+            finish_rmt_rx_capture(&mut self.decoder, terminal_idle, |event| {
+                if trace_events.is_full() {
+                    let _ = trace_events.pop_front();
+                }
+                let _ = trace_events.push_back(event);
+                events
+                    .push_back(event)
+                    .map_err(|_| RmtRxBufferError::EventQueueFull)
+            })
+            .map_err(EspRmtRxBusError::from_decode_error)
+        }
+
+        fn push_run(&mut self, run: super::EdgeRun) -> Result<(), EspRmtRxBusError> {
+            if run.duration.as_micros() == 0 {
+                return Ok(());
+            }
+            let minimum = match run.state {
+                LineState::Spacing => sdi12_bus::BREAK_RECOGNIZE_MIN,
+                LineState::Marking => sdi12_bus::MARK_RECOGNIZE_MIN,
+            };
+            if run.duration < minimum {
+                return Ok(());
+            }
+            if let Some(last) = self.runs.back_mut() {
+                if last.state == run.state {
+                    last.duration = last.duration.saturating_add(run.duration);
+                    return Ok(());
+                }
+            }
+            self.runs
+                .push_back(run)
+                .map_err(|_| EspRmtRxBusError::Buffer(RmtRxBufferError::RunQueueFull))
+        }
+
+        fn push_trace_run(&mut self, run: super::EdgeRun) {
+            if run.duration.as_micros() == 0 {
+                return;
+            }
+            if let Some(last) = self.trace_runs.back_mut() {
+                if last.state == run.state {
+                    last.duration = last.duration.saturating_add(run.duration);
+                    return;
+                }
+            }
+            if self.trace_runs.is_full() {
+                let _ = self.trace_runs.pop_front();
+            }
+            let _ = self.trace_runs.push_back(run);
+        }
+
+        fn pop_event(&mut self) -> Option<BusEvent> {
+            self.events.pop_front()
+        }
+
+        fn discard_front_matching_event(&mut self, mut matches: impl FnMut(BusEvent) -> bool) {
+            if let Some(event) = self.events.front().copied() {
+                if matches(event) {
+                    let _ = self.events.pop_front();
+                }
+            }
+        }
+
+        fn pop_run(&mut self, state: LineState) -> Option<Duration> {
+            while let Some(run) = self.runs.pop_front() {
+                if run.state == state {
+                    return Some(run.duration);
+                }
+            }
+            None
+        }
+
+        fn deadline(&mut self, timeout: Duration) -> Result<Duration, EspRmtRxBusError>
+        where
+            T: Timer,
+        {
+            Ok(self.timer.now().saturating_add(timeout))
+        }
+
+        fn wait_until_deadline(&mut self, deadline: Duration) -> Result<bool, EspRmtRxBusError>
+        where
+            T: Timer,
+        {
+            let now = self.timer.now();
+            if now >= deadline {
+                self.debug_stats.timeout_aborts = self.debug_stats.timeout_aborts.saturating_add(1);
+                self.current_capture_stats.active = false;
+                self.last_timeout_capture_stats = self.current_capture_stats;
+                self.abort_stream_capture();
+                return Ok(false);
+            }
+            self.timer.delay(duration_min(
+                self.poll_interval,
+                deadline.saturating_sub(now),
+            ));
+            Ok(true)
+        }
+
+        fn byte_read_idle_threshold_ticks(&self, timeout: Duration) -> u16 {
+            match self.read_idle_mode {
+                RmtRxReadIdleMode::Terminal => self.terminal_idle_threshold_ticks(),
+                RmtRxReadIdleMode::CaptureUntilPayloadStart => {
+                    if timeout >= sdi12_bus::IDLE_BEFORE_BREAK_REQUIRED {
+                        RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS
+                    } else {
+                        RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS
+                    }
+                }
+            }
+        }
+
+        fn terminal_idle_threshold_ticks(&self) -> u16 {
+            let configured = self.duration_to_ticks(self.terminal_idle);
+            match self.mode {
+                FrameMode::Binary8N1 | FrameMode::PackedAscii7E1Over8N1 => {
+                    configured.max(RMT_RX_BINARY_TERMINAL_IDLE_THRESHOLD_TICKS)
+                }
+                FrameMode::Ascii7E1 => configured,
+            }
+        }
+
+        fn terminal_idle_duration(&self) -> Duration {
+            self.ticks_to_duration(self.terminal_idle_threshold_ticks())
+        }
+
+        fn ticks_to_duration(&self, ticks: u16) -> Duration {
+            Duration::from_micros(u64::from(ticks).saturating_mul(self.tick_micros))
+        }
+
+        fn duration_to_ticks(&self, duration: Duration) -> u16 {
+            let micros = duration.as_micros();
+            let ticks =
+                micros.saturating_add(self.tick_micros.saturating_sub(1)) / self.tick_micros;
+            ticks.min(u16::MAX as u64) as u16
+        }
+
+        fn read_event_wait_duration(
+            &self,
+            timeout: Duration,
+            idle_allowance: Duration,
+        ) -> Duration {
+            let byte_deadline =
+                sdi12_bus::byte_completion_timeout(timeout).saturating_add(idle_allowance);
+            if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart {
+                duration_max(byte_deadline, RMT_RX_POST_TX_CAPTURE_COMPLETION_MAX)
+            } else {
+                byte_deadline
+            }
+        }
+    }
+
     impl<E> From<RmtEncodeError> for EspRmtTxBusError<E> {
         fn from(value: RmtEncodeError) -> Self {
             Self::Encode(value)
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> ErrorType for EspRmtRxBus<'_, T, EVENTS, RUNS> {
+        type Error = EspRmtRxBusError;
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> SetFrameMode for EspRmtRxBus<'_, T, EVENTS, RUNS> {
+        fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            if self.mode != mode {
+                self.cancel_stream();
+                self.mode = mode;
+                self.clear_decoded();
+            }
+            self.decoder.set_frame_mode(mode);
+            Ok(())
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> ReleaseLine for EspRmtRxBus<'_, T, EVENTS, RUNS> {
+        fn release_line(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> Delay for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    where
+        T: Timer,
+    {
+        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            self.timer.delay(duration);
+            Ok(())
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> MonotonicClock for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    where
+        T: Timer,
+    {
+        fn now(&mut self) -> Result<Duration, Self::Error> {
+            Ok(self.timer.now())
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> ReadByte for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    where
+        T: Timer,
+    {
+        fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            let deadline = self.deadline(timeout)?;
+            loop {
+                let now = self.timer.now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                match self.read_event(deadline.saturating_sub(now))? {
+                    BusEvent::Byte(byte) => return Ok(Some(byte)),
+                    BusEvent::Timeout => return Ok(None),
+                    BusEvent::ParityError => {
+                        return Err(EspRmtRxBusError::Protocol(
+                            sdi12_bus::protocol::Error::ParityError,
+                        ));
+                    }
+                    BusEvent::FramingError => {
+                        return Err(EspRmtRxBusError::Protocol(
+                            sdi12_bus::protocol::Error::FramingError,
+                        ));
+                    }
+                    BusEvent::BusContention => {
+                        return Err(EspRmtRxBusError::Protocol(
+                            sdi12_bus::protocol::Error::BusContention,
+                        ));
+                    }
+                    BusEvent::Break(_) | BusEvent::Idle(_) => {}
+                }
+            }
+        }
+
+        fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            let idle_threshold_ticks = self.byte_read_idle_threshold_ticks(timeout);
+            let idle_allowance = self.ticks_to_duration(idle_threshold_ticks);
+            let payload_start_deadline = self.deadline(timeout)?;
+            let deadline = self.deadline(self.read_event_wait_duration(timeout, idle_allowance))?;
+            loop {
+                if let Some(event) = self.pop_event() {
+                    if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                        && matches!(event, BusEvent::Idle(_))
+                        && self.timer.now() < payload_start_deadline
+                    {
+                        continue;
+                    }
+                    return Ok(event);
+                }
+                let poll = self.poll_stream_once(idle_threshold_ticks)?;
+                if let Some(event) = self.pop_event() {
+                    if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                        && matches!(event, BusEvent::Idle(_))
+                        && self.timer.now() < payload_start_deadline
+                    {
+                        continue;
+                    }
+                    return Ok(event);
+                }
+                if matches!(poll, RxStreamPoll::End { .. }) {
+                    if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                        && self.timer.now() < payload_start_deadline
+                    {
+                        continue;
+                    }
+                    return Ok(BusEvent::Timeout);
+                }
+                if !self.wait_until_deadline(deadline)? {
+                    return Ok(BusEvent::Timeout);
+                }
+            }
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> Flush for EspRmtRxBus<'_, T, EVENTS, RUNS> {
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            if self.stream.is_some() {
+                let _ = self.poll_stream_once(
+                    self.byte_read_idle_threshold_ticks(sdi12_bus::RESPONSE_START_RECEIVE_MAX),
+                );
+            }
+            self.cancel_stream();
+            self.clear_decoded();
+            Ok(())
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> ArmRxAfterLocalTx
+        for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    {
+        fn arm_rx_after_local_tx(&mut self) -> Result<(), Self::Error> {
+            self.require_initial_marking_before_decode(post_tx_initial_mark_qualifier());
+            self.ensure_stream_started(RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS)
+        }
+
+        fn take_response_mark_delay_override(&mut self) -> Option<Duration> {
+            self.response_mark_delay_override.take()
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> PrepareLocalTx
+        for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    {
+        fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error> {
+            self.flush()
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> WaitForEvent for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    where
+        T: Timer,
+    {
+        fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.read_event(timeout)
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> DetectBreak for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    where
+        T: Timer,
+    {
+        fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            let deadline = self.deadline(timeout)?;
+            loop {
+                if let Some(duration) = self.pop_run(LineState::Spacing) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Break(_)));
+                    return Ok(Some(duration));
+                }
+                let _ = self.poll_stream_once(RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS)?;
+                if let Some(duration) = self.pop_run(LineState::Spacing) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Break(_)));
+                    return Ok(Some(duration));
+                }
+                if !self.wait_until_deadline(deadline)? {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    impl<T, const EVENTS: usize, const RUNS: usize> DetectIdle for EspRmtRxBus<'_, T, EVENTS, RUNS>
+    where
+        T: Timer,
+    {
+        fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
+            let deadline = self.deadline(timeout)?;
+            loop {
+                if let Some(duration) = self.pop_run(LineState::Marking) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Idle(_)));
+                    return Ok(Some(duration));
+                }
+                let _ = self.poll_stream_once(RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS)?;
+                if let Some(duration) = self.pop_run(LineState::Marking) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Idle(_)));
+                    return Ok(Some(duration));
+                }
+                if !self.wait_until_deadline(deadline)? {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    pub struct AsyncEspRmtRxBus<'d, const EVENTS: usize, const RUNS: usize> {
+        rx: Option<Channel<'d, Async, Rx>>,
+        stream: Option<AsyncRxStreamingTransaction<'d>>,
+        levels: RmtLineLevels,
+        tick_micros: u64,
+        mode: FrameMode,
+        terminal_idle: Duration,
+        initial_mark_required: Option<Duration>,
+        initial_mark_accumulated: Duration,
+        response_mark_delay_override: Option<Duration>,
+        read_idle_mode: RmtRxReadIdleMode,
+        current_idle_threshold_ticks: Option<u16>,
+        decoder: sdi12_waveform::EdgeDecoder<RUNS>,
+        events: heapless::Deque<BusEvent, EVENTS>,
+        trace_events: heapless::Deque<BusEvent, EVENTS>,
+        runs: heapless::Deque<super::EdgeRun, RUNS>,
+        trace_runs: heapless::Deque<super::EdgeRun, RUNS>,
+        debug_stats: EspRmtRxDebugStats,
+        current_capture_stats: EspRmtRxCaptureStats,
+        last_completed_capture_stats: EspRmtRxCaptureStats,
+        last_timeout_capture_stats: EspRmtRxCaptureStats,
+    }
+
+    #[cfg(feature = "async")]
+    impl<'d, const EVENTS: usize, const RUNS: usize> AsyncEspRmtRxBus<'d, EVENTS, RUNS> {
+        pub fn new(rx: Channel<'d, Async, Rx>, levels: RmtLineLevels) -> Self {
+            Self {
+                rx: Some(rx),
+                stream: None,
+                levels,
+                tick_micros: u64::from(RMT_RX_TICK_US),
+                mode: FrameMode::Ascii7E1,
+                terminal_idle: Duration::from_micros(
+                    u64::from(RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS)
+                        .saturating_mul(u64::from(RMT_RX_TICK_US)),
+                ),
+                initial_mark_required: None,
+                initial_mark_accumulated: Duration::zero(),
+                response_mark_delay_override: None,
+                read_idle_mode: RmtRxReadIdleMode::Terminal,
+                current_idle_threshold_ticks: None,
+                decoder: sdi12_waveform::EdgeDecoder::with_initial_state(
+                    FrameMode::Ascii7E1,
+                    LineState::Marking,
+                ),
+                events: heapless::Deque::new(),
+                trace_events: heapless::Deque::new(),
+                runs: heapless::Deque::new(),
+                trace_runs: heapless::Deque::new(),
+                debug_stats: EspRmtRxDebugStats::default(),
+                current_capture_stats: EspRmtRxCaptureStats::default(),
+                last_completed_capture_stats: EspRmtRxCaptureStats::default(),
+                last_timeout_capture_stats: EspRmtRxCaptureStats::default(),
+            }
+        }
+
+        pub fn into_parts(self) -> Channel<'d, Async, Rx> {
+            self.rx
+                .expect("RMT RX channel should be present outside active transactions")
+        }
+
+        pub const fn frame_mode(&self) -> FrameMode {
+            self.mode
+        }
+
+        pub const fn terminal_idle(&self) -> Duration {
+            self.terminal_idle
+        }
+
+        pub fn set_terminal_idle(&mut self, duration: Duration) {
+            self.terminal_idle = duration;
+        }
+
+        pub const fn tick_micros(&self) -> u64 {
+            self.tick_micros
+        }
+
+        pub fn set_tick_micros(&mut self, tick_micros: u64) {
+            self.tick_micros = tick_micros.max(1);
+        }
+
+        pub fn debug_trace_runs(&self) -> impl Iterator<Item = &super::EdgeRun> {
+            self.trace_runs.iter()
+        }
+
+        pub fn debug_trace_events(&self) -> impl Iterator<Item = &BusEvent> {
+            self.trace_events.iter()
+        }
+
+        pub const fn debug_initial_mark_required(&self) -> Option<Duration> {
+            self.initial_mark_required
+        }
+
+        pub const fn debug_initial_mark_accumulated(&self) -> Duration {
+            self.initial_mark_accumulated
+        }
+
+        pub const fn debug_rx_stats(&self) -> EspRmtRxDebugStats {
+            self.debug_stats
+        }
+
+        pub const fn debug_current_capture_stats(&self) -> EspRmtRxCaptureStats {
+            self.current_capture_stats
+        }
+
+        pub const fn debug_last_completed_capture_stats(&self) -> EspRmtRxCaptureStats {
+            self.last_completed_capture_stats
+        }
+
+        pub const fn debug_last_timeout_capture_stats(&self) -> EspRmtRxCaptureStats {
+            self.last_timeout_capture_stats
+        }
+
+        pub fn debug_reset_rx_stats(&mut self) {
+            self.debug_stats = EspRmtRxDebugStats::default();
+            self.current_capture_stats = EspRmtRxCaptureStats::default();
+            self.last_completed_capture_stats = EspRmtRxCaptureStats::default();
+            self.last_timeout_capture_stats = EspRmtRxCaptureStats::default();
+        }
+
+        fn clear_decoded(&mut self) {
+            self.events.clear();
+            self.trace_events.clear();
+            self.runs.clear();
+            self.trace_runs.clear();
+            self.initial_mark_required = None;
+            self.initial_mark_accumulated = Duration::zero();
+            self.response_mark_delay_override = None;
+            self.read_idle_mode = RmtRxReadIdleMode::Terminal;
+            self.reset_decoder();
+        }
+
+        fn clear_decoded_preserving_trace(&mut self) {
+            self.events.clear();
+            self.trace_events.clear();
+            self.runs.clear();
+            self.initial_mark_required = None;
+            self.initial_mark_accumulated = Duration::zero();
+            self.response_mark_delay_override = None;
+            self.read_idle_mode = RmtRxReadIdleMode::Terminal;
+            self.reset_decoder();
+        }
+
+        pub fn require_initial_marking_before_decode(&mut self, duration: Duration) {
+            self.cancel_stream();
+            self.clear_decoded();
+            if duration.as_micros() > 0 {
+                self.initial_mark_required = Some(duration);
+                self.read_idle_mode = RmtRxReadIdleMode::CaptureUntilPayloadStart;
+            }
+        }
+
+        fn reset_decoder(&mut self) {
+            self.decoder =
+                sdi12_waveform::EdgeDecoder::with_initial_state(self.mode, LineState::Marking);
+        }
+
+        fn cancel_stream(&mut self) {
+            if let Some(stream) = self.stream.take() {
+                self.rx = Some(stream.cancel());
+                self.current_idle_threshold_ticks = None;
+                self.debug_stats.stream_cancels = self.debug_stats.stream_cancels.saturating_add(1);
+            }
+        }
+
+        fn abort_stream_capture(&mut self) {
+            self.debug_stats.stream_aborts = self.debug_stats.stream_aborts.saturating_add(1);
+            self.cancel_stream();
+            self.clear_decoded_preserving_trace();
+        }
+
+        fn ensure_stream_started(
+            &mut self,
+            idle_threshold_ticks: u16,
+        ) -> Result<(), EspRmtRxBusError> {
+            if let Some(stream) = self.stream.as_mut() {
+                if self.current_idle_threshold_ticks != Some(idle_threshold_ticks) {
+                    stream.set_idle_threshold(idle_threshold_ticks);
+                    self.current_idle_threshold_ticks = Some(idle_threshold_ticks);
+                    self.debug_stats.threshold_updates =
+                        self.debug_stats.threshold_updates.saturating_add(1);
+                    self.debug_stats.last_idle_threshold_ticks = Some(idle_threshold_ticks);
+                    self.current_capture_stats.threshold_updates = self
+                        .current_capture_stats
+                        .threshold_updates
+                        .saturating_add(1);
+                    self.current_capture_stats.last_idle_threshold_ticks =
+                        Some(idle_threshold_ticks);
+                }
+                return Ok(());
+            }
+            let mut rx = self.rx.take().ok_or(EspRmtRxBusError::ChannelTaken)?;
+            rx.set_idle_threshold(idle_threshold_ticks);
+            self.stream = Some(rx.receive_streaming());
+            self.current_idle_threshold_ticks = Some(idle_threshold_ticks);
+            self.debug_stats.stream_starts = self.debug_stats.stream_starts.saturating_add(1);
+            self.debug_stats.last_idle_threshold_ticks = Some(idle_threshold_ticks);
+            self.current_capture_stats = EspRmtRxCaptureStats {
+                active: true,
+                last_idle_threshold_ticks: Some(idle_threshold_ticks),
+                ..EspRmtRxCaptureStats::default()
+            };
+            Ok(())
+        }
+
+        fn poll_stream_once(
+            &mut self,
+            idle_threshold_ticks: u16,
+        ) -> Result<RxStreamPoll, EspRmtRxBusError> {
+            self.ensure_stream_started(idle_threshold_ticks)?;
+            let mut stream = self.stream.take().ok_or(EspRmtRxBusError::ChannelTaken)?;
+            self.record_hardware_snapshot(stream.debug_snapshot());
+            let poll = match stream.poll_drain(|code| self.feed_pulse_code(code)) {
+                Ok(poll) => poll,
+                Err(error) => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.rx = Some(stream.cancel());
+                    self.current_idle_threshold_ticks = None;
+                    self.reset_decoder();
+                    self.debug_stats.polls_error = self.debug_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.polls_error =
+                        self.current_capture_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                    return Err(error);
+                }
+            };
+            self.finish_stream_poll(stream, poll)
+        }
+
+        async fn wait_stream_once_until(
+            &mut self,
+            idle_threshold_ticks: u16,
+            deadline: Duration,
+        ) -> Result<Option<RxStreamPoll>, EspRmtRxBusError> {
+            self.ensure_stream_started(idle_threshold_ticks)?;
+            let now = Self::instant_now();
+            if now >= deadline {
+                self.debug_stats.timeout_aborts = self.debug_stats.timeout_aborts.saturating_add(1);
+                self.current_capture_stats.active = false;
+                self.last_timeout_capture_stats = self.current_capture_stats;
+                self.abort_stream_capture();
+                return Ok(None);
+            }
+
+            let mut stream = self.stream.take().ok_or(EspRmtRxBusError::ChannelTaken)?;
+            self.record_hardware_snapshot(stream.debug_snapshot());
+            let remaining = deadline.saturating_sub(now);
+            let result = embassy_time::with_timeout(
+                to_embassy_duration(remaining),
+                stream.wait_drain(|code| self.feed_pulse_code(code)),
+            )
+            .await;
+
+            let poll = match result {
+                Ok(Ok(poll)) => poll,
+                Ok(Err(error)) => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.rx = Some(stream.cancel());
+                    self.current_idle_threshold_ticks = None;
+                    self.reset_decoder();
+                    self.debug_stats.polls_error = self.debug_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.polls_error =
+                        self.current_capture_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                    return Err(error);
+                }
+                Err(_) => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.stream = Some(stream);
+                    self.debug_stats.timeout_aborts =
+                        self.debug_stats.timeout_aborts.saturating_add(1);
+                    self.current_capture_stats.active = false;
+                    self.last_timeout_capture_stats = self.current_capture_stats;
+                    self.abort_stream_capture();
+                    return Ok(None);
+                }
+            };
+
+            self.finish_stream_poll(stream, poll).map(Some)
+        }
+
+        fn finish_stream_poll(
+            &mut self,
+            stream: AsyncRxStreamingTransaction<'d>,
+            poll: RxStreamPoll,
+        ) -> Result<RxStreamPoll, EspRmtRxBusError> {
+            match poll {
+                RxStreamPoll::Pending => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_pending =
+                        self.debug_stats.polls_pending.saturating_add(1);
+                    self.current_capture_stats.polls_pending =
+                        self.current_capture_stats.polls_pending.saturating_add(1);
+                    self.stream = Some(stream);
+                }
+                RxStreamPoll::Drained { total } => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_drained =
+                        self.debug_stats.polls_drained.saturating_add(1);
+                    self.debug_stats.last_poll_total = total;
+                    self.current_capture_stats.polls_drained =
+                        self.current_capture_stats.polls_drained.saturating_add(1);
+                    self.current_capture_stats.last_poll_total = total;
+                    self.stream = Some(stream);
+                }
+                RxStreamPoll::End { total } => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_end = self.debug_stats.polls_end.saturating_add(1);
+                    self.debug_stats.last_poll_total = total;
+                    self.current_capture_stats.polls_end =
+                        self.current_capture_stats.polls_end.saturating_add(1);
+                    self.current_capture_stats.last_poll_total = total;
+                    self.feed_terminal_idle()?;
+                    self.reset_decoder();
+                    self.rx = Some(stream.into_channel());
+                    self.current_idle_threshold_ticks = None;
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                }
+                RxStreamPoll::Error { total } => {
+                    self.record_hardware_snapshot(stream.debug_snapshot());
+                    self.debug_stats.polls_error = self.debug_stats.polls_error.saturating_add(1);
+                    self.debug_stats.last_poll_total = total;
+                    self.current_capture_stats.polls_error =
+                        self.current_capture_stats.polls_error.saturating_add(1);
+                    self.current_capture_stats.last_poll_total = total;
+                    self.feed_terminal_idle()?;
+                    self.reset_decoder();
+                    self.rx = Some(stream.into_channel());
+                    self.current_idle_threshold_ticks = None;
+                    self.current_capture_stats.active = false;
+                    self.last_completed_capture_stats = self.current_capture_stats;
+                    return Err(EspRmtRxBusError::Rmt(HalRmtError::ReceiverError));
+                }
+            }
+
+            Ok(poll)
+        }
+
+        fn record_hardware_snapshot(&mut self, snapshot: RxStreamDebugSnapshot) {
+            let hardware = EspRmtRxHardwareStats {
+                stream_completed: snapshot.completed,
+                stream_total: snapshot.total,
+                hw_offset: snapshot.hw_offset,
+                memsize_codes: snapshot.memsize_codes,
+                rx_enabled: snapshot.rx_enabled,
+                mem_owner: snapshot.mem_owner,
+                idle_threshold: snapshot.idle_threshold,
+                raw_end: snapshot.raw_end,
+                raw_error: snapshot.raw_error,
+                raw_threshold: snapshot.raw_threshold,
+            };
+            self.debug_stats.last_hardware = hardware;
+            self.current_capture_stats.last_hardware = hardware;
+        }
+
+        fn feed_pulse_code(&mut self, code: PulseCode) -> Result<(), EspRmtRxBusError> {
+            self.debug_stats.raw_pulse_codes = self.debug_stats.raw_pulse_codes.saturating_add(1);
+            self.current_capture_stats.raw_pulse_codes =
+                self.current_capture_stats.raw_pulse_codes.saturating_add(1);
+            if code.length1() == 0 {
+                return Ok(());
+            }
+            self.feed_half(rmt_half_from_hal(code.level1(), code.length1()))?;
+            if code.length2() == 0 {
+                return Ok(());
+            }
+            self.feed_half(rmt_half_from_hal(code.level2(), code.length2()))
+        }
+
+        fn feed_half(&mut self, half: super::RmtHalfPulse) -> Result<(), EspRmtRxBusError> {
+            self.debug_stats.raw_half_pulses = self.debug_stats.raw_half_pulses.saturating_add(1);
+            self.current_capture_stats.raw_half_pulses =
+                self.current_capture_stats.raw_half_pulses.saturating_add(1);
+            let run = edge_run_from_rmt_half(self.levels, half, self.tick_micros);
+            self.push_trace_run(run);
+            if self.consume_initial_mark_qualifier(run)? {
+                return Ok(());
+            }
+            self.feed_run(run)
+        }
+
+        fn feed_run(&mut self, run: super::EdgeRun) -> Result<(), EspRmtRxBusError> {
+            if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                && run.state == LineState::Spacing
+                && run.duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS
+            {
+                self.read_idle_mode = RmtRxReadIdleMode::Terminal;
+            }
+            self.push_run(run)?;
+            let events = &mut self.events;
+            let trace_events = &mut self.trace_events;
+            self.decoder
+                .feed_run(run.state, run.duration, |event| {
+                    if trace_events.is_full() {
+                        let _ = trace_events.pop_front();
+                    }
+                    let _ = trace_events.push_back(event);
+                    events
+                        .push_back(event)
+                        .map_err(|_| RmtRxBufferError::EventQueueFull)
+                })
+                .map_err(EspRmtRxBusError::from_decode_error)
+        }
+
+        fn consume_initial_mark_qualifier(
+            &mut self,
+            run: super::EdgeRun,
+        ) -> Result<bool, EspRmtRxBusError> {
+            let Some(required) = self.initial_mark_required else {
+                return Ok(false);
+            };
+
+            match run.state {
+                LineState::Marking => {
+                    self.initial_mark_accumulated =
+                        self.initial_mark_accumulated.saturating_add(run.duration);
+                    if self.initial_mark_accumulated >= required {
+                        let qualified_mark =
+                            super::EdgeRun::new(LineState::Marking, self.initial_mark_accumulated);
+                        self.initial_mark_required = None;
+                        self.initial_mark_accumulated = Duration::zero();
+                        self.reset_decoder();
+                        self.feed_run(qualified_mark)?;
+                    }
+                }
+                LineState::Spacing => {
+                    if run.duration < sdi12_bus::BREAK_RECOGNIZE_ALWAYS {
+                        self.initial_mark_required = None;
+                        self.initial_mark_accumulated = Duration::zero();
+                        self.reset_decoder();
+                        self.feed_run(run)?;
+                        return Ok(true);
+                    }
+                    self.initial_mark_accumulated = Duration::zero();
+                }
+            }
+
+            Ok(true)
+        }
+
+        fn feed_terminal_idle(&mut self) -> Result<(), EspRmtRxBusError> {
+            self.debug_stats.terminal_idle_feeds =
+                self.debug_stats.terminal_idle_feeds.saturating_add(1);
+            let terminal_idle = self.terminal_idle_duration();
+            self.response_mark_delay_override = Some(
+                super::response_mark_delay_after_terminal_marking(terminal_idle),
+            );
+            self.push_run(super::EdgeRun::new(LineState::Marking, terminal_idle))?;
+            let events = &mut self.events;
+            let trace_events = &mut self.trace_events;
+            finish_rmt_rx_capture(&mut self.decoder, terminal_idle, |event| {
+                if trace_events.is_full() {
+                    let _ = trace_events.pop_front();
+                }
+                let _ = trace_events.push_back(event);
+                events
+                    .push_back(event)
+                    .map_err(|_| RmtRxBufferError::EventQueueFull)
+            })
+            .map_err(EspRmtRxBusError::from_decode_error)
+        }
+
+        fn push_run(&mut self, run: super::EdgeRun) -> Result<(), EspRmtRxBusError> {
+            if run.duration.as_micros() == 0 {
+                return Ok(());
+            }
+            let minimum = match run.state {
+                LineState::Spacing => sdi12_bus::BREAK_RECOGNIZE_MIN,
+                LineState::Marking => sdi12_bus::MARK_RECOGNIZE_MIN,
+            };
+            if run.duration < minimum {
+                return Ok(());
+            }
+            if let Some(last) = self.runs.back_mut() {
+                if last.state == run.state {
+                    last.duration = last.duration.saturating_add(run.duration);
+                    return Ok(());
+                }
+            }
+            self.runs
+                .push_back(run)
+                .map_err(|_| EspRmtRxBusError::Buffer(RmtRxBufferError::RunQueueFull))
+        }
+
+        fn push_trace_run(&mut self, run: super::EdgeRun) {
+            if run.duration.as_micros() == 0 {
+                return;
+            }
+            if let Some(last) = self.trace_runs.back_mut() {
+                if last.state == run.state {
+                    last.duration = last.duration.saturating_add(run.duration);
+                    return;
+                }
+            }
+            if self.trace_runs.is_full() {
+                let _ = self.trace_runs.pop_front();
+            }
+            let _ = self.trace_runs.push_back(run);
+        }
+
+        fn pop_event(&mut self) -> Option<BusEvent> {
+            self.events.pop_front()
+        }
+
+        fn discard_front_matching_event(&mut self, mut matches: impl FnMut(BusEvent) -> bool) {
+            if let Some(event) = self.events.front().copied() {
+                if matches(event) {
+                    let _ = self.events.pop_front();
+                }
+            }
+        }
+
+        fn pop_run(&mut self, state: LineState) -> Option<Duration> {
+            while let Some(run) = self.runs.pop_front() {
+                if run.state == state {
+                    return Some(run.duration);
+                }
+            }
+            None
+        }
+
+        fn deadline(timeout: Duration) -> Duration {
+            Self::instant_now().saturating_add(timeout)
+        }
+
+        fn instant_now() -> Duration {
+            Duration::from_micros(embassy_time::Instant::now().as_micros())
+        }
+
+        fn byte_read_idle_threshold_ticks(&self, timeout: Duration) -> u16 {
+            match self.read_idle_mode {
+                RmtRxReadIdleMode::Terminal => self.terminal_idle_threshold_ticks(),
+                RmtRxReadIdleMode::CaptureUntilPayloadStart => {
+                    if timeout >= sdi12_bus::IDLE_BEFORE_BREAK_REQUIRED {
+                        RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS
+                    } else {
+                        RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS
+                    }
+                }
+            }
+        }
+
+        fn terminal_idle_threshold_ticks(&self) -> u16 {
+            let configured = self.duration_to_ticks(self.terminal_idle);
+            match self.mode {
+                FrameMode::Binary8N1 | FrameMode::PackedAscii7E1Over8N1 => {
+                    configured.max(RMT_RX_BINARY_TERMINAL_IDLE_THRESHOLD_TICKS)
+                }
+                FrameMode::Ascii7E1 => configured,
+            }
+        }
+
+        fn terminal_idle_duration(&self) -> Duration {
+            self.ticks_to_duration(self.terminal_idle_threshold_ticks())
+        }
+
+        fn ticks_to_duration(&self, ticks: u16) -> Duration {
+            Duration::from_micros(u64::from(ticks).saturating_mul(self.tick_micros))
+        }
+
+        fn duration_to_ticks(&self, duration: Duration) -> u16 {
+            let micros = duration.as_micros();
+            let ticks =
+                micros.saturating_add(self.tick_micros.saturating_sub(1)) / self.tick_micros;
+            ticks.min(u16::MAX as u64) as u16
+        }
+
+        fn read_event_wait_duration(
+            &self,
+            timeout: Duration,
+            idle_allowance: Duration,
+        ) -> Duration {
+            let byte_deadline =
+                sdi12_bus::byte_completion_timeout(timeout).saturating_add(idle_allowance);
+            if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart {
+                duration_max(byte_deadline, RMT_RX_POST_TX_CAPTURE_COMPLETION_MAX)
+            } else {
+                byte_deadline
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> ErrorType for AsyncEspRmtRxBus<'_, EVENTS, RUNS> {
+        type Error = EspRmtRxBusError;
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncSetFrameMode
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            if self.mode != mode {
+                self.cancel_stream();
+                self.mode = mode;
+                self.clear_decoded();
+            }
+            self.decoder.set_frame_mode(mode);
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncReleaseLine
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        async fn release_line(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncDelay for AsyncEspRmtRxBus<'_, EVENTS, RUNS> {
+        async fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+            embassy_time::Timer::after(to_embassy_duration(duration)).await;
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncMonotonicClock
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        async fn now(&mut self) -> Result<Duration, Self::Error> {
+            Ok(Self::instant_now())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncReadByte for AsyncEspRmtRxBus<'_, EVENTS, RUNS> {
+        async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            let deadline = Self::deadline(timeout);
+            loop {
+                let now = Self::instant_now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                match self.read_event(deadline.saturating_sub(now)).await? {
+                    BusEvent::Byte(byte) => return Ok(Some(byte)),
+                    BusEvent::Timeout => return Ok(None),
+                    BusEvent::ParityError => {
+                        return Err(EspRmtRxBusError::Protocol(
+                            sdi12_bus::protocol::Error::ParityError,
+                        ));
+                    }
+                    BusEvent::FramingError => {
+                        return Err(EspRmtRxBusError::Protocol(
+                            sdi12_bus::protocol::Error::FramingError,
+                        ));
+                    }
+                    BusEvent::BusContention => {
+                        return Err(EspRmtRxBusError::Protocol(
+                            sdi12_bus::protocol::Error::BusContention,
+                        ));
+                    }
+                    BusEvent::Break(_) | BusEvent::Idle(_) => {}
+                }
+            }
+        }
+
+        async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            let idle_threshold_ticks = self.byte_read_idle_threshold_ticks(timeout);
+            let idle_allowance = self.ticks_to_duration(idle_threshold_ticks);
+            let payload_start_deadline = Self::deadline(timeout);
+            let deadline = Self::deadline(self.read_event_wait_duration(timeout, idle_allowance));
+            loop {
+                if let Some(event) = self.pop_event() {
+                    if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                        && matches!(event, BusEvent::Idle(_))
+                        && Self::instant_now() < payload_start_deadline
+                    {
+                        continue;
+                    }
+                    return Ok(event);
+                }
+                let Some(poll) = self
+                    .wait_stream_once_until(idle_threshold_ticks, deadline)
+                    .await?
+                else {
+                    return Ok(BusEvent::Timeout);
+                };
+                if let Some(event) = self.pop_event() {
+                    if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                        && matches!(event, BusEvent::Idle(_))
+                        && Self::instant_now() < payload_start_deadline
+                    {
+                        continue;
+                    }
+                    return Ok(event);
+                }
+                if matches!(poll, RxStreamPoll::End { .. }) {
+                    if self.read_idle_mode == RmtRxReadIdleMode::CaptureUntilPayloadStart
+                        && Self::instant_now() < payload_start_deadline
+                    {
+                        continue;
+                    }
+                    return Ok(BusEvent::Timeout);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncFlush for AsyncEspRmtRxBus<'_, EVENTS, RUNS> {
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            if self.stream.is_some() {
+                let _ = self.poll_stream_once(
+                    self.byte_read_idle_threshold_ticks(sdi12_bus::RESPONSE_START_RECEIVE_MAX),
+                );
+            }
+            self.cancel_stream();
+            self.clear_decoded();
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> ArmRxAfterLocalTx
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        fn arm_rx_after_local_tx(&mut self) -> Result<(), Self::Error> {
+            self.require_initial_marking_before_decode(post_tx_initial_mark_qualifier());
+            self.ensure_stream_started(RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS)
+        }
+
+        fn take_response_mark_delay_override(&mut self) -> Option<Duration> {
+            self.response_mark_delay_override.take()
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> PrepareLocalTx for AsyncEspRmtRxBus<'_, EVENTS, RUNS> {
+        fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error> {
+            self.cancel_stream();
+            self.clear_decoded();
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncWaitForEvent
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            self.read_event(timeout).await
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncDetectBreak
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        async fn wait_for_break(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<Duration>, Self::Error> {
+            let deadline = Self::deadline(timeout);
+            loop {
+                if let Some(duration) = self.pop_run(LineState::Spacing) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Break(_)));
+                    return Ok(Some(duration));
+                }
+                let Some(_) = self
+                    .wait_stream_once_until(RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS, deadline)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                if let Some(duration) = self.pop_run(LineState::Spacing) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Break(_)));
+                    return Ok(Some(duration));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<const EVENTS: usize, const RUNS: usize> AsyncDetectIdle
+        for AsyncEspRmtRxBus<'_, EVENTS, RUNS>
+    {
+        async fn wait_for_idle(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<Duration>, Self::Error> {
+            let deadline = Self::deadline(timeout);
+            loop {
+                if let Some(duration) = self.pop_run(LineState::Marking) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Idle(_)));
+                    return Ok(Some(duration));
+                }
+                let Some(_) = self
+                    .wait_stream_once_until(RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS, deadline)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                if let Some(duration) = self.pop_run(LineState::Marking) {
+                    self.discard_front_matching_event(|event| matches!(event, BusEvent::Idle(_)));
+                    return Ok(Some(duration));
+                }
+            }
         }
     }
 
@@ -1127,7 +2925,15 @@ pub mod esp_hal_rmt {
         half_pulses: usize,
         pending_drive: Option<LineState>,
         pending_rx_mode: Option<FrameMode>,
+        deferred_response_mark: Option<DeferredResponseMark>,
         rx_needs_flush: bool,
+        rx_armed_after_tx: bool,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct DeferredResponseMark {
+        started_at: Duration,
+        duration: Duration,
     }
 
     impl<'d, R, const SYMBOLS: usize> EspRmtTxBus<'d, R, SYMBOLS> {
@@ -1147,7 +2953,9 @@ pub mod esp_hal_rmt {
                 half_pulses: 0,
                 pending_drive: None,
                 pending_rx_mode: Some(FrameMode::Ascii7E1),
+                deferred_response_mark: None,
                 rx_needs_flush: false,
+                rx_armed_after_tx: false,
             }
         }
 
@@ -1157,7 +2965,7 @@ pub mod esp_hal_rmt {
             levels: RmtLineLevels,
         ) -> Result<Self, EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
             let mut bus = Self::new_unprimed(tx, inner, levels);
             bus.prime_released()?;
@@ -1202,7 +3010,7 @@ pub mod esp_hal_rmt {
 
         pub fn prime_released(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
             self.flush()?;
             if SYMBOLS < 2 {
@@ -1217,13 +3025,22 @@ pub mod esp_hal_rmt {
             Ok(())
         }
 
-        pub fn prepare_rx_after_local_tx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        pub fn finish_local_tx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
         where
-            R: Flush + SetFrameMode,
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
+            self.materialize_deferred_response_mark()?;
             if self.half_pulses > 0 {
                 self.flush()?;
             }
+            Ok(())
+        }
+
+        pub fn prepare_rx_after_local_tx(&mut self) -> Result<Duration, EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
+        {
+            self.finish_local_tx()?;
             if let Some(mode) = self.pending_rx_mode.take() {
                 self.inner
                     .set_frame_mode(mode)
@@ -1231,15 +3048,55 @@ pub mod esp_hal_rmt {
             }
             if self.rx_needs_flush {
                 self.inner.flush().map_err(EspRmtTxBusError::Inner)?;
+                self.inner
+                    .arm_rx_after_local_tx()
+                    .map_err(EspRmtTxBusError::Inner)?;
                 self.rx_needs_flush = false;
             }
-            Ok(())
+            Ok(Duration::zero())
         }
 
         fn begin_local_tx_if_prepared(&mut self) {
-            if self.half_pulses == 0 && !self.rx_needs_flush {
+            if self.half_pulses == 0
+                && self.deferred_response_mark.is_none()
+                && !self.rx_needs_flush
+            {
                 self.expected_echo.clear();
             }
+        }
+
+        fn defer_response_mark(
+            &mut self,
+            duration: Duration,
+        ) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: MonotonicClock,
+        {
+            self.begin_local_tx_if_prepared();
+            self.deferred_response_mark = Some(DeferredResponseMark {
+                started_at: self.inner.now().map_err(EspRmtTxBusError::Inner)?,
+                duration,
+            });
+            Ok(())
+        }
+
+        fn materialize_deferred_response_mark(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: MonotonicClock,
+        {
+            let Some(mark) = self.deferred_response_mark.take() else {
+                return Ok(());
+            };
+            let now = self.inner.now().map_err(EspRmtTxBusError::Inner)?;
+            let elapsed = now.saturating_sub(mark.started_at);
+            let remaining = mark.duration.saturating_sub(elapsed);
+            if remaining.as_micros() == 0 {
+                return Ok(());
+            }
+
+            self.pending_drive = Some(LineState::Marking);
+            self.append_pending_state(remaining)?;
+            Ok(())
         }
 
         fn append_pending_state(
@@ -1266,8 +3123,9 @@ pub mod esp_hal_rmt {
             duration: Duration,
         ) -> Result<bool, EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
+            self.materialize_deferred_response_mark()?;
             if self.pending_drive.is_none() {
                 return Ok(false);
             }
@@ -1301,8 +3159,9 @@ pub mod esp_hal_rmt {
 
         fn append_byte(&mut self, byte: u8) -> Result<(), EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: MonotonicClock,
         {
+            self.materialize_deferred_response_mark()?;
             self.begin_local_tx_if_prepared();
             self.pending_drive = None;
             let mut encoder =
@@ -1315,7 +3174,7 @@ pub mod esp_hal_rmt {
 
         fn append_byte_or_flush(&mut self, byte: u8) -> Result<(), EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
             match self.append_byte(byte) {
                 Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
@@ -1331,6 +3190,7 @@ pub mod esp_hal_rmt {
         fn reset_tx_buffer(&mut self) {
             self.half_pulses = 0;
             self.pending_drive = None;
+            self.deferred_response_mark = None;
             for symbol in self.symbols.iter_mut() {
                 *symbol = RmtSymbol::END;
             }
@@ -1344,8 +3204,12 @@ pub mod esp_hal_rmt {
             symbol_count: usize,
         ) -> Result<(), EspRmtTxBusError<R::Error>>
         where
-            R: ErrorType,
+            R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
+            self.inner
+                .prepare_for_local_tx()
+                .map_err(EspRmtTxBusError::Inner)?;
+            self.rx_armed_after_tx = false;
             let tx = self.tx.take().ok_or(EspRmtTxBusError::ChannelTaken)?;
             let transaction = match tx.transmit(&self.pulse_codes[..symbol_count]) {
                 Ok(transaction) => transaction,
@@ -1357,10 +3221,12 @@ pub mod esp_hal_rmt {
 
             match transaction.wait() {
                 Ok(tx) => {
-                    self.expected_echo
-                        .record_symbols(self.levels, &self.symbols[..symbol_count]);
                     self.tx = Some(tx);
                     self.rx_needs_flush = true;
+                    let arm_result = self.arm_inner_after_completed_tx();
+                    self.expected_echo
+                        .record_symbols(self.levels, &self.symbols[..symbol_count]);
+                    arm_result?;
                     Ok(())
                 }
                 Err((error, tx)) => {
@@ -1368,6 +3234,23 @@ pub mod esp_hal_rmt {
                     Err(EspRmtTxBusError::Rmt(error))
                 }
             }
+        }
+
+        fn arm_inner_after_completed_tx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx + SetFrameMode,
+        {
+            if let Some(mode) = self.pending_rx_mode.take() {
+                self.inner
+                    .set_frame_mode(mode)
+                    .map_err(EspRmtTxBusError::Inner)?;
+            }
+            self.inner
+                .arm_rx_after_local_tx()
+                .map_err(EspRmtTxBusError::Inner)?;
+            self.rx_needs_flush = false;
+            self.rx_armed_after_tx = true;
+            Ok(())
         }
     }
 
@@ -1380,11 +3263,26 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> SetFrameMode for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ErrorType,
+        R: ArmRxAfterLocalTx + SetFrameMode,
     {
         fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            let changed = self.mode != mode;
             self.mode = mode;
-            self.pending_rx_mode = Some(mode);
+            if self.half_pulses == 0 {
+                if changed {
+                    self.inner
+                        .set_frame_mode(mode)
+                        .map_err(EspRmtTxBusError::Inner)?;
+                    self.inner
+                        .arm_rx_after_local_tx()
+                        .map_err(EspRmtTxBusError::Inner)?;
+                    self.rx_needs_flush = false;
+                    self.rx_armed_after_tx = true;
+                }
+                self.pending_rx_mode = None;
+            } else {
+                self.pending_rx_mode = Some(mode);
+            }
             Ok(())
         }
     }
@@ -1401,19 +3299,28 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> ReleaseLine for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ReleaseLine + Flush + SetFrameMode,
+        R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + ReleaseLine + SetFrameMode,
     {
         fn release_line(&mut self) -> Result<(), Self::Error> {
-            self.prepare_rx_after_local_tx()?;
+            self.finish_local_tx()?;
             self.inner.release_line().map_err(EspRmtTxBusError::Inner)
         }
     }
 
     impl<R, const SYMBOLS: usize> Delay for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: Delay,
+        R: ArmRxAfterLocalTx + Delay + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
     {
-        fn delay(&mut self, duration: Duration) -> Result<(), Self::Error> {
+        fn delay(&mut self, mut duration: Duration) -> Result<(), Self::Error> {
+            if self.pending_drive == Some(LineState::Marking)
+                && duration == sdi12_bus::MARK_BEFORE_RESPONSE
+            {
+                if let Some(adjusted) = self.inner.take_response_mark_delay_override() {
+                    duration = adjusted.min(duration);
+                }
+                return self.defer_response_mark(duration);
+            }
+
             match self.append_pending_state_chunked(duration) {
                 Ok(true) => Ok(()),
                 Err(error) => Err(error),
@@ -1433,7 +3340,7 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> WriteByte for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ErrorType,
+        R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
     {
         fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
             self.append_byte_or_flush(byte)
@@ -1442,28 +3349,31 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> ReadByte for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ReadByte + Flush + SetFrameMode,
+        R: ArmRxAfterLocalTx + PrepareLocalTx + ReadByte + Flush + MonotonicClock + SetFrameMode,
     {
         fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
-            self.prepare_rx_after_local_tx()?;
+            let elapsed = self.prepare_rx_after_local_tx()?;
+            self.rx_armed_after_tx = false;
             self.inner
-                .read_byte(timeout)
+                .read_byte(timeout.saturating_sub(elapsed))
                 .map_err(EspRmtTxBusError::Inner)
         }
 
         fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
-            self.prepare_rx_after_local_tx()?;
+            let elapsed = self.prepare_rx_after_local_tx()?;
+            self.rx_armed_after_tx = false;
             self.inner
-                .read_event(timeout)
+                .read_event(timeout.saturating_sub(elapsed))
                 .map_err(EspRmtTxBusError::Inner)
         }
     }
 
     impl<R, const SYMBOLS: usize> Flush for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: ErrorType,
+        R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
     {
         fn flush(&mut self) -> Result<(), Self::Error> {
+            self.materialize_deferred_response_mark()?;
             if self.half_pulses == 0 {
                 Ok(())
             } else {
@@ -1485,36 +3395,41 @@ pub mod esp_hal_rmt {
 
     impl<R, const SYMBOLS: usize> DetectBreak for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: DetectBreak + Flush + SetFrameMode,
+        R: ArmRxAfterLocalTx + DetectBreak + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
     {
         fn wait_for_break(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
-            self.prepare_rx_after_local_tx()?;
+            let elapsed = self.prepare_rx_after_local_tx()?;
             self.inner
-                .wait_for_break(timeout)
+                .wait_for_break(timeout.saturating_sub(elapsed))
                 .map_err(EspRmtTxBusError::Inner)
         }
     }
 
     impl<R, const SYMBOLS: usize> DetectIdle for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: DetectIdle + Flush + SetFrameMode,
+        R: ArmRxAfterLocalTx + DetectIdle + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
     {
         fn wait_for_idle(&mut self, timeout: Duration) -> Result<Option<Duration>, Self::Error> {
-            self.prepare_rx_after_local_tx()?;
+            let elapsed = self.prepare_rx_after_local_tx()?;
             self.inner
-                .wait_for_idle(timeout)
+                .wait_for_idle(timeout.saturating_sub(elapsed))
                 .map_err(EspRmtTxBusError::Inner)
         }
     }
 
     impl<R, const SYMBOLS: usize> WaitForEvent for EspRmtTxBus<'_, R, SYMBOLS>
     where
-        R: WaitForEvent + Flush + SetFrameMode,
+        R: ArmRxAfterLocalTx
+            + WaitForEvent
+            + Flush
+            + MonotonicClock
+            + PrepareLocalTx
+            + SetFrameMode,
     {
         fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
-            self.prepare_rx_after_local_tx()?;
+            let elapsed = self.prepare_rx_after_local_tx()?;
             self.inner
-                .wait_for_event(timeout)
+                .wait_for_event(timeout.saturating_sub(elapsed))
                 .map_err(EspRmtTxBusError::Inner)
         }
     }
@@ -1533,6 +3448,40 @@ pub mod esp_hal_rmt {
         duration.as_micros()
     }
 
+    fn duration_min(a: Duration, b: Duration) -> Duration {
+        if a <= b { a } else { b }
+    }
+
+    fn duration_max(a: Duration, b: Duration) -> Duration {
+        if a >= b { a } else { b }
+    }
+
+    #[cfg(feature = "async")]
+    const fn to_embassy_duration(duration: Duration) -> embassy_time::Duration {
+        embassy_time::Duration::from_micros(duration.as_micros())
+    }
+
+    fn post_tx_initial_mark_qualifier() -> Duration {
+        // This guard is an adapter deglitch window, not a protocol assertion
+        // that the recorder observed the sensor's entire mark-before-response
+        // interval. On a real MCU the RX path may arm after local TX has
+        // completed but after part of that marking interval has already
+        // elapsed. Requiring a stable multi-bit mark avoids decoding local
+        // turnaround chatter without discarding an otherwise valid response.
+        Duration::from_micros(5_000)
+    }
+
+    fn rmt_half_from_hal(level: Level, ticks: u16) -> super::RmtHalfPulse {
+        super::RmtHalfPulse::new(rmt_level_from_hal(level), ticks)
+    }
+
+    fn rmt_level_from_hal(level: Level) -> RmtLevel {
+        match level {
+            Level::Low => RmtLevel::Low,
+            Level::High => RmtLevel::High,
+        }
+    }
+
     /// Push-pull single-driver TX configuration for line probes and standalone
     /// waveform captures. Shared SDI-12 buses should use
     /// [`tx_open_drain_channel_config`] so released marking is not an active
@@ -1544,6 +3493,7 @@ pub mod esp_hal_rmt {
     pub fn tx_push_pull_probe_channel_config() -> TxChannelConfig {
         TxChannelConfig::default()
             .with_clk_divider(1)
+            .with_memsize(RMT_TX_STREAMING_MEMORY_BLOCKS)
             .with_idle_output(false)
             .with_carrier_modulation(false)
     }
@@ -1551,6 +3501,7 @@ pub mod esp_hal_rmt {
     pub fn tx_open_drain_channel_config() -> TxChannelConfig {
         TxChannelConfig::default()
             .with_clk_divider(1)
+            .with_memsize(RMT_TX_STREAMING_MEMORY_BLOCKS)
             .with_idle_output_level(Level::High)
             .with_idle_output(true)
             .with_carrier_modulation(false)
@@ -1560,6 +3511,18 @@ pub mod esp_hal_rmt {
         RxChannelConfig::default()
             .with_clk_divider(1)
             .with_idle_threshold(ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS)
+    }
+
+    pub fn rx_streaming_channel_config(
+        idle_threshold_ticks: u16,
+        rx_threshold_codes: u16,
+    ) -> RxChannelConfig {
+        RxChannelConfig::default()
+            .with_clk_divider(RMT_RX_TICK_US as u8)
+            .with_filter_threshold(RMT_RX_FILTER_THRESHOLD_TICKS)
+            .with_idle_threshold(idle_threshold_ticks)
+            .with_memsize(RMT_RX_STREAMING_MEMORY_BLOCKS)
+            .with_rx_threshold(rx_threshold_codes)
     }
 
     pub fn recorder_break_and_mark_pulses(
@@ -2103,7 +4066,48 @@ mod frame_mode_tests {
         assert_eq!(ESP_RMT_TICK_US, 1);
         assert_eq!(ESP_RMT_RECORDER_BREAK_TICKS, 12_500);
         assert_eq!(ESP_RMT_MARK_BEFORE_COMMAND_TICKS, 8_330);
+        assert_eq!(ESP_RMT_SENSOR_RESPONSE_MARK_TICKS, 8_330);
         assert_eq!(ESP_RMT_BREAK_RECOGNIZE_ALWAYS_TICKS, 12_000);
+
+        let ascii_terminal_us =
+            u64::from(ESP_RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS) * u64::from(ESP_RMT_RX_TICK_US);
+        assert!(ascii_terminal_us > 6 * sdi12_bus::BIT_TIME_US);
+        assert!(
+            ascii_terminal_us + u64::from(ESP_RMT_SENSOR_RESPONSE_MARK_TICKS)
+                < sdi12_bus::RESPONSE_START_MAX.as_micros()
+        );
+
+        let response_start_us = u64::from(ESP_RMT_RX_RESPONSE_START_IDLE_THRESHOLD_TICKS)
+            * u64::from(ESP_RMT_RX_TICK_US);
+        assert!(response_start_us >= sdi12_bus::RESPONSE_START_RECEIVE_MAX.as_micros());
+        assert!(
+            response_start_us
+                <= sdi12_bus::RESPONSE_START_RECEIVE_MAX
+                    .as_micros()
+                    .saturating_add(u64::from(ESP_RMT_RX_TICK_US) * 100)
+        );
+
+        let binary_terminal_us = u64::from(ESP_RMT_RX_BINARY_TERMINAL_IDLE_THRESHOLD_TICKS)
+            * u64::from(ESP_RMT_RX_TICK_US);
+        assert!(binary_terminal_us > 9 * sdi12_bus::BIT_TIME_US);
+    }
+
+    #[test]
+    fn response_mark_delay_credits_observed_post_stop_marking() {
+        let terminal_marking = sdi12_bus::Duration::from_micros(
+            u64::from(ESP_RMT_RX_TERMINAL_IDLE_THRESHOLD_TICKS) * u64::from(ESP_RMT_RX_TICK_US),
+        );
+
+        let delay = response_mark_delay_after_terminal_marking(terminal_marking);
+
+        assert_eq!(
+            delay,
+            sdi12_bus::MARK_BEFORE_RESPONSE.saturating_sub(
+                terminal_marking
+                    .saturating_sub(sdi12_bus::Duration::from_micros(sdi12_bus::BIT_TIME_US))
+            )
+        );
+        assert!(delay < sdi12_bus::MARK_BEFORE_RESPONSE);
     }
 
     #[test]

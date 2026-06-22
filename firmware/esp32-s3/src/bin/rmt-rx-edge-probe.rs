@@ -16,7 +16,7 @@ mod firmware {
     };
     use esp_println::println;
     use sdi12_adapter_esp::{
-        EdgeDecoder, RmtHalfPulse, RmtLevel, RmtLineLevels, edge_run_from_rmt_half,
+        EdgeDecoder, RmtHalfPulse, RmtLevel, RmtLineLevels, edge_run_from_rmt_half, esp_hal_rmt,
         feed_rmt_half_to_edge_decoder, finish_rmt_rx_capture,
     };
     use sdi12_bus::{BusEvent, FrameMode, LineState};
@@ -25,7 +25,7 @@ mod firmware {
     const RMT_RX_CHANNEL: &str = "RMT4";
     const ESP_RMT_TICK_MHZ: u32 = 1;
     const RMT_TICK_US: u64 = 1;
-    const RMT_RX_IDLE_TICKS: u16 = 20_000;
+    const RMT_RX_IDLE_TICKS: u16 = esp_hal_rmt::RMT_RX_CAPTURE_IDLE_THRESHOLD_TICKS;
     const RMT_RX_FILTER_TICKS: u8 = 4;
     const RMT_RX_MEM_BLOCKS: u8 = 4;
     const CAPTURE_CODES: usize = 256;
@@ -79,6 +79,7 @@ mod firmware {
                     rx = channel;
                     println!("RMT RX capture complete: pulse_codes={}", count);
                     print_raw_capture(&capture, count);
+                    print_slots_after_count(&capture, count);
                     decode_capture(FrameMode::Ascii7E1, "ascii-7e1", &capture, count);
                     decode_capture(FrameMode::Binary8N1, "binary-8n1", &capture, count);
                 }
@@ -116,6 +117,27 @@ mod firmware {
             half_index += 1;
         }
         println!("RMT RX raw halves={}", half_index);
+    }
+
+    fn print_slots_after_count(capture: &[PulseCode], count: usize) {
+        let start = count.saturating_sub(2);
+        let end = capture.len().min(count.saturating_add(8));
+        println!(
+            "RMT RX slot window around returned count: start={} end={} count={}",
+            start, end, count
+        );
+        for (index, code) in capture.iter().enumerate().take(end).skip(start) {
+            println!(
+                "slot {}{}: raw=0x{:08x} l1={} len1={} l2={} len2={}",
+                index,
+                if index == count { " <- count" } else { "" },
+                u32::from(*code),
+                level_label(code.level1()),
+                code.length1(),
+                level_label(code.level2()),
+                code.length2()
+            );
+        }
     }
 
     fn print_half(index: usize, level: Level, ticks: u16) {
