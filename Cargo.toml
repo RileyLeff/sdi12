@@ -79,3 +79,6 @@ sdi12-bringup = { path = "crates/sdi12-bringup", version = "0.1.0", default-feat
 [workspace.dependencies.embassy-rp]
 version = "0.10.0"
 default-features = false
+
+[patch.crates-io]
+esp-hal = { path = "third_party/esp-hal-1.1.1" }

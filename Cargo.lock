@@ -978,8 +978,6 @@ dependencies = [
 [[package]]
 name = "esp-hal"
 version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bfcf2a0842903717f4663f6a08512c32b0f6b2d7fb7db3c8a6895d2e6d49f72"
 dependencies = [
  "bitfield 0.19.4",
  "bitflags 2.12.1",
@@ -2300,6 +2298,7 @@ dependencies = [
 name = "sdi12-adapter-esp"
 version = "0.1.0"
 dependencies = [
+ "embassy-time",
  "esp-hal",
  "heapless 0.9.3",
  "sdi12-adapter-gpio",
