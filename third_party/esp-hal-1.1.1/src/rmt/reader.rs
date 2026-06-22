@@ -1,7 +1,15 @@
 #[cfg(place_rmt_driver_in_ram)]
 use procmacros::ram;
 
-use super::{DynChannelAccess, Error, PulseCode, Rx};
+use super::{
+    DynChannelAccess,
+    Error,
+    PulseCode,
+    Rx,
+    stream_reader_math::{
+        StreamReadStop, count_until_hw_offset, final_count_until_stop, ring_index,
+    },
+};
 
 #[derive(Debug, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -89,7 +97,7 @@ impl RmtReader {
                     || !property!("rmt.has_rx_wrap") && (hw_offset == 0 || hw_offset == memsize)
                     || max_count > 0 && unsafe {
                         ram_start
-                            .add((offset + max_count - 1) % memsize)
+                            .add(ring_index(offset, max_count - 1, memsize))
                             .read_volatile()
                     }
                     .is_end_marker()
@@ -135,7 +143,7 @@ impl RmtReader {
         // If `count < max_count` or if `final_` is set, the new offset will not
         // be used again since further calls will immediately return due to
         // `self.state != Active`.
-        self.offset = ((offset + count) % memsize) as u16;
+        self.offset = ring_index(offset, count, memsize) as u16;
         self.total += count;
 
         // The panic can never trigger since count <= data.len()!
@@ -150,11 +158,6 @@ impl RmtReader {
         }
         debug_assert!((self.offset as usize) < memsize);
     }
-}
-
-#[cfg_attr(place_rmt_driver_in_ram, ram)]
-fn count_until_hw_offset(offset: usize, hw_offset: usize, memsize: usize) -> usize {
-    (if offset <= hw_offset { 0 } else { memsize }) + hw_offset - offset
 }
 
 impl RmtStreamReader {
@@ -188,7 +191,7 @@ impl RmtStreamReader {
         };
 
         for count in 0..max_count {
-            let index = (offset + count) % memsize;
+            let index = ring_index(offset, count, memsize);
             let code = unsafe { ram_start.add(index).read_volatile() };
             if let Err(error) = emit(code) {
                 self.state = ReaderState::Error(Error::ReceiverError);
@@ -197,7 +200,7 @@ impl RmtStreamReader {
             self.total += 1;
         }
 
-        self.offset = ((offset + max_count) % memsize) as u16;
+        self.offset = ring_index(offset, max_count, memsize) as u16;
         if final_ {
             self.state = ReaderState::Done;
         }
@@ -213,16 +216,14 @@ fn final_count_until_end_marker(
     offset: usize,
     memsize: usize,
 ) -> Option<usize> {
-    for count in 0..memsize {
-        let index = (offset + count) % memsize;
+    final_count_until_stop(offset, memsize, |index| {
         let code = unsafe { ram_start.add(index).read_volatile() };
         if code.length1() == 0 {
-            return Some(count);
+            StreamReadStop::BeforeCurrentSlot
+        } else if code.is_end_marker() {
+            StreamReadStop::AfterCurrentSlot
+        } else {
+            StreamReadStop::Continue
         }
-        if code.is_end_marker() {
-            return Some(count + 1);
-        }
-    }
-
-    None
+    })
 }

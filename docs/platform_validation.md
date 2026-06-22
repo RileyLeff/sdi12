@@ -579,6 +579,7 @@ Resume criteria:
   TX or receive-boundary code; it is now a smoke-passed recorder path.
 - Keep the streaming RMT RX paths in the bench regression set when changing ESP
   RMT code. The final-pulse-code loss is resolved by the repo-local streaming
-  HAL path, but that HAL patch still needs upstream-quality review, host tests
-  around wrap/end/error behavior, and repeat hardware evidence after substantial
-  receive-lifecycle changes.
+  HAL path, and host tests now cover the pure hardware-offset, wraparound, and
+  terminal end-marker accounting. The HAL patch still needs upstream-quality
+  review of target-only interrupt status/debug behavior and repeat hardware
+  evidence after substantial receive-lifecycle changes.

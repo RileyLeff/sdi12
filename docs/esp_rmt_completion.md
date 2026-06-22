@@ -78,9 +78,12 @@ harness:
 4. Keep host tests and ESP32-S3 target builds green for the adapter and firmware
    binaries.
 5. Keep streaming RMT-RX in the regression set. Status: promoted after June 22,
-   2026 probes and full blocking/async recorder/sensor smokes. Remaining work
-   is upstream-quality review and host coverage for the local HAL streaming
-   transaction, not basic owned-board protocol viability.
+   2026 probes and full blocking/async recorder/sensor smokes. Host tests now
+   exercise the pure HAL reader accounting for hardware-offset windows,
+   wraparound, and terminal end-marker discovery. Remaining work is
+   upstream-quality review of the local HAL streaming transaction, especially
+   the target-only interrupt status and debug-snapshot behavior, not basic
+   owned-board protocol viability.
 6. Keep this document, the adapter capability matrix, and platform validation
    notes aligned with the measured status.
 

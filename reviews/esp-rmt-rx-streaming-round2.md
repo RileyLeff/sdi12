@@ -288,11 +288,16 @@ work locally:
 - full RMT/RMT recorder/sensor protocol smoke passed repeatedly;
 - existing RMT-TX/GPIO-RX and RMT-TX/UART-RX paths still pass.
 
-This does not complete the full RMT-RX goal yet. Remaining work:
+This completes the local owned-board RMT-RX protocol viability target and adds
+host coverage for the final-byte accounting bug class. Remaining work before an
+upstream or broadly portable ESP claim:
 
-- add host tests directly around chunked streaming drains, wraparound,
-  threshold/end/error status, and debug snapshot behavior in the local HAL
-  patch where possible;
+- keep the runnable host tests around hardware-offset windows, wraparound, and
+  terminal end-marker discovery in the local HAL reader math;
+- review threshold/end/error interrupt status and debug-snapshot behavior at the
+  HAL boundary. Those paths are register-backed and were covered here by
+  ESP32-S3 target builds plus owned-board smoke rather than a fake host register
+  model;
 - update public docs and capability matrices to describe the local `esp-hal`
   patch, chip-specific ESP32-S3 assumptions, and upstreamable API shape;
 - run review after the implementation/docs are organized into coherent commits.

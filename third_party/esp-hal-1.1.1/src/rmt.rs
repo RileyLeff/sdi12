@@ -235,6 +235,7 @@ use crate::{
 
 mod reader;
 use reader::{ReaderState, RmtReader, RmtStreamReader};
+mod stream_reader_math;
 mod writer;
 use writer::{RmtWriter, WriterState};
 
