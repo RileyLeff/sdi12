@@ -71,10 +71,12 @@ pub const MARK_RECOGNIZE_MIN: Duration = Duration::from_micros(
         .saturating_sub(TIMING_TOLERANCE_US),
 );
 pub const MARK_BEFORE_RESPONSE: Duration = Duration::from_micros(8_330);
-// Generation is intentionally roomier than the spec minimum. GPIO bitbang
-// backends can lose usable mark time to interrupt and direction-switch jitter,
-// while longer marking remains compliant and interoperable.
+// Recorder command marking is intentionally roomier than the spec minimum.
+// GPIO bitbang backends can lose usable mark time to interrupt and
+// direction-switch jitter, while longer marking remains compliant.
 pub const RECORDER_FLOWCHART_MARK_BEFORE_COMMAND: Duration = Duration::from_millis(12);
+// Conservative responder marking duration for board-specific adapters that
+// choose extra margin over the minimum response-start budget.
 pub const SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE: Duration = Duration::from_millis(9);
 pub const SENSOR_WAKE_MAX: Duration = Duration::from_millis(100);
 pub const RESPONSE_START_MAX: Duration = Duration::from_millis(15);
@@ -431,7 +433,7 @@ pub trait BlockingBus:
 
     fn mark_before_response(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking)?;
-        self.delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE)
+        self.delay(MARK_BEFORE_RESPONSE)
     }
 
     fn write_all(&mut self, mode: FrameMode, bytes: &[u8]) -> Result<(), Self::Error> {
@@ -554,7 +556,7 @@ pub trait AsyncBus:
 
     async fn mark_before_response(&mut self) -> Result<(), Self::Error> {
         self.drive_line(LineState::Marking).await?;
-        self.delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE).await
+        self.delay(MARK_BEFORE_RESPONSE).await
     }
 
     async fn write_all(&mut self, mode: FrameMode, bytes: &[u8]) -> Result<(), Self::Error> {
@@ -645,6 +647,7 @@ pub mod fake {
     pub enum ReadOp {
         Byte(u8),
         ByteAfter(Duration, u8),
+        Idle(Duration),
         Timeout,
         ParityError,
         FramingError,
@@ -797,6 +800,16 @@ pub mod fake {
                         Ok(Some(byte))
                     }
                 }
+                Some(ReadOp::Idle(duration)) => {
+                    if duration > timeout {
+                        self.advance_time(timeout);
+                        self.reads
+                            .push_front(ReadOp::Idle(duration.saturating_sub(timeout)));
+                    } else {
+                        self.advance_time(duration);
+                    }
+                    Ok(None)
+                }
                 Some(
                     ReadOp::Timeout
                     | ReadOp::ParityError
@@ -823,6 +836,17 @@ pub mod fake {
                     } else {
                         self.advance_time(delay);
                         Ok(BusEvent::Byte(byte))
+                    }
+                }
+                Some(ReadOp::Idle(duration)) => {
+                    if duration > timeout {
+                        self.advance_time(timeout);
+                        self.reads
+                            .push_front(ReadOp::Idle(duration.saturating_sub(timeout)));
+                        Ok(BusEvent::Timeout)
+                    } else {
+                        self.advance_time(duration);
+                        Ok(BusEvent::Idle(duration))
                     }
                 }
                 Some(ReadOp::ParityError) => Ok(BusEvent::ParityError),
@@ -1008,7 +1032,7 @@ mod tests {
                 WriteOp::Drive(LineState::Marking),
                 WriteOp::Delay(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND),
                 WriteOp::Drive(LineState::Marking),
-                WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE),
+                WriteOp::Delay(MARK_BEFORE_RESPONSE),
             ]
         );
         assert!(RECORDER_FLOWCHART_MARK_BEFORE_COMMAND >= MARK_BEFORE_COMMAND);

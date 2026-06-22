@@ -14,8 +14,8 @@ extern crate std;
 use heapless::Vec;
 use sdi12_bus::{
     BIT_TIME_US, BREAK_RECOGNIZE_ALWAYS, BusEvent, Duration, FrameMode, IDLE_BEFORE_BREAK_REQUIRED,
-    LineState, MARK_BEFORE_COMMAND, RECORDER_FLOWCHART_BREAK,
-    RECORDER_FLOWCHART_MARK_BEFORE_COMMAND, SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE,
+    LineState, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE, RECORDER_FLOWCHART_BREAK,
+    RECORDER_FLOWCHART_MARK_BEFORE_COMMAND,
 };
 
 const START_TIME_TOLERANCE_US: u64 = BIT_TIME_US / 4;
@@ -219,11 +219,7 @@ pub fn encode_sensor_response<S>(
 where
     S: TimedRunSink,
 {
-    append_state(
-        sink,
-        LineState::Marking,
-        SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE,
-    )?;
+    append_state(sink, LineState::Marking, MARK_BEFORE_RESPONSE)?;
     append_bytes(sink, mode, response)
 }
 
@@ -244,6 +240,8 @@ enum AbsenceKind {
 pub struct EdgeDecoder<const RUNS: usize> {
     mode: FrameMode,
     runs: Vec<TimedRun, RUNS>,
+    runs_start_us: u64,
+    runs_previous_state: LineState,
     cursor_us: u64,
     current_state: LineState,
     current_run_start_us: u64,
@@ -261,6 +259,8 @@ impl<const RUNS: usize> EdgeDecoder<RUNS> {
         Self {
             mode,
             runs: Vec::new(),
+            runs_start_us: 0,
+            runs_previous_state: LineState::Marking,
             cursor_us: 0,
             current_state: initial_state,
             current_run_start_us: 0,
@@ -292,6 +292,10 @@ impl<const RUNS: usize> EdgeDecoder<RUNS> {
 
     pub fn runs(&self) -> &[TimedRun] {
         self.runs.as_slice()
+    }
+
+    pub const fn retained_run_window_start(&self) -> Duration {
+        Duration::from_micros(self.runs_start_us)
     }
 
     pub fn decode_runs<E>(
@@ -434,8 +438,8 @@ impl<const RUNS: usize> EdgeDecoder<RUNS> {
         available_until_us: u64,
         emit: &mut impl FnMut(BusEvent) -> Result<(), E>,
     ) -> Result<(), EdgeDecodeError<E>> {
-        let mut cursor = 0u64;
-        let mut previous = LineState::Marking;
+        let mut cursor = self.runs_start_us;
+        let mut previous = self.runs_previous_state;
         let mut starts = Vec::<u64, RUNS>::new();
         for run in self.runs.iter() {
             let run_start = cursor;
@@ -466,6 +470,7 @@ impl<const RUNS: usize> EdgeDecoder<RUNS> {
                 self.next_frame_start_us = frame_end;
             }
         }
+        self.compact_decoded_history();
         Ok(())
     }
 
@@ -505,6 +510,46 @@ impl<const RUNS: usize> EdgeDecoder<RUNS> {
 
         Some(BusEvent::Byte(byte))
     }
+
+    fn compact_decoded_history(&mut self) {
+        let safe_before_us = self
+            .next_frame_start_us
+            .saturating_sub(START_TIME_TOLERANCE_US);
+        if safe_before_us <= self.runs_start_us {
+            return;
+        }
+
+        let mut cursor = self.runs_start_us;
+        let mut removed = 0usize;
+        let mut previous_state = self.runs_previous_state;
+
+        for run in self.runs.iter() {
+            let run_end = cursor.saturating_add(run.duration.as_micros());
+            if run_end > safe_before_us {
+                break;
+            }
+            previous_state = run.state;
+            cursor = run_end;
+            removed += 1;
+        }
+
+        for _ in 0..removed {
+            let _ = self.runs.remove(0);
+        }
+
+        if let Some(first) = self.runs.first_mut() {
+            let first_end = cursor.saturating_add(first.duration.as_micros());
+            if cursor < safe_before_us && safe_before_us < first_end {
+                first.duration = Duration::from_micros(first_end.saturating_sub(safe_before_us));
+                self.runs_start_us = safe_before_us;
+                self.runs_previous_state = first.state;
+                return;
+            }
+        }
+
+        self.runs_start_us = cursor;
+        self.runs_previous_state = previous_state;
+    }
 }
 
 fn sample_bit<const RUNS: usize>(
@@ -526,7 +571,11 @@ fn sample_state_at<const RUNS: usize>(
     decoder: &EdgeDecoder<RUNS>,
     sample_at: u64,
 ) -> Option<LineState> {
-    let mut cursor = 0u64;
+    if sample_at < decoder.runs_start_us {
+        return None;
+    }
+
+    let mut cursor = decoder.runs_start_us;
     for run in decoder.runs.iter() {
         let next = cursor.saturating_add(run.duration.as_micros());
         if sample_at < next {
@@ -593,6 +642,44 @@ mod tests {
             events.as_slice(),
             &[BusEvent::Byte(0x00), BusEvent::Byte(0xff)]
         );
+    }
+
+    #[test]
+    fn decoder_compacts_decoded_frame_history_for_long_streams() {
+        let bytes = [
+            0x55, 0xaa, 0x00, 0xff, 0x33, 0xcc, 0x0f, 0xf0, 0x42, 0x24, 0x7e, 0x81, 0x18, 0xe7,
+            0x5a, 0xa5, 0x01, 0x80, 0x11, 0x88, 0x22, 0x44, 0x99, 0x66, 0x3c, 0xc3, 0x69, 0x96,
+            0x12, 0x48, 0x84, 0x21,
+        ];
+        let mut runs = [TimedRun::EMPTY; 512];
+        let mut encoder = TimedRunEncoder::new(&mut runs);
+        append_bytes(&mut encoder, FrameMode::Binary8N1, &bytes).unwrap();
+
+        let mut decoder = EdgeDecoder::<16>::new(FrameMode::Binary8N1);
+        let mut events = Vec::<BusEvent, 64>::new();
+        for run in encoder.as_slice() {
+            decoder
+                .feed_run(run.state, run.duration, |event| {
+                    events.push(event).map_err(|_| ())
+                })
+                .unwrap();
+            assert!(
+                decoder.runs().len() <= 16,
+                "decoder retained {} runs after {:?}",
+                decoder.runs().len(),
+                run
+            );
+        }
+
+        let decoded: std::vec::Vec<u8> = events
+            .iter()
+            .map(|event| match event {
+                BusEvent::Byte(byte) => *byte,
+                other => panic!("unexpected decoder event: {other:?}"),
+            })
+            .collect();
+        assert_eq!(decoded.as_slice(), bytes);
+        assert!(decoder.retained_run_window_start().as_micros() > 0);
     }
 
     #[test]

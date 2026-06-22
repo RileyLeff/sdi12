@@ -7,7 +7,7 @@ use sdi12_bringup::evidence::{
 use sdi12_bringup::run_async_recorder_smoke;
 use sdi12_bringup::{BringupDemoSensor, RecorderSmokeOptions, run_recorder_smoke};
 use sdi12_bus::fake::{FakeBus, WriteOp};
-use sdi12_bus::{BREAK_MIN, BusEvent, MARK_BEFORE_COMMAND, SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE};
+use sdi12_bus::{BREAK_MIN, BusEvent, MARK_BEFORE_COMMAND, MARK_BEFORE_RESPONSE};
 use sdi12_core::{Address, AsciiValue, MeasurementKind, ValuesFieldLimit};
 #[cfg(feature = "async")]
 use sdi12_recorder::AsyncRecorder;
@@ -140,10 +140,7 @@ fn sensor_hil_case_serves_demo_sensor_command_over_fake_bus() {
 
     assert!(matches!(outcome, ServeOutcome::Responded { .. }));
     assert!(bus.written_bytes().starts_with(b"014RUSTSDI "));
-    assert!(
-        bus.writes()
-            .contains(&WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE))
-    );
+    assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
     assert!(bus.writes().contains(&WriteOp::Release));
 }
 
@@ -166,10 +163,7 @@ fn async_sensor_hil_case_serves_demo_sensor_command_over_fake_bus() {
 
     assert!(matches!(outcome, ServeOutcome::Responded { .. }));
     assert!(bus.written_bytes().starts_with(b"014RUSTSDI "));
-    assert!(
-        bus.writes()
-            .contains(&WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE))
-    );
+    assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
     assert!(bus.writes().contains(&WriteOp::Release));
 }
 

@@ -746,6 +746,17 @@ where
         else {
             return Ok(ServeOutcome::NoBreak);
         };
+        self.serve_after_break::<_, CMD, ASCII, BINARY>(bus, break_duration)
+    }
+
+    fn serve_after_break<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+        break_duration: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingResponderBus + MonotonicClock,
+    {
         if break_duration < sdi12_bus::BREAK_RECOGNIZE_MIN {
             return Ok(ServeOutcome::IgnoredBreak {
                 duration: break_duration,
@@ -828,10 +839,10 @@ where
         bus: &mut B,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
-        B: BlockingBus + MonotonicClock,
+        B: BlockingResponderBus + MonotonicClock,
     {
         loop {
-            let outcome = self.serve_one_without_break::<_, CMD, ASCII, BINARY>(bus)?;
+            let outcome = self.serve_awake_window_command::<_, CMD, ASCII, BINARY>(bus)?;
             match outcome {
                 ServeOutcome::NoCommand | ServeOutcome::AddressChangeQuiet { .. } => {
                     return Ok(outcome);
@@ -841,9 +852,81 @@ where
         }
     }
 
+    fn serve_awake_window_command<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingResponderBus + MonotonicClock,
+    {
+        let now = bus.now().map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(now) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+
+        bus.set_frame_mode(FrameMode::Ascii7E1)
+            .map_err(RuntimeError::Bus)?;
+        let mut remaining = IDLE_BEFORE_BREAK_REQUIRED;
+        loop {
+            match sdi12_bus::ReadByte::read_event(bus, remaining).map_err(RuntimeError::Bus)? {
+                BusEvent::Byte(byte) => {
+                    let mut command: Vec<u8, CMD> = Vec::new();
+                    command.push(byte).map_err(|_| {
+                        RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong))
+                    })?;
+                    return self.serve_command_after_start_with_prefix::<_, CMD, ASCII, BINARY>(
+                        bus,
+                        command,
+                        INTER_CHARACTER_MAX,
+                    );
+                }
+                BusEvent::Break(duration) => {
+                    return self.serve_after_break::<_, CMD, ASCII, BINARY>(bus, duration);
+                }
+                BusEvent::Timeout => return Ok(ServeOutcome::NoCommand),
+                BusEvent::Idle(duration) => {
+                    if duration.as_micros() == 0 || duration >= remaining {
+                        return Ok(ServeOutcome::NoCommand);
+                    }
+                    remaining = remaining.saturating_sub(duration);
+                }
+                BusEvent::ParityError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
+                }
+                BusEvent::FramingError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::FramingError));
+                }
+                BusEvent::BusContention => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::BusContention));
+                }
+            }
+        }
+    }
+
     fn serve_command_after_start<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
         &mut self,
         bus: &mut B,
+        timeout: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: BlockingBus + MonotonicClock,
+    {
+        self.serve_command_after_start_with_prefix::<_, CMD, ASCII, BINARY>(
+            bus,
+            Vec::new(),
+            timeout,
+        )
+    }
+
+    fn serve_command_after_start_with_prefix<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+        mut command: Vec<u8, CMD>,
         mut timeout: Duration,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
@@ -851,14 +934,26 @@ where
     {
         bus.set_frame_mode(FrameMode::Ascii7E1)
             .map_err(RuntimeError::Bus)?;
-        let mut command: Vec<u8, CMD> = Vec::new();
+        let mut first_byte_remaining = timeout;
         loop {
+            if command.last().copied() == Some(b'!') {
+                break;
+            }
             let byte =
                 match sdi12_bus::ReadByte::read_event(bus, timeout).map_err(RuntimeError::Bus)? {
                     BusEvent::Byte(byte) => byte,
-                    BusEvent::Timeout | BusEvent::Idle(_) => {
+                    BusEvent::Timeout => {
                         return Ok(command_timeout_outcome(command.is_empty()));
                     }
+                    BusEvent::Idle(duration) if command.is_empty() => {
+                        if duration.as_micros() == 0 || duration >= first_byte_remaining {
+                            return Ok(ServeOutcome::NoCommand);
+                        }
+                        first_byte_remaining = first_byte_remaining.saturating_sub(duration);
+                        timeout = first_byte_remaining;
+                        continue;
+                    }
+                    BusEvent::Idle(_) => return Ok(ServeOutcome::CommandTimeout),
                     BusEvent::ParityError => {
                         return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
                     }
@@ -889,17 +984,36 @@ where
             return Ok(ServeOutcome::IgnoredCommand);
         }
 
+        let response_mark_started = self.runtime_command_starts_response_mark(command);
+        if response_mark_started {
+            bus.mark_before_response().map_err(RuntimeError::Bus)?;
+        }
         let (action, response) = self
             .handle_parsed_command::<ASCII, BINARY>(command)
             .map_err(RuntimeError::Sensor)?;
         let outcome = match response {
-            WireResponse::None => return Ok(ServeOutcome::IgnoredCommand),
+            WireResponse::None => {
+                if response_mark_started {
+                    bus.release_line().map_err(RuntimeError::Bus)?;
+                }
+                return Ok(ServeOutcome::IgnoredCommand);
+            }
             WireResponse::Ascii(response) => {
-                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
+                self.write_runtime_response(
+                    bus,
+                    FrameMode::Ascii7E1,
+                    response.as_bytes(),
+                    response_mark_started,
+                )?;
                 ServeOutcome::Responded { action }
             }
             WireResponse::Binary(response) => {
-                self.write_runtime_response(bus, FrameMode::Binary8N1, response.as_slice())?;
+                self.write_runtime_response(
+                    bus,
+                    FrameMode::Binary8N1,
+                    response.as_slice(),
+                    response_mark_started,
+                )?;
                 ServeOutcome::Responded { action }
             }
         };
@@ -921,7 +1035,7 @@ where
         else {
             return Ok(false);
         };
-        self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
+        self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes(), false)?;
         Ok(true)
     }
 
@@ -943,7 +1057,7 @@ where
             ServiceRequestOutcome::Pending => Ok(ServiceRequestRuntimeOutcome::Pending),
             ServiceRequestOutcome::Expired => Ok(ServiceRequestRuntimeOutcome::Expired),
             ServiceRequestOutcome::Ready(response) => {
-                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())?;
+                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes(), false)?;
                 Ok(ServiceRequestRuntimeOutcome::Sent)
             }
         }
@@ -964,6 +1078,19 @@ where
         else {
             return Ok(ServeOutcome::NoBreak);
         };
+        self.serve_after_break_async::<_, CMD, ASCII, BINARY>(bus, break_duration)
+            .await
+    }
+
+    #[cfg(feature = "async")]
+    async fn serve_after_break_async<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+        break_duration: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
         if break_duration < sdi12_bus::BREAK_RECOGNIZE_MIN {
             return Ok(ServeOutcome::IgnoredBreak {
                 duration: break_duration,
@@ -1069,17 +1196,84 @@ where
         bus: &mut B,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
-        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
     {
         loop {
             let outcome = self
-                .serve_one_without_break_async::<_, CMD, ASCII, BINARY>(bus)
+                .serve_awake_window_command_async::<_, CMD, ASCII, BINARY>(bus)
                 .await?;
             match outcome {
                 ServeOutcome::NoCommand | ServeOutcome::AddressChangeQuiet { .. } => {
                     return Ok(outcome);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    async fn serve_awake_window_command_async<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let now = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(now) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+
+        sdi12_bus::AsyncSetFrameMode::set_frame_mode(bus, FrameMode::Ascii7E1)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        let mut remaining = IDLE_BEFORE_BREAK_REQUIRED;
+        loop {
+            match sdi12_bus::AsyncReadByte::read_event(bus, remaining)
+                .await
+                .map_err(RuntimeError::Bus)?
+            {
+                BusEvent::Byte(byte) => {
+                    let mut command: Vec<u8, CMD> = Vec::new();
+                    command.push(byte).map_err(|_| {
+                        RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong))
+                    })?;
+                    return self
+                        .serve_command_after_start_with_prefix_async::<_, CMD, ASCII, BINARY>(
+                            bus,
+                            command,
+                            INTER_CHARACTER_MAX,
+                        )
+                        .await;
+                }
+                BusEvent::Break(duration) => {
+                    return self
+                        .serve_after_break_async::<_, CMD, ASCII, BINARY>(bus, duration)
+                        .await;
+                }
+                BusEvent::Timeout => return Ok(ServeOutcome::NoCommand),
+                BusEvent::Idle(duration) => {
+                    if duration.as_micros() == 0 || duration >= remaining {
+                        return Ok(ServeOutcome::NoCommand);
+                    }
+                    remaining = remaining.saturating_sub(duration);
+                }
+                BusEvent::ParityError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
+                }
+                BusEvent::FramingError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::FramingError));
+                }
+                BusEvent::BusContention => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::BusContention));
+                }
             }
         }
     }
@@ -1093,6 +1287,29 @@ where
     >(
         &mut self,
         bus: &mut B,
+        timeout: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        self.serve_command_after_start_with_prefix_async::<_, CMD, ASCII, BINARY>(
+            bus,
+            Vec::new(),
+            timeout,
+        )
+        .await
+    }
+
+    #[cfg(feature = "async")]
+    async fn serve_command_after_start_with_prefix_async<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+        mut command: Vec<u8, CMD>,
         mut timeout: Duration,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
@@ -1101,16 +1318,28 @@ where
         sdi12_bus::AsyncSetFrameMode::set_frame_mode(bus, FrameMode::Ascii7E1)
             .await
             .map_err(RuntimeError::Bus)?;
-        let mut command: Vec<u8, CMD> = Vec::new();
+        let mut first_byte_remaining = timeout;
         loop {
+            if command.last().copied() == Some(b'!') {
+                break;
+            }
             let byte = match sdi12_bus::AsyncReadByte::read_event(bus, timeout)
                 .await
                 .map_err(RuntimeError::Bus)?
             {
                 BusEvent::Byte(byte) => byte,
-                BusEvent::Timeout | BusEvent::Idle(_) => {
+                BusEvent::Timeout => {
                     return Ok(command_timeout_outcome(command.is_empty()));
                 }
+                BusEvent::Idle(duration) if command.is_empty() => {
+                    if duration.as_micros() == 0 || duration >= first_byte_remaining {
+                        return Ok(ServeOutcome::NoCommand);
+                    }
+                    first_byte_remaining = first_byte_remaining.saturating_sub(duration);
+                    timeout = first_byte_remaining;
+                    continue;
+                }
+                BusEvent::Idle(_) => return Ok(ServeOutcome::CommandTimeout),
                 BusEvent::ParityError => {
                     return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
                 }
@@ -1140,19 +1369,42 @@ where
         if !self.is_addressed(command.target()) {
             return Ok(ServeOutcome::IgnoredCommand);
         }
+        let response_mark_started = self.runtime_command_starts_response_mark(command);
+        if response_mark_started {
+            sdi12_bus::AsyncBus::mark_before_response(bus)
+                .await
+                .map_err(RuntimeError::Bus)?;
+        }
         let (action, response) = self
             .handle_parsed_command::<ASCII, BINARY>(command)
             .map_err(RuntimeError::Sensor)?;
         let outcome = match response {
-            WireResponse::None => return Ok(ServeOutcome::IgnoredCommand),
+            WireResponse::None => {
+                if response_mark_started {
+                    sdi12_bus::AsyncReleaseLine::release_line(bus)
+                        .await
+                        .map_err(RuntimeError::Bus)?;
+                }
+                return Ok(ServeOutcome::IgnoredCommand);
+            }
             WireResponse::Ascii(response) => {
-                self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes())
-                    .await?;
+                self.write_runtime_response_async(
+                    bus,
+                    FrameMode::Ascii7E1,
+                    response.as_bytes(),
+                    response_mark_started,
+                )
+                .await?;
                 ServeOutcome::Responded { action }
             }
             WireResponse::Binary(response) => {
-                self.write_runtime_response_async(bus, FrameMode::Binary8N1, response.as_slice())
-                    .await?;
+                self.write_runtime_response_async(
+                    bus,
+                    FrameMode::Binary8N1,
+                    response.as_slice(),
+                    response_mark_started,
+                )
+                .await?;
                 ServeOutcome::Responded { action }
             }
         };
@@ -1177,7 +1429,7 @@ where
         else {
             return Ok(false);
         };
-        self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes())
+        self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes(), false)
             .await?;
         Ok(true)
     }
@@ -1203,8 +1455,13 @@ where
             ServiceRequestOutcome::Pending => Ok(ServiceRequestRuntimeOutcome::Pending),
             ServiceRequestOutcome::Expired => Ok(ServiceRequestRuntimeOutcome::Expired),
             ServiceRequestOutcome::Ready(response) => {
-                self.write_runtime_response_async(bus, FrameMode::Ascii7E1, response.as_bytes())
-                    .await?;
+                self.write_runtime_response_async(
+                    bus,
+                    FrameMode::Ascii7E1,
+                    response.as_bytes(),
+                    false,
+                )
+                .await?;
                 Ok(ServiceRequestRuntimeOutcome::Sent)
             }
         }
@@ -1331,11 +1588,14 @@ where
         bus: &mut B,
         mode: FrameMode,
         bytes: &[u8],
+        response_mark_started: bool,
     ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
     where
         B: BlockingBus,
     {
-        bus.mark_before_response().map_err(RuntimeError::Bus)?;
+        if !response_mark_started {
+            bus.mark_before_response().map_err(RuntimeError::Bus)?;
+        }
         bus.write_all(mode, bytes).map_err(RuntimeError::Bus)?;
         bus.release_line().map_err(RuntimeError::Bus)
     }
@@ -1346,13 +1606,16 @@ where
         bus: &mut B,
         mode: FrameMode,
         bytes: &[u8],
+        response_mark_started: bool,
     ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
     where
         B: sdi12_bus::AsyncBus,
     {
-        sdi12_bus::AsyncBus::mark_before_response(bus)
-            .await
-            .map_err(RuntimeError::Bus)?;
+        if !response_mark_started {
+            sdi12_bus::AsyncBus::mark_before_response(bus)
+                .await
+                .map_err(RuntimeError::Bus)?;
+        }
         sdi12_bus::AsyncBus::write_all(bus, mode, bytes)
             .await
             .map_err(RuntimeError::Bus)?;
@@ -1379,6 +1642,10 @@ where
                 }
             }
         }
+    }
+
+    fn runtime_command_starts_response_mark(&self, command: Command<'_>) -> bool {
+        !matches!(command, Command::Extended { .. })
     }
 
     fn apply_concurrent_abort_rule(&mut self, _command: Command<'_>) -> Result<(), H::Error> {
@@ -1843,6 +2110,18 @@ where
         else {
             return Ok(ServeOutcome::NoBreak);
         };
+        self.serve_after_break::<_, CMD, ASCII, BINARY>(bus, break_duration)
+            .await
+    }
+
+    async fn serve_after_break<B, const CMD: usize, const ASCII: usize, const BINARY: usize>(
+        &mut self,
+        bus: &mut B,
+        break_duration: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
         if break_duration < sdi12_bus::BREAK_RECOGNIZE_MIN {
             return Ok(ServeOutcome::IgnoredBreak {
                 duration: break_duration,
@@ -1938,17 +2217,83 @@ where
         bus: &mut B,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
-        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
     {
         loop {
             let outcome = self
-                .serve_one_without_break::<_, CMD, ASCII, BINARY>(bus)
+                .serve_awake_window_command::<_, CMD, ASCII, BINARY>(bus)
                 .await?;
             match outcome {
                 ServeOutcome::NoCommand | ServeOutcome::AddressChangeQuiet { .. } => {
                     return Ok(outcome);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    async fn serve_awake_window_command<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncResponderBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        let now = sdi12_bus::AsyncMonotonicClock::now(bus)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        if let Some(until) = self.active_address_change_quiet_until(now) {
+            return Ok(ServeOutcome::AddressChangeQuiet { until });
+        }
+
+        sdi12_bus::AsyncSetFrameMode::set_frame_mode(bus, FrameMode::Ascii7E1)
+            .await
+            .map_err(RuntimeError::Bus)?;
+        let mut remaining = IDLE_BEFORE_BREAK_REQUIRED;
+        loop {
+            match sdi12_bus::AsyncReadByte::read_event(bus, remaining)
+                .await
+                .map_err(RuntimeError::Bus)?
+            {
+                BusEvent::Byte(byte) => {
+                    let mut command: Vec<u8, CMD> = Vec::new();
+                    command.push(byte).map_err(|_| {
+                        RuntimeError::Sensor(Error::Protocol(ProtocolError::TooLong))
+                    })?;
+                    return self
+                        .serve_command_after_start_with_prefix::<_, CMD, ASCII, BINARY>(
+                            bus,
+                            command,
+                            INTER_CHARACTER_MAX,
+                        )
+                        .await;
+                }
+                BusEvent::Break(duration) => {
+                    return self
+                        .serve_after_break::<_, CMD, ASCII, BINARY>(bus, duration)
+                        .await;
+                }
+                BusEvent::Timeout => return Ok(ServeOutcome::NoCommand),
+                BusEvent::Idle(duration) => {
+                    if duration.as_micros() == 0 || duration >= remaining {
+                        return Ok(ServeOutcome::NoCommand);
+                    }
+                    remaining = remaining.saturating_sub(duration);
+                }
+                BusEvent::ParityError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
+                }
+                BusEvent::FramingError => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::FramingError));
+                }
+                BusEvent::BusContention => {
+                    return Ok(ServeOutcome::InvalidCommand(ProtocolError::BusContention));
+                }
             }
         }
     }
@@ -1961,6 +2306,28 @@ where
     >(
         &mut self,
         bus: &mut B,
+        timeout: Duration,
+    ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
+    where
+        B: sdi12_bus::AsyncBus + sdi12_bus::AsyncMonotonicClock,
+    {
+        self.serve_command_after_start_with_prefix::<_, CMD, ASCII, BINARY>(
+            bus,
+            Vec::new(),
+            timeout,
+        )
+        .await
+    }
+
+    async fn serve_command_after_start_with_prefix<
+        B,
+        const CMD: usize,
+        const ASCII: usize,
+        const BINARY: usize,
+    >(
+        &mut self,
+        bus: &mut B,
+        mut command: Vec<u8, CMD>,
         mut timeout: Duration,
     ) -> core::result::Result<ServeOutcome, RuntimeError<B::Error, H::Error>>
     where
@@ -1969,16 +2336,28 @@ where
         sdi12_bus::AsyncSetFrameMode::set_frame_mode(bus, FrameMode::Ascii7E1)
             .await
             .map_err(RuntimeError::Bus)?;
-        let mut command: Vec<u8, CMD> = Vec::new();
+        let mut first_byte_remaining = timeout;
         loop {
+            if command.last().copied() == Some(b'!') {
+                break;
+            }
             let byte = match sdi12_bus::AsyncReadByte::read_event(bus, timeout)
                 .await
                 .map_err(RuntimeError::Bus)?
             {
                 BusEvent::Byte(byte) => byte,
-                BusEvent::Timeout | BusEvent::Idle(_) => {
+                BusEvent::Timeout => {
                     return Ok(command_timeout_outcome(command.is_empty()));
                 }
+                BusEvent::Idle(duration) if command.is_empty() => {
+                    if duration.as_micros() == 0 || duration >= first_byte_remaining {
+                        return Ok(ServeOutcome::NoCommand);
+                    }
+                    first_byte_remaining = first_byte_remaining.saturating_sub(duration);
+                    timeout = first_byte_remaining;
+                    continue;
+                }
+                BusEvent::Idle(_) => return Ok(ServeOutcome::CommandTimeout),
                 BusEvent::ParityError => {
                     return Ok(ServeOutcome::InvalidCommand(ProtocolError::ParityError));
                 }
@@ -2008,20 +2387,43 @@ where
         if !self.is_addressed(command.target()) {
             return Ok(ServeOutcome::IgnoredCommand);
         }
+        let response_mark_started = self.runtime_command_starts_response_mark(command);
+        if response_mark_started {
+            sdi12_bus::AsyncBus::mark_before_response(bus)
+                .await
+                .map_err(RuntimeError::Bus)?;
+        }
         let (action, response) = self
             .handle_parsed_command::<ASCII, BINARY>(command)
             .await
             .map_err(RuntimeError::Sensor)?;
         let outcome = match response {
-            WireResponse::None => return Ok(ServeOutcome::IgnoredCommand),
+            WireResponse::None => {
+                if response_mark_started {
+                    sdi12_bus::AsyncReleaseLine::release_line(bus)
+                        .await
+                        .map_err(RuntimeError::Bus)?;
+                }
+                return Ok(ServeOutcome::IgnoredCommand);
+            }
             WireResponse::Ascii(response) => {
-                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())
-                    .await?;
+                self.write_runtime_response(
+                    bus,
+                    FrameMode::Ascii7E1,
+                    response.as_bytes(),
+                    response_mark_started,
+                )
+                .await?;
                 ServeOutcome::Responded { action }
             }
             WireResponse::Binary(response) => {
-                self.write_runtime_response(bus, FrameMode::Binary8N1, response.as_slice())
-                    .await?;
+                self.write_runtime_response(
+                    bus,
+                    FrameMode::Binary8N1,
+                    response.as_slice(),
+                    response_mark_started,
+                )
+                .await?;
                 ServeOutcome::Responded { action }
             }
         };
@@ -2046,7 +2448,7 @@ where
         else {
             return Ok(false);
         };
-        self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())
+        self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes(), false)
             .await?;
         Ok(true)
     }
@@ -2072,7 +2474,7 @@ where
             ServiceRequestOutcome::Pending => Ok(ServiceRequestRuntimeOutcome::Pending),
             ServiceRequestOutcome::Expired => Ok(ServiceRequestRuntimeOutcome::Expired),
             ServiceRequestOutcome::Ready(response) => {
-                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes())
+                self.write_runtime_response(bus, FrameMode::Ascii7E1, response.as_bytes(), false)
                     .await?;
                 Ok(ServiceRequestRuntimeOutcome::Sent)
             }
@@ -2213,13 +2615,16 @@ where
         bus: &mut B,
         mode: FrameMode,
         bytes: &[u8],
+        response_mark_started: bool,
     ) -> core::result::Result<(), RuntimeError<B::Error, H::Error>>
     where
         B: sdi12_bus::AsyncBus,
     {
-        sdi12_bus::AsyncBus::mark_before_response(bus)
-            .await
-            .map_err(RuntimeError::Bus)?;
+        if !response_mark_started {
+            sdi12_bus::AsyncBus::mark_before_response(bus)
+                .await
+                .map_err(RuntimeError::Bus)?;
+        }
         sdi12_bus::AsyncBus::write_all(bus, mode, bytes)
             .await
             .map_err(RuntimeError::Bus)?;
@@ -2246,6 +2651,10 @@ where
                 }
             }
         }
+    }
+
+    fn runtime_command_starts_response_mark(&self, command: Command<'_>) -> bool {
+        !matches!(command, Command::Extended { .. })
     }
 
     async fn apply_concurrent_abort_rule(&mut self, _command: Command<'_>) -> Result<(), H::Error> {
@@ -4152,7 +4561,7 @@ mod tests {
         use super::*;
         use sdi12_bus::{
             BREAK_MIN, FrameMode, INTER_CHARACTER_MAX, LOW_POWER_IDLE, MARK_BEFORE_COMMAND,
-            SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX, SetFrameMode,
+            MARK_BEFORE_RESPONSE, SENSOR_WAKE_MAX, SetFrameMode,
             fake::{FakeBus, ReadOp, WriteOp},
         };
 
@@ -4167,6 +4576,24 @@ mod tests {
                 .rposition(|op| matches!(op, WriteOp::SetFrameMode(FrameMode::Ascii7E1)))
                 .expect("expected ASCII frame mode before command read");
             assert!(ascii_mode < first_read);
+        }
+
+        fn assert_ascii_frame_mode_after_binary_response_before_next_read(bus: &FakeBus) {
+            let binary_response = bus
+                .writes()
+                .iter()
+                .position(|op| matches!(op, WriteOp::Byte(FrameMode::Binary8N1, _)))
+                .expect("expected binary response byte");
+            let next_read = bus.writes()[binary_response + 1..]
+                .iter()
+                .position(|op| matches!(op, WriteOp::Read(_)))
+                .map(|offset| binary_response + 1 + offset)
+                .expect("expected awake-window read after binary response");
+            let ascii_mode = bus.writes()[binary_response + 1..next_read]
+                .iter()
+                .rposition(|op| matches!(op, WriteOp::SetFrameMode(FrameMode::Ascii7E1)))
+                .expect("expected ASCII frame mode before post-binary awake-window read");
+            assert!(binary_response + 1 + ascii_mode < next_read);
         }
 
         #[cfg(feature = "async")]
@@ -4637,10 +5064,7 @@ mod tests {
                 bus.writes()
                     .contains(&WriteOp::Drive(sdi12_bus::LineState::Marking))
             );
-            assert!(
-                bus.writes()
-                    .contains(&WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE))
-            );
+            assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
             assert!(bus.writes().contains(&WriteOp::Release));
         }
 
@@ -4673,6 +5097,7 @@ mod tests {
             bus.push_bytes(b"0M!");
 
             responder.serve_one::<_, 8, 64, 64>(&mut bus).unwrap();
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0D0!");
 
             let outcome = responder
@@ -4699,6 +5124,7 @@ mod tests {
             bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
             bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0!");
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0!");
 
             let outcome = responder
@@ -4716,6 +5142,57 @@ mod tests {
                 bus.writes()
                     .contains(&WriteOp::Read(IDLE_BEFORE_BREAK_REQUIRED))
             );
+        }
+
+        #[test]
+        fn serve_one_with_awake_window_accepts_fresh_break_after_response() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0!");
+
+            let outcome = responder
+                .serve_one_with_awake_window::<_, 8, 64, 64>(&mut bus)
+                .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::Responded
+                }
+            );
+            assert_eq!(bus.written_bytes(), b"0\r\n0\r\n");
+        }
+
+        #[test]
+        fn awake_window_sets_ascii_before_breakless_command_after_binary_response() {
+            let mut responder = Responder::new(MockSensor::new());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0HB!");
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0DB0!");
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0DB0!");
+
+            let outcome = responder
+                .serve_one_with_awake_window::<_, 8, 64, 64>(&mut bus)
+                .unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: false
+                    }
+                }
+            );
+            assert_ascii_frame_mode_after_binary_response_before_next_read(&bus);
         }
 
         #[test]
@@ -4836,10 +5313,7 @@ mod tests {
                 bus.writes()
                     .contains(&WriteOp::Drive(sdi12_bus::LineState::Marking))
             );
-            assert!(
-                bus.writes()
-                    .contains(&WriteOp::Delay(SENSOR_FLOWCHART_MARK_BEFORE_RESPONSE))
-            );
+            assert!(bus.writes().contains(&WriteOp::Delay(MARK_BEFORE_RESPONSE)));
             assert!(bus.writes().contains(&WriteOp::Release));
         }
 
@@ -4874,6 +5348,7 @@ mod tests {
             bus.push_bytes(b"0M!");
 
             block_on(responder.serve_one_async::<_, 8, 64, 64>(&mut bus)).unwrap();
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0D0!");
 
             let outcome =
@@ -5228,6 +5703,7 @@ mod tests {
             bus.push_bytes(b"0M!");
 
             block_on(responder.serve_one::<_, 8, 64, 64>(&mut bus)).unwrap();
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0D0!");
 
             let outcome =
@@ -5250,6 +5726,7 @@ mod tests {
             bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
             bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0!");
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
             bus.push_bytes(b"0!");
 
             let outcome =
@@ -5262,6 +5739,34 @@ mod tests {
                 }
             );
             assert_eq!(bus.written_bytes(), b"0\r\n0\r\n");
+        }
+
+        #[cfg(feature = "async")]
+        #[test]
+        fn async_responder_awake_window_sets_ascii_before_breakless_command_after_binary_response()
+        {
+            let mut responder = AsyncResponder::new(AsyncMockSensor::immediate());
+            let mut bus = FakeBus::new();
+            bus.push_event(sdi12_bus::BusEvent::Break(BREAK_MIN));
+            bus.push_event(sdi12_bus::BusEvent::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0HB!");
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0DB0!");
+            bus.push_read(ReadOp::Idle(MARK_BEFORE_COMMAND));
+            bus.push_bytes(b"0DB0!");
+
+            let outcome =
+                block_on(responder.serve_one_with_awake_window::<_, 8, 64, 64>(&mut bus)).unwrap();
+
+            assert_eq!(
+                outcome,
+                ServeOutcome::Responded {
+                    action: ResponseAction::MeasurementStarted {
+                        service_request_required: false
+                    }
+                }
+            );
+            assert_ascii_frame_mode_after_binary_response_before_next_read(&bus);
         }
 
         #[test]

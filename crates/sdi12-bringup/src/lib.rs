@@ -745,9 +745,15 @@ where
     }
 
     if options.high_volume_binary {
+        let kind = MeasurementKind::HighVolumeBinary;
         start_step(RecorderSmokeStep::HighVolumeBinary, &mut summary, observer);
+        let mut session = recorder.start_measurement_session(address, kind, buf)?;
+        observer.measurement_status(kind, &session.status);
+        recorder.wait_for_measurement_ready(&mut session, buf)?;
         let data = recorder
-            .collect_binary::<SMOKE_BINARY_TOTAL, SMOKE_BINARY_PACKET_VALUES, BUF>(address, buf)?;
+            .collect_binary_from_session::<SMOKE_BINARY_TOTAL, SMOKE_BINARY_PACKET_VALUES, BUF>(
+                &session, buf,
+            )?;
         observer.binary_collection(&data);
         summary.succeed();
     } else {
@@ -893,9 +899,19 @@ where
     }
 
     if options.high_volume_binary {
+        let kind = MeasurementKind::HighVolumeBinary;
         start_step(RecorderSmokeStep::HighVolumeBinary, &mut summary, observer);
+        let mut session = recorder
+            .start_measurement_session(address, kind, buf)
+            .await?;
+        observer.measurement_status(kind, &session.status);
+        recorder
+            .wait_for_measurement_ready(&mut session, buf)
+            .await?;
         let data = recorder
-            .collect_binary::<SMOKE_BINARY_TOTAL, SMOKE_BINARY_PACKET_VALUES, BUF>(address, buf)
+            .collect_binary_from_session::<SMOKE_BINARY_TOTAL, SMOKE_BINARY_PACKET_VALUES, BUF>(
+                &session, buf,
+            )
             .await?;
         observer.binary_collection(&data);
         summary.succeed();
@@ -1404,7 +1420,7 @@ mod tests {
 
         assert_eq!(summary.succeeded, summary.total_steps());
         assert_eq!(log.dropped(), 0);
-        assert_eq!(log.len(), 20);
+        assert_eq!(log.len(), 21);
         assert_eq!(
             log.events()[0],
             RecorderSmokeEvent::StepStarted {
@@ -1453,6 +1469,15 @@ mod tests {
                     data_type: Some(BinaryDataType::I16),
                 })
         );
+        assert!(
+            log.events()
+                .contains(&RecorderSmokeEvent::MeasurementStatus {
+                    kind: MeasurementKind::HighVolumeBinary,
+                    address,
+                    seconds: 0,
+                    count: 4,
+                })
+        );
     }
 
     #[test]
@@ -1474,7 +1499,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(log.len(), 1);
-        assert_eq!(log.dropped(), 19);
+        assert_eq!(log.dropped(), 20);
         assert_eq!(
             log.events()[0],
             RecorderSmokeEvent::StepStarted {

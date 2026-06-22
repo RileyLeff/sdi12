@@ -43,6 +43,12 @@ impl Default for RetryPolicy {
     }
 }
 
+const FRESH_BREAK_GUARD: Duration = Duration::from_micros(BYTE_TIME_7E1_US);
+
+fn fresh_break_delay() -> Duration {
+    IDLE_BEFORE_BREAK_REQUIRED.saturating_add(FRESH_BREAK_GUARD)
+}
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Error<E> {
     Bus(E),
@@ -810,6 +816,29 @@ where
         Ok(!session.no_break_allowed_at(now))
     }
 
+    fn wait_until_no_break_follow_up_allowed(
+        &mut self,
+        session: &MeasurementSession,
+        index: u16,
+        initial_break: bool,
+    ) -> Result<(), B::Error> {
+        if index != 0 || initial_break {
+            return Ok(());
+        }
+        let Some(until) = session.no_break_until() else {
+            return Ok(());
+        };
+        let window_started = until.saturating_sub(IDLE_BEFORE_BREAK_REQUIRED);
+        let allowed_at = window_started.saturating_add(RETRY_RESPONSE_WAIT_MIN);
+        let now = self.bus.now().map_err(Error::Bus)?;
+        if now < allowed_at {
+            self.bus
+                .delay(allowed_at.saturating_sub(now))
+                .map_err(Error::Bus)?;
+        }
+        Ok(())
+    }
+
     fn read_data_fragment_inner<const VALUES: usize, const BUF: usize>(
         &mut self,
         address: Address,
@@ -913,6 +942,7 @@ where
 
         for index in 0..=max_index {
             let initial_break = self.session_data_fragment_needs_break(session, index)?;
+            self.wait_until_no_break_follow_up_allowed(session, index, initial_break)?;
             let fragment = self.read_data_fragment_inner::<FRAGMENT_VALUES, BUF>(
                 session.address,
                 index,
@@ -1053,6 +1083,7 @@ where
 
         for index in 0..=sdi12_core::MAX_HIGH_VOLUME_ASCII_VALUES {
             let initial_break = self.session_data_fragment_needs_break(session, index)?;
+            self.wait_until_no_break_follow_up_allowed(session, index, initial_break)?;
             let packet =
                 self.read_binary_packet_inner(session.address, index, buf, initial_break)?;
             packets += 1;
@@ -1278,7 +1309,7 @@ where
 
     fn mark_response_completed_now(&mut self) -> Result<(), B::Error> {
         let now = self.bus.now().map_err(Error::Bus)?;
-        self.fresh_break_allowed_at = Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED));
+        self.fresh_break_allowed_at = Some(now.saturating_add(fresh_break_delay()));
         Ok(())
     }
 
@@ -1316,7 +1347,7 @@ where
     ) -> Result<(), B::Error> {
         let mut timeout = first_timeout;
         loop {
-            let byte = match self.read_response_byte(timeout) {
+            let byte = match self.read_response_byte_filtered(timeout, buf.is_empty()) {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(response_byte_timeout_error(buf.len())),
                 Err(error) => return Err(error),
@@ -1461,12 +1492,36 @@ where
     }
 
     fn read_response_byte(&mut self, timeout: Duration) -> Result<u8, B::Error> {
-        match self.bus.read_event(timeout).map_err(Error::Bus)? {
-            BusEvent::Byte(byte) => Ok(byte),
-            BusEvent::Timeout | BusEvent::Idle(_) => Err(Error::Timeout),
-            BusEvent::ParityError => Err(Error::ParityError),
-            BusEvent::FramingError => Err(Error::FramingError),
-            BusEvent::BusContention | BusEvent::Break(_) => Err(Error::BusContention),
+        self.read_response_byte_filtered(timeout, false)
+    }
+
+    fn read_response_byte_filtered(
+        &mut self,
+        timeout: Duration,
+        ignore_leading_corruption: bool,
+    ) -> Result<u8, B::Error> {
+        let deadline = self.bus.now().map_err(Error::Bus)?.saturating_add(timeout);
+        loop {
+            let now = self.bus.now().map_err(Error::Bus)?;
+            if now >= deadline {
+                return Err(Error::Timeout);
+            }
+            match self
+                .bus
+                .read_event(deadline.saturating_sub(now))
+                .map_err(Error::Bus)?
+            {
+                BusEvent::Byte(byte) => return Ok(byte),
+                BusEvent::Timeout => return Err(Error::Timeout),
+                BusEvent::Idle(_) => {}
+                BusEvent::ParityError if ignore_leading_corruption => {}
+                BusEvent::FramingError if ignore_leading_corruption => {}
+                BusEvent::ParityError => return Err(Error::ParityError),
+                BusEvent::FramingError => return Err(Error::FramingError),
+                BusEvent::BusContention | BusEvent::Break(_) => {
+                    return Err(Error::BusContention);
+                }
+            }
         }
     }
 
@@ -1861,6 +1916,29 @@ where
         Ok(!session.no_break_allowed_at(now))
     }
 
+    async fn wait_until_no_break_follow_up_allowed(
+        &mut self,
+        session: &MeasurementSession,
+        index: u16,
+        initial_break: bool,
+    ) -> Result<(), B::Error> {
+        if index != 0 || initial_break {
+            return Ok(());
+        }
+        let Some(until) = session.no_break_until() else {
+            return Ok(());
+        };
+        let window_started = until.saturating_sub(IDLE_BEFORE_BREAK_REQUIRED);
+        let allowed_at = window_started.saturating_add(RETRY_RESPONSE_WAIT_MIN);
+        let now = self.now().await?;
+        if now < allowed_at {
+            sdi12_bus::AsyncDelay::delay(&mut self.bus, allowed_at.saturating_sub(now))
+                .await
+                .map_err(Error::Bus)?;
+        }
+        Ok(())
+    }
+
     async fn read_data_fragment_inner<const VALUES: usize, const BUF: usize>(
         &mut self,
         address: Address,
@@ -1972,6 +2050,8 @@ where
         for index in 0..=max_index {
             let initial_break = self
                 .session_data_fragment_needs_break(session, index)
+                .await?;
+            self.wait_until_no_break_follow_up_allowed(session, index, initial_break)
                 .await?;
             let fragment = self
                 .read_data_fragment_inner::<FRAGMENT_VALUES, BUF>(
@@ -2141,6 +2221,8 @@ where
         for index in 0..=sdi12_core::MAX_HIGH_VOLUME_ASCII_VALUES {
             let initial_break = self
                 .session_data_fragment_needs_break(session, index)
+                .await?;
+            self.wait_until_no_break_follow_up_allowed(session, index, initial_break)
                 .await?;
             let packet = self
                 .read_binary_packet_inner(session.address, index, buf, initial_break)
@@ -2374,7 +2456,7 @@ where
 
     async fn mark_response_completed_now(&mut self) -> Result<(), B::Error> {
         let now = self.now().await?;
-        self.fresh_break_allowed_at = Some(now.saturating_add(IDLE_BEFORE_BREAK_REQUIRED));
+        self.fresh_break_allowed_at = Some(now.saturating_add(fresh_break_delay()));
         Ok(())
     }
 
@@ -2419,7 +2501,10 @@ where
     ) -> Result<(), B::Error> {
         let mut timeout = first_timeout;
         loop {
-            let byte = match self.read_response_byte(timeout).await {
+            let byte = match self
+                .read_response_byte_filtered(timeout, buf.is_empty())
+                .await
+            {
                 Ok(byte) => byte,
                 Err(Error::Timeout) => return Err(response_byte_timeout_error(buf.len())),
                 Err(error) => return Err(error),
@@ -2566,15 +2651,35 @@ where
     }
 
     async fn read_response_byte(&mut self, timeout: Duration) -> Result<u8, B::Error> {
-        match sdi12_bus::AsyncReadByte::read_event(&mut self.bus, timeout)
-            .await
-            .map_err(Error::Bus)?
-        {
-            BusEvent::Byte(byte) => Ok(byte),
-            BusEvent::Timeout | BusEvent::Idle(_) => Err(Error::Timeout),
-            BusEvent::ParityError => Err(Error::ParityError),
-            BusEvent::FramingError => Err(Error::FramingError),
-            BusEvent::BusContention | BusEvent::Break(_) => Err(Error::BusContention),
+        self.read_response_byte_filtered(timeout, false).await
+    }
+
+    async fn read_response_byte_filtered(
+        &mut self,
+        timeout: Duration,
+        ignore_leading_corruption: bool,
+    ) -> Result<u8, B::Error> {
+        let deadline = self.now().await?.saturating_add(timeout);
+        loop {
+            let now = self.now().await?;
+            if now >= deadline {
+                return Err(Error::Timeout);
+            }
+            match sdi12_bus::AsyncReadByte::read_event(&mut self.bus, deadline.saturating_sub(now))
+                .await
+                .map_err(Error::Bus)?
+            {
+                BusEvent::Byte(byte) => return Ok(byte),
+                BusEvent::Timeout => return Err(Error::Timeout),
+                BusEvent::Idle(_) => {}
+                BusEvent::ParityError if ignore_leading_corruption => {}
+                BusEvent::FramingError if ignore_leading_corruption => {}
+                BusEvent::ParityError => return Err(Error::ParityError),
+                BusEvent::FramingError => return Err(Error::FramingError),
+                BusEvent::BusContention | BusEvent::Break(_) => {
+                    return Err(Error::BusContention);
+                }
+            }
         }
     }
 
@@ -2717,6 +2822,12 @@ mod tests {
                 std::task::Poll::Pending => std::thread::yield_now(),
             }
         }
+    }
+
+    fn has_delay(bus: &FakeBus, duration: Duration) -> bool {
+        bus.write_records()
+            .iter()
+            .any(|record| matches!(record.op, WriteOp::Delay(delay) if delay == duration))
     }
 
     fn push_packed_ascii(bus: &mut FakeBus, bytes: &[u8]) {
@@ -2908,7 +3019,7 @@ mod tests {
 
     #[cfg(feature = "async")]
     #[test]
-    fn async_recorder_retries_after_parity_error() {
+    fn async_recorder_ignores_leading_parity_noise() {
         let address = Address::zero();
         let mut bus = FakeBus::new();
         bus.push_read(ReadOp::ParityError);
@@ -2918,13 +3029,28 @@ mod tests {
         block_on(recorder.acknowledge(address)).unwrap();
 
         let bus = recorder.into_inner();
-        assert_eq!(bus.written_bytes(), b"0!0!");
+        assert_eq!(bus.written_bytes(), b"0!");
     }
 
     #[test]
-    fn retries_after_parity_error() {
+    fn ignores_leading_parity_noise() {
         let address = Address::zero();
         let mut bus = FakeBus::new();
+        bus.push_read(ReadOp::ParityError);
+        bus.push_bytes(b"0\r\n");
+        let mut recorder = Recorder::new(bus);
+
+        recorder.acknowledge(address).unwrap();
+
+        let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0!");
+    }
+
+    #[test]
+    fn retries_after_parity_error_once_response_has_started() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_read(ReadOp::Byte(b'0'));
         bus.push_read(ReadOp::ParityError);
         bus.push_bytes(b"0\r\n");
         let mut recorder = Recorder::new(bus);
@@ -2936,7 +3062,7 @@ mod tests {
     }
 
     #[test]
-    fn retries_through_packed_uart_after_packed_parity_error() {
+    fn ignores_leading_packed_uart_parity_noise() {
         let address = Address::zero();
         let mut inner = FakeBus::new();
         let bad_parity = sdi12_core::pack_7e1_as_8n1(b'0').unwrap() ^ 0x80;
@@ -2951,7 +3077,7 @@ mod tests {
             inner.current_frame_mode(),
             Some(FrameMode::PackedAscii7E1Over8N1)
         );
-        assert_eq!(unpack_packed_ascii(&inner.written_bytes()), b"0!0!");
+        assert_eq!(unpack_packed_ascii(&inner.written_bytes()), b"0!");
     }
 
     #[test]
@@ -2993,10 +3119,7 @@ mod tests {
 
         let bus = recorder.into_inner();
         assert_eq!(bus.written_bytes(), b"0!0I!");
-        assert!(
-            bus.writes()
-                .contains(&WriteOp::Delay(IDLE_BEFORE_BREAK_REQUIRED))
-        );
+        assert!(bus.writes().contains(&WriteOp::Delay(fresh_break_delay())));
     }
 
     #[test]
@@ -3582,6 +3705,32 @@ mod tests {
     }
 
     #[test]
+    fn d0_after_service_request_waits_before_no_break_follow_up() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00011\r\n");
+        bus.push_bytes(b"0\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 64> = Vec::new();
+
+        recorder
+            .collect_ascii::<4, 4, 64>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        let bus = recorder.into_inner();
+        assert!(has_delay(&bus, RETRY_RESPONSE_WAIT_MIN));
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[test]
     fn d0_after_immediate_measurement_omits_initial_break() {
         let address = Address::zero();
         let mut bus = FakeBus::new();
@@ -3609,6 +3758,31 @@ mod tests {
             .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
             .count();
         assert_eq!(breaks, 1);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[test]
+    fn d0_after_immediate_measurement_waits_before_no_break_follow_up() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        recorder
+            .collect_ascii::<4, 4, 32>(
+                address,
+                MeasurementKind::Measurement {
+                    index: 0,
+                    crc: false,
+                },
+                &mut buf,
+            )
+            .unwrap();
+
+        let bus = recorder.into_inner();
+        assert!(has_delay(&bus, RETRY_RESPONSE_WAIT_MIN));
         assert_eq!(bus.written_bytes(), b"0M!0D0!");
     }
 
@@ -3675,6 +3849,31 @@ mod tests {
             .filter(|op| matches!(op, WriteOp::Drive(sdi12_bus::LineState::Spacing)))
             .count();
         assert_eq!(breaks, 1);
+        assert_eq!(bus.written_bytes(), b"0M!0D0!");
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn async_d0_after_immediate_measurement_waits_before_no_break_follow_up() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"00001\r\n");
+        bus.push_bytes(b"0+1.23\r\n");
+        let mut recorder = AsyncRecorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        block_on(recorder.collect_ascii::<4, 4, 32>(
+            address,
+            MeasurementKind::Measurement {
+                index: 0,
+                crc: false,
+            },
+            &mut buf,
+        ))
+        .unwrap();
+
+        let bus = recorder.into_inner();
+        assert!(has_delay(&bus, RETRY_RESPONSE_WAIT_MIN));
         assert_eq!(bus.written_bytes(), b"0M!0D0!");
     }
 
@@ -4642,6 +4841,29 @@ mod tests {
 
         assert_eq!(error, Error::MeasurementAborted);
         let bus = recorder.into_inner();
+        assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
+    }
+
+    #[test]
+    fn db0_after_immediate_binary_waits_before_no_break_follow_up() {
+        let address = Address::zero();
+        let mut bus = FakeBus::new();
+        bus.push_bytes(b"0000001\r\n");
+
+        let mut packet: Vec<u8, 32> = Vec::new();
+        sdi12_core::write_binary_values_packet(address, &[BinaryValue::I16(-1)], &mut packet)
+            .unwrap();
+        bus.push_bytes(packet.as_slice());
+
+        let mut recorder = Recorder::new(bus);
+        let mut buf: Vec<u8, 32> = Vec::new();
+
+        recorder
+            .collect_binary::<4, 4, 32>(address, &mut buf)
+            .unwrap();
+
+        let bus = recorder.into_inner();
+        assert!(has_delay(&bus, RETRY_RESPONSE_WAIT_MIN));
         assert_eq!(bus.written_bytes(), b"0HB!0DB0!");
     }
 
