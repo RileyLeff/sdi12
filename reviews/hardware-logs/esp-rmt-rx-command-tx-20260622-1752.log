@@ -1,0 +1,117 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x15 (USB_UART_CHIP_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x40378f0e
+SPIWP:0xee
+mode:DIO, clock div:2
+load:0x3fce2820,len:0x158c
+load:0x403c8700,len:0xd24
+load:0x403cb700,len:0x2f34
+entry 0x403c8924
+I (27) boot: ESP-IDF v5.5.1-838-gd66ebb86d2e 2nd stage bootloader
+I (27) boot: compile time Nov 26 2025 12:27:56
+I (27) boot: Multicore bootloader
+I (29) boot: chip revision: v0.2
+I (31) boot: efuse block revision: v1.3
+I (35) boot.esp32s3: Boot SPI Speed : 40MHz
+I (39) boot.esp32s3: SPI Mode       : DIO
+I (43) boot.esp32s3: SPI Flash Size : 16MB
+I (47) boot: Enabling RNG early entropy source...
+I (51) boot: Partition Table:
+I (54) boot: ## Label            Usage          Type ST Offset   Length
+I (60) boot:  0 nvs              WiFi data        01 02 00009000 00006000
+I (66) boot:  1 phy_init         RF data          01 01 0000f000 00001000
+I (73) boot:  2 factory          factory app      00 00 00010000 00fa0000
+I (80) boot: End of partition table
+I (83) esp_image: segment 0: paddr=00010020 vaddr=3c000020 size=03e7ch ( 15996) map
+I (94) esp_image: segment 1: paddr=00013ea4 vaddr=3fc8a3d8 size=013a0h (  5024) load
+I (99) esp_image: segment 2: paddr=0001524c vaddr=40378000 size=023d8h (  9176) load
+I (108) esp_image: segment 3: paddr=0001762c vaddr=00000000 size=089ech ( 35308) 
+I (121) esp_image: segment 4: paddr=00020020 vaddr=42010020 size=0a164h ( 41316) map
+I (133) boot: Loaded app from partition at offset 0x10000
+I (133) boot: Disabling RNG early entropy source...
+ESP32-S3 RMT line probe: tx=GPIO4 rx_tap=GPIO5 command=?! pulses=7
+expected wiring: GPIO4 through 1k to shared node; GPIO5 as receive tap; shared 4.7k pull-up to 3V3
+RMT probe transmit in 5s
+RMT probe transmit in 4s
+RMT probe transmit in 3s
+RMT probe transmit in 2s
+RMT probe transmit in 1s
+RMT transaction started; sampled GPIO5 command/response window
+t=0 us state=spacing
+edge 1: t=12572 us state=marking
+edge 2: t=24516 us state=spacing
+edge 3: t=25432 us state=marking
+edge 4: t=30382 us state=spacing
+edge 5: t=32009 us state=marking
+edge 6: t=32921 us state=spacing
+edge 7: t=33734 us state=marking
+edge 8: t=34543 us state=spacing
+edge 9: t=37898 us state=marking
+edge 10: t=38710 us state=spacing
+edge 11: t=40337 us state=marking
+RMT probe sample done: changes=11 dropped=0 final_state=marking
+RMT probe transmit in 5s
+RMT probe transmit in 4s
+RMT probe transmit in 3s
+RMT probe transmit in 2s
+RMT probe transmit in 1s
+RMT transaction started; sampled GPIO5 command/response window
+t=0 us state=marking
+edge 1: t=103 us state=spacing
+edge 2: t=12609 us state=marking
+edge 3: t=24528 us state=spacing
+edge 4: t=25442 us state=marking
+edge 5: t=30393 us state=spacing
+edge 6: t=32020 us state=marking
+edge 7: t=32935 us state=spacing
+edge 8: t=33748 us state=marking
+edge 9: t=34557 us state=spacing
+edge 10: t=37912 us state=marking
+edge 11: t=38724 us state=spacing
+edge 12: t=40351 us state=marking
+RMT probe sample done: changes=12 dropped=0 final_state=marking
+RMT probe transmit in 5s
+RMT probe transmit in 4s
+RMT probe transmit in 3s
+RMT probe transmit in 2s
+RMT probe transmit in 1s
+RMT transaction started; sampled GPIO5 command/response window
+t=0 us state=marking
+edge 1: t=103 us state=spacing
+edge 2: t=12609 us state=marking
+edge 3: t=24528 us state=spacing
+edge 4: t=25442 us state=marking
+edge 5: t=30393 us state=spacing
+edge 6: t=32020 us state=marking
+edge 7: t=32935 us state=spacing
+edge 8: t=33748 us state=marking
+edge 9: t=34557 us state=spacing
+edge 10: t=37912 us state=marking
+edge 11: t=38724 us state=spacing
+edge 12: t=40351 us state=marking
+RMT probe sample done: changes=12 dropped=0 final_state=marking
+RMT probe transmit in 5s
+RMT probe transmit in 4s
+RMT probe transmit in 3s
+RMT probe transmit in 2s
+RMT probe transmit in 1s
+RMT transaction started; sampled GPIO5 command/response window
+t=0 us state=marking
+edge 1: t=102 us state=spacing
+edge 2: t=12609 us state=marking
+edge 3: t=24529 us state=spacing
+edge 4: t=25342 us state=marking
+edge 5: t=30393 us state=spacing
+edge 6: t=32020 us state=marking
+edge 7: t=32932 us state=spacing
+edge 8: t=33745 us state=marking
+edge 9: t=34554 us state=spacing
+edge 10: t=37909 us state=marking
+edge 11: t=38721 us state=spacing
+edge 12: t=40348 us state=marking
+RMT probe sample done: changes=12 dropped=0 final_state=marking
+RMT probe transmit in 5s
+RMT probe transmit in 4s
+RMT probe transmit in 3s
+RMT probe transmit in 2s

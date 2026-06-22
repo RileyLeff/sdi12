@@ -1,0 +1,192 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x15 (USB_UART_CHIP_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x40378eba
+SPIWP:0xee
+mode:DIO, clock div:2
+load:0x3fce2820,len:0x158c
+load:0x403c8700,len:0xd24
+load:0x403cb700,len:0x2f34
+entry 0x403c8924
+I (27) boot: ESP-IDF v5.5.1-838-gd66ebb86d2e 2nd stage bootloader
+I (27) boot: compile time Nov 26 2025 12:27:56
+I (27) boot: Multicore bootloader
+I (29) boot: chip revision: v0.2
+I (31) boot: efuse block revision: v1.3
+I (35) boot.esp32s3: Boot SPI Speed : 40MHz
+I (39) boot.esp32s3: SPI Mode       : DIO
+I (43) boot.esp32s3: SPI Flash Size : 16MB
+I (47) boot: Enabling RNG early entropy source...
+I (51) boot: Partition Table:
+I (54) boot: ## Label            Usage          Type ST Offset   Length
+I (60) boot:  0 nvs              WiFi data        01 02 00009000 00006000
+I (66) boot:  1 phy_init         RF data          01 01 0000f000 00001000
+I (73) boot:  2 factory          factory app      00 00 00010000 00fa0000
+I (80) boot: End of partition table
+I (83) esp_image: segment 0: paddr=00010020 vaddr=3c000020 size=04e20h ( 20000) map
+I (95) esp_image: segment 1: paddr=00014e48 vaddr=3fc8a3d8 size=01bfch (  7164) load
+I (100) esp_image: segment 2: paddr=00016a4c vaddr=40378000 size=023d8h (  9176) load
+I (108) esp_image: segment 3: paddr=00018e2c vaddr=00000000 size=071ech ( 29164) 
+I (120) esp_image: segment 4: paddr=00020020 vaddr=42010020 size=146c4h ( 83652) map
+I (142) boot: Loaded app from partition at offset 0x10000
+I (142) boot: Disabling RNG early entropy source...
+ESP32-S3 RMT/RMT demo sensor command sequence: ?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!
+starting ESP32-S3 RMT/RMT demo sensor: tx=GPIO4 rx_tap=GPIO5 tx_channel=RMT0 rx_channel=RMT4 threshold_codes=2
+wire GPIO4 through 1k to the shared node; wire GPIO5 as a receive tap to the same node; bias shared node to 3V3 with 4.7k; common ground; bench interface rev B, open-drain RMT TX plus RMT RX tap
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=0 ascii=2 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=0 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=3 all_ascii=3 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=2 ready=0 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: measurement started, service_request_required=false
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=0 ascii=2 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=0 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=0 ascii=2 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=2 ready=1 ascii=1 all_ascii=0 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: measurement started, service_request_required=false
+rmt-rx sensor: counters identify=0 start=1 ready=2 ascii=0 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=0 ascii=3 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: invalid command FramingError
+sensor trace initial mark: not required
+sensor trace run 0: spacing 2499 us
+sensor trace run 1: marking 831 us
+sensor trace run 2: spacing 2499 us
+sensor trace run 3: marking 834 us
+sensor trace run 4: spacing 834 us
+sensor trace run 5: marking 831 us
+sensor trace run 6: spacing 4167 us
+sensor trace run 7: marking 1665 us
+sensor trace run 8: spacing 1665 us
+sensor trace run 9: marking 834 us
+sensor trace run 10: spacing 834 us
+sensor trace run 11: marking 831 us
+sensor trace run 12: spacing 3333 us
+sensor trace run 13: marking 834 us
+sensor trace run 14: spacing 1665 us
+sensor trace run 15: marking 1665 us
+sensor trace run 16: spacing 1668 us
+sensor trace run 17: marking 831 us
+sensor trace run 18: spacing 2502 us
+sensor trace run 19: marking 831 us
+sensor trace run 20: spacing 2499 us
+sensor trace run 21: marking 834 us
+sensor trace run 22: spacing 834 us
+sensor trace run 23: marking 831 us
+sensor trace run 24: spacing 4167 us
+sensor trace run 25: marking 1665 us
+sensor trace run 26: spacing 1665 us
+sensor trace run 27: marking 834 us
+sensor trace run 28: spacing 834 us
+sensor trace run 29: marking 831 us
+sensor trace run 30: spacing 3333 us
+sensor trace run 31: marking 834 us
+sensor trace run 32: spacing 14166 us
+sensor trace run 33: marking 12000 us
+sensor trace run 34: spacing 4164 us
+sensor trace run 35: marking 1668 us
+sensor trace run 36: spacing 1665 us
+sensor trace run 37: marking 834 us
+sensor trace run 38: spacing 2499 us
+sensor trace run 39: marking 831 us
+sensor trace run 40: spacing 2499 us
+sensor trace run 41: marking 834 us
+sensor trace run 42: spacing 834 us
+sensor trace run 43: marking 831 us
+sensor trace run 44: spacing 4167 us
+sensor trace run 45: marking 1665 us
+sensor trace run 46: spacing 1665 us
+sensor trace run 47: marking 834 us
+sensor trace run 48: spacing 834 us
+sensor trace run 49: marking 831 us
+sensor trace run 50: spacing 3333 us
+sensor trace run 51: marking 834 us
+sensor trace run 52: spacing 3330 us
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=2 ascii=2 all_ascii=3 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0

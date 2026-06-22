@@ -1,0 +1,63 @@
+ESP-ROM:esp32s3-20210327
+Build:Mar 27 2021
+rst:0x15 (USB_UART_CHIP_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)
+Saved PC:0x40378f09
+SPIWP:0xee
+mode:DIO, clock div:2
+load:0x3fce2820,len:0x158c
+load:0x403c8700,len:0xd24
+load:0x403cb700,len:0x2f34
+entry 0x403c8924
+I (27) boot: ESP-IDF v5.5.1-838-gd66ebb86d2e 2nd stage bootloader
+I (27) boot: compile time Nov 26 2025 12:27:56
+I (27) boot: Multicore bootloader
+I (29) boot: chip revision: v0.2
+I (31) boot: efuse block revision: v1.3
+I (35) boot.esp32s3: Boot SPI Speed : 40MHz
+I (39) boot.esp32s3: SPI Mode       : DIO
+I (43) boot.esp32s3: SPI Flash Size : 16MB
+I (47) boot: Enabling RNG early entropy source...
+I (51) boot: Partition Table:
+I (54) boot: ## Label            Usage          Type ST Offset   Length
+I (60) boot:  0 nvs              WiFi data        01 02 00009000 00006000
+I (66) boot:  1 phy_init         RF data          01 01 0000f000 00001000
+I (73) boot:  2 factory          factory app      00 00 00010000 00fa0000
+I (80) boot: End of partition table
+I (83) esp_image: segment 0: paddr=00010020 vaddr=3c000020 size=03b44h ( 15172) map
+I (94) esp_image: segment 1: paddr=00013b6c vaddr=3fc8a3d8 size=01360h (  4960) load
+I (99) esp_image: segment 2: paddr=00014ed4 vaddr=40378000 size=023d8h (  9176) load
+I (108) esp_image: segment 3: paddr=000172b4 vaddr=00000000 size=08d64h ( 36196) 
+I (121) esp_image: segment 4: paddr=00020020 vaddr=42010020 size=09ed8h ( 40664) map
+I (133) boot: Loaded app from partition at offset 0x10000
+I (133) boot: Disabling RNG early entropy source...
+ESP32-S3 RMT identification response probe: tx=GPIO4 rx_tap=GPIO5 bytes=25
+uses real EspRmtTxBus sensor response path: mark_before_response + 7E1 write_all + release_line
+expected peer: UART listen probe on GPIO5 should decode 25 bytes
+RMT identification response probe transmit in 5s
+RMT identification response probe transmit in 4s
+RMT identification response probe transmit in 3s
+RMT identification response probe transmit in 2s
+RMT identification response probe transmit in 1s
+RMT identification response probe sent identification response
+RMT identification response probe transmit in 5s
+RMT identification response probe transmit in 4s
+RMT identification response probe transmit in 3s
+RMT identification response probe transmit in 2s
+RMT identification response probe transmit in 1s
+RMT identification response probe sent identification response
+RMT identification response probe transmit in 5s
+RMT identification response probe transmit in 4s
+RMT identification response probe transmit in 3s
+RMT identification response probe transmit in 2s
+RMT identification response probe transmit in 1s
+RMT identification response probe sent identification response
+RMT identification response probe transmit in 5s
+RMT identification response probe transmit in 4s
+RMT identification response probe transmit in 3s
+RMT identification response probe transmit in 2s
+RMT identification response probe transmit in 1s
+RMT identification response probe sent identification response
+RMT identification response probe transmit in 5s
+RMT identification response probe transmit in 4s
+RMT identification response probe transmit in 3s
+RMT identification response probe transmit in 2s
