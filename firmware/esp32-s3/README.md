@@ -25,6 +25,14 @@ RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-rx
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-rx
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-rx-async
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
+  rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-rx-async
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-tx-line-probe
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= \
   rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-uart-window-probe
@@ -55,28 +63,32 @@ open-drain with high/marking idle. This avoids unsafe pin sharing while giving
 RMT ownership of the outbound waveform and GPIO ownership of receive timing.
 
 `recorder-rmt-uart-rx` uses the same GPIO4 RMT transmit wiring, but listens with
-UART1 RX on GPIO5 instead of the GPIO bitbang receiver. This is intended as the
-next recorder/logger robustness path under interrupt load. `RMT-TX + UART-RX`
-is a recorder path, not the current sensor flagship. It passed owned-board smoke
-on June 11, 2026.
+UART1 RX on GPIO5 instead of the GPIO bitbang receiver. This is useful as a
+recorder/logger robustness path under interrupt load because UART can surface
+byte-level parity and framing diagnostics. It passed owned-board smoke on June
+11, 2026.
 
-The current ESP sensor flagship remains `RMT-TX + GPIO-RX`: RMT owns outbound
-waveform timing, while the generic GPIO receiver handles break, idle, command
-byte sampling, and line-release visibility through the separate GPIO5 tap.
+`RMT-TX + GPIO-RX` remains the simplest RMT-assisted ESP path: RMT owns
+outbound waveform timing, while the generic GPIO receiver handles break, idle,
+command byte sampling, and line-release visibility through the separate GPIO5
+tap. `RMT-TX + RMT-RX` is now the precision ESP32-S3 path on the owned-board
+harness, subject to the local streaming `esp-hal` patch caveat.
 
-`rmt-rx-edge-probe` uses ESP RMT RX on GPIO5 as a passive edge-capture tool. It
-prints raw pulse durations and feeds them into the shared `EdgeDecoder` in both
-ASCII 7E1 and binary 8N1 modes. RMT-RX is the candidate premium sensor/evidence
-path, but it is not promoted to a production adapter until owned-board captures
-show complete command/response, break, idle, and high-volume behavior. The first
-owned-board captures on June 11, 2026 showed real edge timing and partial
-decodes, but dropped the final transmitted byte before idle, so RMT-RX remains
-parked at probe status. On June 20, 2026, `uart-listen-probe` decoded
-`rmt-response-probe` as `0x30 0x0d 0x0a` on the same GPIO5 tap, while RMT RX
-with four memory blocks still lost the final data pulse code in steady state
-and decoded the final byte as `0x7a`. The probe now models terminal marking
-idle correctly when the final data run is present, but it cannot safely
-reconstruct pulse codes the ESP RMT RX capture path does not report.
+`recorder-rmt-rx` and `sensor-rmt-rx` use streaming ESP RMT RX on GPIO5 with
+the shared `EdgeDecoder`. `recorder-rmt-rx-async` and `sensor-rmt-rx-async`
+exercise the same composed RMT-TX/RMT-RX bus through `esp-rtos` and Embassy
+time. The streaming RX support currently depends on the repo-local
+`third_party/esp-hal-1.1.1` patch, which drains finite RMT buffers at threshold,
+end, error, and observed write-pointer progress. On June 22, 2026, the RMT/RMT
+blocking pair and the async pair completed repeated full owned-board protocol
+smokes, including no-break data collection, metadata, high-volume ASCII,
+high-volume binary, and frame-mode switching. The async pair passed a five
+minute, sixteen-round smoke after tightening the transmit-complete to
+receive-arm boundary.
+
+`rmt-rx-edge-probe` remains useful as a passive capture/debug tool. It prints
+raw pulse durations and feeds them into the shared `EdgeDecoder` in both ASCII
+7E1 and binary 8N1 modes.
 
 For the YEJMKJ ESP32-S3-WROOM-1 board, use the native USB/JTAG `USB` connector
 for flashing and logs. The CH34x-style `COM` connector can enumerate, but it did
@@ -205,26 +217,25 @@ sees edges but UART still reports timeouts.
 
 ## Full RMT RX Decision
 
-Full `esp-hal` RMT RX is in probe status for this milestone. The crate has a
-host-tested edge decoder that consumes semantic marking/spacing runs, and
-`rmt-rx-edge-probe` supplies real RMT RX captures from GPIO5 so the promotion
-decision is grounded in hardware data rather than taste.
+Full ESP32-S3 RMT RX is promoted from probe-only to an owned-board protocol
+path, with one important boundary: it relies on the repo-local streaming
+`esp-hal` RMT patch until that API is upstreamed or replaced.
 
-The promotion bar is deliberately higher than "it captured some edges." Before
-shipping RMT-RX as a sensor-role adapter, prove the stateful capture lifecycle
-around finite RMT buffers, idle-end thresholds, break/idle semantics, frame-mode
-changes, and high-volume binary traffic. Until that evidence exists, the
-higher-confidence ESP paths are:
+The June 22, 2026 streaming RX run proved the stateful capture lifecycle across
+short ASCII, long ASCII, recorder command, and binary probes. It also proved
+full recorder/sensor smokes for:
 
-- `RMT-TX + GPIO-RX` for recorder and sensor bring-up, with GPIO handling break,
-  idle, byte sampling, and response visibility.
-- `RMT-TX + UART-RX` as the candidate recorder/logger robustness path, where
-  UART can provide byte-level parity and framing diagnostics.
-- `RMT-RX + EdgeDecoder` as the candidate premium sensor/evidence path, parked
-  at probe status until captures justify promotion. The June 11, 2026 captures
-  decoded real break/byte timing but missed the final byte of both response and
-  command transmissions. The June 20, 2026 retest isolated this to final-pulse
-  loss in the RMT RX capture path, not missing bytes on the wire, so the adapter
-  lifecycle is not production-ready.
+- blocking `recorder-rmt-rx` with blocking `sensor-rmt-rx`;
+- async `recorder-rmt-rx-async` with blocking `sensor-rmt-rx`;
+- blocking `recorder-rmt-rx` with async `sensor-rmt-rx-async`;
+- async `recorder-rmt-rx-async` with async `sensor-rmt-rx-async`.
 
-See `docs/esp_rmt_completion.md` for the current completion gates.
+The async/async pair passed a five-minute, sixteen-round full smoke after
+`AsyncEspRmtTxBus` was tightened so the SDI-12 task does not yield across the
+transmit-complete to receive-arm boundary. RMT still owns waveform generation,
+but the handoff is treated as timing-critical protocol work.
+
+Before making field-compliance claims, capture independent timing/release
+evidence for break duration, mark-before-command/response duration, bit periods,
+response latency, inter-byte gaps, and line release on the target circuit. See
+`docs/esp_rmt_completion.md` for the current completion gates.

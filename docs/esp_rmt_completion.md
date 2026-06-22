@@ -23,50 +23,43 @@ are not part of the Rust protocol adapter completion claim.
   can see UART parity, framing, glitch, and FIFO overflow errors. The bench run
   passed two full rounds with `attempted=9 succeeded=9 skipped=0`, including
   high-volume ASCII and binary frame switching.
-- `rmt-rx-edge-probe` target-builds for ESP32-S3. It captures RMT RX pulse
-  codes on GPIO5, prints measured high/low durations, and feeds those runs into
-  the shared `EdgeDecoder` in ASCII 7E1 and binary 8N1 modes. On June 11,
-  2026, it captured real response and command waveforms, but the current probe
-  lifecycle consistently dropped the final transmitted byte before idle. On
-  June 20, 2026, the probe was retested against `rmt-response-probe` with four
-  RMT RX memory blocks. `uart-listen-probe` decoded the same wire signal as
-  `0x30 0x0d 0x0a`, proving the transmitter and wiring were good. RMT RX could
-  decode `0\r\n` only when the hardware capture included the final LF spacing
-  run. In steady state it still returned only seven pulse codes, omitting the
-  final pulse code and decoding the last byte as `0x7a`. It is evidence
-  tooling, not a validated production RMT RX adapter.
+- `RMT-TX/RMT-RX` now passes owned-board ESP32-S3 protocol smoke through the
+  repo-local streaming `esp-hal` RMT RX patch. On June 22, 2026, short ASCII,
+  long ASCII, command, and binary probes preserved final bytes. Blocking
+  `recorder-rmt-rx`/`sensor-rmt-rx`, mixed blocking/async pairs, and async
+  `recorder-rmt-rx-async`/`sensor-rmt-rx-async` all passed full protocol
+  smoke. The async/async pair completed a five-minute, sixteen-round smoke with
+  `attempted=9 succeeded=9 skipped=0` on every round.
+- `rmt-rx-edge-probe` remains a target-built passive capture/debug tool for
+  inspecting raw RMT RX pulse codes and shared `EdgeDecoder` behavior.
 
 ## RMT RX Decision
 
-Full `esp-hal` RMT RX is in probe status for this milestone.
+Full ESP32-S3 RMT RX is promoted from probe-only to an owned-board protocol
+path for this repository, with one explicit boundary: the working receive path
+depends on the repo-local streaming `esp-hal` RMT patch until that API is
+upstreamed, replaced, or otherwise reviewed as a maintained dependency.
 
-The RMT RX hardware API is a pulse-capture transaction API. A production-quality
-SDI-12 adapter would need a stateful capture lifecycle, finite-buffer policy,
-idle-end threshold handling, semantic conversion from captured half-pulses to
-marking/spacing runs, and integration with responder break/idle semantics. The
-existing edge decoder is the right protocol core for that, and the adapter now
-has host tests for ESP RMT capture-end semantics. The current blocker is below
-that layer: the safe `esp-hal` blocking RMT RX transaction can end without
-returning the final data pulse code before terminal marking idle. That loss
-cannot be reconstructed generally for arbitrary command, CRC, or binary bytes.
+The RMT RX hardware API is still fundamentally a pulse-capture API. The Rust
+adapter owns the stateful capture lifecycle, finite-buffer policy, idle-end
+threshold handling, semantic conversion from captured half-pulses to
+marking/spacing runs, and integration with recorder/responder break, idle, and
+frame-mode semantics. The shared `EdgeDecoder` is the protocol core; the local
+HAL streaming transaction is the hardware drain mechanism that made final-byte
+loss go away.
 
-For this milestone, `RMT-TX/GPIO-RX` and `RMT-TX/UART-RX` are the preferred ESP
-paths:
+For this milestone, the ESP paths have complementary roles:
 
-- RMT owns outbound break, mark, ASCII 7E1, and binary 8N1 waveform timing.
-- GPIO RX keeps break and idle detection available through the generic semantic
-  GPIO bus.
-- UART RX can provide byte-level parity/framing diagnostics under interrupt
-  load for recorder use.
-- RMT RX plus `EdgeDecoder` is the candidate premium sensor/evidence path, but
-  remains parked. The captures prove useful edge timing and show that terminal
-  marking idle can complete a final stop bit when the final data run is present,
-  but the steady-state final-pulse-code loss prevents complete
-  command/response reception.
+- `RMT-TX/GPIO-RX` remains the broadest, simplest owned-board RMT-assisted path.
+- `RMT-TX/UART-RX` remains useful for recorder byte-level parity/framing
+  diagnostics under interrupt load.
+- `RMT-TX/RMT-RX` is now the premium ESP32-S3 protocol path for precise receive
+  edge capture, subject to the local HAL patch caveat.
+- `rmt-rx-edge-probe` remains the diagnostic tool for raw capture inspection.
 
-Promote full RMT RX only after `rmt-rx-edge-probe` captures show that the
-stateful capture lifecycle can cover the protocol behavior cleanly and that it
-adds robustness beyond the GPIO/UART receive paths.
+Do not extend this claim to field electrical compliance or arbitrary ESP chips
+without target validation. The owned-board claim covers the two ESP32-S3-WROOM-1
+boards and rev B logic-level harness described in the evidence notes.
 
 ## Completion Gates
 
@@ -84,12 +77,10 @@ harness:
    response latency, inter-byte gaps, and release behavior.
 4. Keep host tests and ESP32-S3 target builds green for the adapter and firmware
    binaries.
-5. Run `rmt-rx-edge-probe` against a transmitting counterpart and decide whether
-   RMT-RX is promoted to a sensor-role adapter now or parked with evidence and a
-   clear reason. Status: parked after June 11, 2026 captures dropped the final
-   byte of response and command transmissions; reconfirmed on June 20, 2026 as
-   final-pulse-code loss from the ESP RMT RX capture path, with UART proving the
-   bytes were present on the wire.
+5. Keep streaming RMT-RX in the regression set. Status: promoted after June 22,
+   2026 probes and full blocking/async recorder/sensor smokes. Remaining work
+   is upstream-quality review and host coverage for the local HAL streaming
+   transaction, not basic owned-board protocol viability.
 6. Keep this document, the adapter capability matrix, and platform validation
    notes aligned with the measured status.
 
@@ -110,6 +101,7 @@ Bench recovery order:
    same full smoke summary.
 5. If UART RX fails only after the line probe and GPIO recorder pass, flash
    `uart-rx-probe` to inspect raw UART events from GPIO5.
-6. Flash `rmt-rx-edge-probe` on the passive receiver side and run it against
-   `rmt-response-probe`, `sensor-rmt-tx`, and at least one recorder command
-   source to collect the RMT-RX promotion evidence.
+6. Flash `recorder-rmt-rx`/`sensor-rmt-rx` and
+   `recorder-rmt-rx-async`/`sensor-rmt-rx-async` when validating RMT RX
+   lifecycle changes. Use `rmt-rx-edge-probe` only when raw pulse-code evidence
+   is needed.

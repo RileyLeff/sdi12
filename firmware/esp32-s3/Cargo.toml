@@ -60,6 +60,10 @@ name = "sensor-rmt-rx"
 path = "src/bin/sensor-rmt-rx.rs"
 
 [[bin]]
+name = "sensor-rmt-rx-async"
+path = "src/bin/sensor-rmt-rx-async.rs"
+
+[[bin]]
 name = "sensor-rmt-rx-command-probe"
 path = "src/bin/sensor-rmt-rx-command-probe.rs"
 

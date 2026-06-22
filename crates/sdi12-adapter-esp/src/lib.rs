@@ -1103,6 +1103,12 @@ pub mod esp_hal_uart {
 ))]
 pub mod esp_hal_rmt {
     #[cfg(feature = "async")]
+    use core::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    #[cfg(feature = "async")]
     use esp_hal::Async;
     #[cfg(feature = "async")]
     use esp_hal::rmt::AsyncRxStreamingTransaction;
@@ -3755,7 +3761,8 @@ pub mod esp_hal_rmt {
                 .prepare_for_local_tx()
                 .map_err(EspRmtTxBusError::Inner)?;
             self.rx_armed_after_tx = false;
-            let result = self.tx.transmit(&self.pulse_codes[..symbol_count]).await;
+            let result =
+                wait_tx_future_blocking(self.tx.transmit(&self.pulse_codes[..symbol_count]));
             match result {
                 Ok(()) => {
                     self.rx_needs_flush = true;
@@ -4064,6 +4071,24 @@ pub mod esp_hal_rmt {
 
     fn duration_max(a: Duration, b: Duration) -> Duration {
         if a >= b { a } else { b }
+    }
+
+    #[cfg(feature = "async")]
+    fn wait_tx_future_blocking(
+        future: impl Future<Output = Result<(), HalRmtError>>,
+    ) -> Result<(), HalRmtError> {
+        // SDI-12 turnaround is tight enough that yielding between RMT TX
+        // completion and RX re-arm can miss fast responder traffic. RMT still
+        // owns the waveform timing; this only polls TX completion synchronously.
+        let mut future = core::pin::pin!(future);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(result) => return result,
+                Poll::Pending => core::hint::spin_loop(),
+            }
+        }
     }
 
     #[cfg(feature = "async")]

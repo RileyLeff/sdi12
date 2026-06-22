@@ -448,14 +448,13 @@ Current confidence:
   `esp_hal::rmt::PulseCode`. The encoder now sizes worst-case symbol capacity,
   keeps appends transactional, splits over-long pulses into legal RMT halves,
   and flushes at byte boundaries if a staging buffer fills.
-- `sdi12-adapter-esp` also includes a pure host-tested edge-stream decoder for
-  future RMT RX work. It consumes semantic marking/spacing runs, emits break,
-  byte, parity, and framing events for ASCII 7E1 and binary 8N1, and can convert
-  RMT half-pulses through the selected line-level mapping. It also has
-  regression coverage for ESP RMT RX capture-end behavior: terminal marking
-  idle can complete a final stop bit when the final data run is captured, but a
-  missing final data pulse code cannot be reconstructed safely. This is decoder
-  groundwork and evidence tooling, not a validated RMT RX hardware adapter yet.
+- `sdi12-adapter-esp` includes a shared edge-stream decoder for RMT RX. It
+  consumes semantic marking/spacing runs, emits break, byte, parity, and
+  framing events for ASCII 7E1 and binary 8N1, and converts RMT half-pulses
+  through the selected line-level mapping. Earlier one-shot RMT RX captures
+  could lose the final data pulse before terminal marking idle; the repo-local
+  streaming `esp-hal` patch fixes that by draining finite RMT buffers at
+  threshold, end, error, and observed write-pointer progress.
 - `firmware/esp32-s3` builds `recorder-rmt-tx` and `sensor-rmt-tx` for
   `xtensa-esp32s3-none-elf`. These are hybrid RMT-TX/GPIO-RX examples: GPIO4
   is owned by RMT channel 0 for outbound waveforms, while GPIO5 is a separate
@@ -467,6 +466,10 @@ Current confidence:
   `xtensa-esp32s3-none-elf`. It keeps RMT TX on GPIO4 but uses UART1 RX on
   GPIO5 for recorder byte reception and error events. It passed owned-board
   recorder smoke on June 11, 2026 and was reconfirmed on June 20, 2026.
+- `firmware/esp32-s3` builds `recorder-rmt-rx`, `sensor-rmt-rx`,
+  `recorder-rmt-rx-async`, and `sensor-rmt-rx-async` for
+  `xtensa-esp32s3-none-elf`. These use streaming RMT RX on GPIO5 plus RMT TX on
+  GPIO4, with async variants running under `esp-rtos` and Embassy time.
 - `firmware/esp32-s3` also builds `uart-rx-probe`, which sends `?!` with RMT on
   GPIO4 and prints raw UART RX events from GPIO5 after clearing local echo and
   UART error state.
@@ -502,6 +505,14 @@ Current confidence:
   and decoded the final byte as `0x7a`. This parks RMT-RX as evidence tooling
   until a lower-level streaming/threshold reader or HAL fix can prove complete
   captures.
+- On June 22, 2026, the repo-local streaming RMT RX patch replaced the lossy
+  one-shot capture lifecycle. Short ASCII, long ASCII, recorder command, and
+  binary probes preserved final bytes. `recorder-rmt-rx`/`sensor-rmt-rx` passed
+  repeated blocking full protocol smoke, mixed blocking/async RMT-RX pairs
+  passed, and `recorder-rmt-rx-async`/`sensor-rmt-rx-async` passed a
+  five-minute, sixteen-round full async smoke with `attempted=9 succeeded=9
+  skipped=0` on every round. This promotes ESP32-S3 RMT RX to an owned-board
+  protocol path, while the local HAL patch still needs upstream-quality review.
 - For the YEJMKJ ESP32-S3-WROOM-1 dev boards used in that run, the native
   USB/JTAG `USB` connector reliably flashed and logged firmware. The `COM`
   connector enumerated through a CH34x-style path but failed app flash writes in
@@ -524,6 +535,10 @@ Current confidence:
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-tx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-uart-rx
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-tx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-rx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-rx
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin recorder-rmt-rx-async
+  RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin sensor-rmt-rx-async
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-tx-line-probe
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-response-probe
   RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build -Z build-std=core --release --target xtensa-esp32s3-none-elf -p sdi12-firmware-esp32-s3 --bin rmt-rx-edge-probe
@@ -562,8 +577,8 @@ Resume criteria:
   inter-byte gaps, and responder latency.
 - Keep `recorder-rmt-uart-rx` in the bench regression set when changing ESP RMT
   TX or receive-boundary code; it is now a smoke-passed recorder path.
-- Defer a full `esp-hal` RMT RX hardware adapter until the final-pulse-code
-  capture loss is resolved. The host-tested edge decoder is the protocol
-  foundation, but a real RMT RX adapter still needs a lower-level capture
-  lifecycle or HAL support that can expose every pulse code, plus finite-buffer
-  policy and break/idle semantics proven on hardware.
+- Keep the streaming RMT RX paths in the bench regression set when changing ESP
+  RMT code. The final-pulse-code loss is resolved by the repo-local streaming
+  HAL path, but that HAL patch still needs upstream-quality review, host tests
+  around wrap/end/error behavior, and repeat hardware evidence after substantial
+  receive-lifecycle changes.

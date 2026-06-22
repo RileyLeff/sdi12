@@ -46,6 +46,7 @@ evidence that final bytes are preserved.
   `AsyncRecorderBus` or `AsyncResponderBus`.
 - Firmware probes now include:
   - `recorder-rmt-rx-async`;
+  - `sensor-rmt-rx-async`;
   - `rmt-rx-ascii-response-probe`;
   - `rmt-rx-async-ascii-response-probe`;
   - strengthened `rmt-rx-bus-probe` binary packet comparison;
@@ -91,7 +92,8 @@ Passed:
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build \
   -Z build-std=core --release --target xtensa-esp32s3-none-elf \
   -p sdi12-firmware-esp32-s3 \
-  --bin sensor-rmt-rx --bin recorder-rmt-rx --bin recorder-rmt-rx-async \
+  --bin sensor-rmt-rx --bin sensor-rmt-rx-async \
+  --bin recorder-rmt-rx --bin recorder-rmt-rx-async \
   --bin recorder-rmt-uart-rx --bin rmt-response-probe \
   --bin rmt-ident-response-probe --bin rmt-binary-response-probe \
   --bin rmt-rx-ascii-response-probe --bin rmt-rx-async-ascii-response-probe \
@@ -115,6 +117,15 @@ Passed:
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check \
   -Z build-std=core --target xtensa-esp32s3-none-elf \
   -p sdi12-firmware-esp32-s3 --bin recorder-rmt-rx-async
+```
+
+Passed after adding the async responder smoke firmware:
+
+```text
+. ~/export-esp.sh &&
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check \
+  -Z build-std=core --target xtensa-esp32s3-none-elf \
+  -p sdi12-firmware-esp32-s3 --bin sensor-rmt-rx-async --bin recorder-rmt-rx-async
 ```
 
 Passed:
@@ -193,6 +204,36 @@ Async composed RMT/RMT recorder smoke:
   measurement, continuous data, metadata, high-volume ASCII, and high-volume
   binary frame switching over `AsyncEspRmtTxBus<AsyncEspRmtRxBus<...>>`.
 
+Async composed RMT/RMT responder + recorder smoke:
+
+- Sensor: `sensor-rmt-rx-async`
+- Recorder: `recorder-rmt-rx-async`
+- Runtime: `esp-rtos 0.3.0` with Embassy time/executor integration on both
+  boards.
+- First async/async run exposed intermittent `RetryExhausted { attempts: 9,
+  last: ResponseStartTimeout }` failures around short no-break follow-up
+  responses. Recorder debug snapshots showed the RMT RX stream armed but seeing
+  zero pulse codes, so the failure was treated as a critical turnaround/schedule
+  margin issue rather than a decoder error.
+- Fix under test: `AsyncEspRmtTxBus` now drives the HAL TX future to completion
+  with a tight poll loop before arming the receive half. RMT still owns the
+  waveform generation, but the SDI-12 task does not yield across the
+  transmit-complete to receive-arm boundary.
+- Mixed-pair isolation:
+  - `sensor-rmt-rx-async` + `recorder-rmt-rx` passed six full smoke rounds.
+  - `sensor-rmt-rx` + `recorder-rmt-rx-async` passed six full smoke rounds.
+- Final async/async evidence:
+  - A two-minute run passed seven consecutive full smoke rounds.
+  - A five-minute run passed sixteen consecutive full smoke rounds.
+  - Every recorder round reported `attempted=9 succeeded=9 skipped=0`.
+  - Sensor counters confirmed that no-break data, metadata, high-volume ASCII,
+    and high-volume binary subcommands were served inside the responder awake
+    window rather than merely logging the outer fresh-break command.
+- Coverage: address query, acknowledge active, identify, measurement, CRC
+  measurement, continuous data, metadata, high-volume ASCII, high-volume binary,
+  no-break follow-up commands, ASCII 7E1 to binary 8N1 frame switching, and
+  async responder/recorder bus composition.
+
 ## Full RMT/RMT Protocol Smoke
 
 - Sensor: `sensor-rmt-rx`
@@ -242,14 +283,13 @@ work locally:
   owned ESP32-S3 hardware;
 - the async composed RMT-TX/RMT-RX recorder path passes repeated full protocol
   smoke rounds on owned ESP32-S3 hardware;
+- the async composed RMT-TX/RMT-RX responder and recorder path passes repeated
+  full protocol smoke rounds on owned ESP32-S3 hardware;
 - full RMT/RMT recorder/sensor protocol smoke passed repeatedly;
 - existing RMT-TX/GPIO-RX and RMT-TX/UART-RX paths still pass.
 
 This does not complete the full RMT-RX goal yet. Remaining work:
 
-- add direct async responder firmware smoke if we want sensor-side runtime
-  evidence for `AsyncResponderBus`; the composed bus already compile-checks as
-  both `AsyncRecorderBus` and `AsyncResponderBus`;
 - add host tests directly around chunked streaming drains, wraparound,
   threshold/end/error status, and debug snapshot behavior in the local HAL
   patch where possible;
