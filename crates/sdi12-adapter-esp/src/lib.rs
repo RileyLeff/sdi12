@@ -16,7 +16,8 @@
 //!   harness after the receive-boundary refactor.
 //! - RMT-RX edge capture: owned-board protocol smoke passed with the local
 //!   streaming `esp-hal` RX patch. The blocking path is hardware-proven; the
-//!   async path is opt-in and built on the same streaming transaction model.
+//!   async receive path and async composed RMT-TX/RMT-RX recorder path are
+//!   opt-in and hardware-proven on the same streaming transaction model.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(async_fn_in_trait)]
@@ -1116,8 +1117,9 @@ pub mod esp_hal_rmt {
     use sdi12_adapter_gpio::Timer;
     #[cfg(feature = "async")]
     use sdi12_bus::{
-        AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncFlush, AsyncMonotonicClock,
-        AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent,
+        AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncFlush,
+        AsyncMonotonicClock, AsyncReadByte, AsyncReleaseLine, AsyncSetFrameMode, AsyncWaitForEvent,
+        AsyncWriteByte,
     };
     use sdi12_bus::{
         BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
@@ -3430,6 +3432,614 @@ pub mod esp_hal_rmt {
             let elapsed = self.prepare_rx_after_local_tx()?;
             self.inner
                 .wait_for_event(timeout.saturating_sub(elapsed))
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    pub struct AsyncEspRmtTxBus<'d, R, const SYMBOLS: usize> {
+        tx: Channel<'d, Async, Tx>,
+        inner: R,
+        levels: RmtLineLevels,
+        mode: FrameMode,
+        symbols: [RmtSymbol; SYMBOLS],
+        pulse_codes: [PulseCode; SYMBOLS],
+        expected_echo: ExpectedRmtEcho<SYMBOLS>,
+        half_pulses: usize,
+        pending_drive: Option<LineState>,
+        pending_rx_mode: Option<FrameMode>,
+        deferred_response_mark: Option<DeferredResponseMark>,
+        rx_needs_flush: bool,
+        rx_armed_after_tx: bool,
+    }
+
+    #[cfg(feature = "async")]
+    impl<'d, R, const SYMBOLS: usize> AsyncEspRmtTxBus<'d, R, SYMBOLS> {
+        pub fn new_unprimed(tx: Channel<'d, Async, Tx>, inner: R, levels: RmtLineLevels) -> Self {
+            Self {
+                tx,
+                inner,
+                levels,
+                mode: FrameMode::Ascii7E1,
+                symbols: [RmtSymbol::END; SYMBOLS],
+                pulse_codes: [PulseCode::end_marker(); SYMBOLS],
+                expected_echo: ExpectedRmtEcho::new(),
+                half_pulses: 0,
+                pending_drive: None,
+                pending_rx_mode: Some(FrameMode::Ascii7E1),
+                deferred_response_mark: None,
+                rx_needs_flush: false,
+                rx_armed_after_tx: false,
+            }
+        }
+
+        pub async fn try_new_released(
+            tx: Channel<'d, Async, Tx>,
+            inner: R,
+            levels: RmtLineLevels,
+        ) -> Result<Self, EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx
+                + AsyncFlush
+                + AsyncMonotonicClock
+                + AsyncSetFrameMode
+                + ErrorType
+                + PrepareLocalTx,
+        {
+            let mut bus = Self::new_unprimed(tx, inner, levels);
+            bus.prime_released().await?;
+            Ok(bus)
+        }
+
+        pub fn into_parts(self) -> (Channel<'d, Async, Tx>, R) {
+            (self.tx, self.inner)
+        }
+
+        pub const fn frame_mode(&self) -> FrameMode {
+            self.mode
+        }
+
+        pub fn expected_local_waveform(&self) -> &[RmtSymbol] {
+            self.expected_echo.symbols()
+        }
+
+        pub const fn expected_local_waveform_half_pulses(&self) -> usize {
+            self.expected_echo.half_pulses()
+        }
+
+        pub const fn expected_local_waveform_truncated(&self) -> bool {
+            self.expected_echo.truncated()
+        }
+
+        pub fn clear_expected_local_waveform(&mut self) {
+            self.expected_echo.clear();
+        }
+
+        pub fn inner_ref(&self) -> &R {
+            &self.inner
+        }
+
+        pub fn inner_mut(&mut self) -> &mut R {
+            &mut self.inner
+        }
+
+        pub async fn prime_released(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx
+                + AsyncFlush
+                + AsyncMonotonicClock
+                + AsyncSetFrameMode
+                + ErrorType
+                + PrepareLocalTx,
+        {
+            self.flush().await?;
+            if SYMBOLS < 2 {
+                return Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall));
+            }
+            let marking = level_from_rmt(self.levels.level_for_state(LineState::Marking));
+            self.pulse_codes[0] = PulseCode::new(marking, 1, marking, 1);
+            self.pulse_codes[1] = PulseCode::end_marker();
+            self.transmit_pulse_codes(2).await?;
+            self.reset_tx_buffer();
+            self.expected_echo.clear();
+            Ok(())
+        }
+
+        pub async fn finish_local_tx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx
+                + AsyncFlush
+                + AsyncMonotonicClock
+                + AsyncSetFrameMode
+                + ErrorType
+                + PrepareLocalTx,
+        {
+            self.materialize_deferred_response_mark().await?;
+            if self.half_pulses > 0 {
+                self.flush().await?;
+            }
+            Ok(())
+        }
+
+        pub async fn prepare_rx_after_local_tx(
+            &mut self,
+        ) -> Result<Duration, EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx
+                + AsyncFlush
+                + AsyncMonotonicClock
+                + AsyncSetFrameMode
+                + ErrorType
+                + PrepareLocalTx,
+        {
+            self.finish_local_tx().await?;
+            if let Some(mode) = self.pending_rx_mode.take() {
+                self.inner
+                    .set_frame_mode(mode)
+                    .await
+                    .map_err(EspRmtTxBusError::Inner)?;
+            }
+            if self.rx_needs_flush {
+                self.inner.flush().await.map_err(EspRmtTxBusError::Inner)?;
+                self.inner
+                    .arm_rx_after_local_tx()
+                    .map_err(EspRmtTxBusError::Inner)?;
+                self.rx_needs_flush = false;
+            }
+            Ok(Duration::zero())
+        }
+
+        fn begin_local_tx_if_prepared(&mut self) {
+            if self.half_pulses == 0
+                && self.deferred_response_mark.is_none()
+                && !self.rx_needs_flush
+            {
+                self.expected_echo.clear();
+            }
+        }
+
+        async fn defer_response_mark(
+            &mut self,
+            duration: Duration,
+        ) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: AsyncMonotonicClock + ErrorType,
+        {
+            self.begin_local_tx_if_prepared();
+            self.deferred_response_mark = Some(DeferredResponseMark {
+                started_at: self.inner.now().await.map_err(EspRmtTxBusError::Inner)?,
+                duration,
+            });
+            Ok(())
+        }
+
+        async fn materialize_deferred_response_mark(
+            &mut self,
+        ) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: AsyncMonotonicClock + ErrorType,
+        {
+            let Some(mark) = self.deferred_response_mark.take() else {
+                return Ok(());
+            };
+            let now = self.inner.now().await.map_err(EspRmtTxBusError::Inner)?;
+            let elapsed = now.saturating_sub(mark.started_at);
+            let remaining = mark.duration.saturating_sub(elapsed);
+            if remaining.as_micros() == 0 {
+                return Ok(());
+            }
+
+            self.pending_drive = Some(LineState::Marking);
+            self.append_pending_state(remaining)?;
+            Ok(())
+        }
+
+        fn append_pending_state(
+            &mut self,
+            duration: Duration,
+        ) -> Result<bool, EspRmtTxBusError<R::Error>>
+        where
+            R: ErrorType,
+        {
+            let Some(state) = self.pending_drive else {
+                return Ok(false);
+            };
+            self.begin_local_tx_if_prepared();
+            let mut encoder =
+                RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+            encoder.append_state_ticks(state, rmt_ticks_from_duration(duration))?;
+            ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
+            self.half_pulses = encoder.half_pulses();
+            Ok(true)
+        }
+
+        async fn append_pending_state_chunked(
+            &mut self,
+            duration: Duration,
+        ) -> Result<bool, EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx
+                + AsyncFlush
+                + AsyncMonotonicClock
+                + AsyncSetFrameMode
+                + ErrorType
+                + PrepareLocalTx,
+        {
+            self.materialize_deferred_response_mark().await?;
+            if self.pending_drive.is_none() {
+                return Ok(false);
+            }
+
+            let max_chunk_ticks = rmt_max_state_ticks_for_symbols(SYMBOLS);
+            if max_chunk_ticks == 0 {
+                return Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall));
+            }
+
+            let mut remaining = duration.as_micros();
+            while remaining > 0 {
+                let chunk = remaining.min(max_chunk_ticks);
+                match self.append_pending_state(Duration::from_micros(chunk)) {
+                    Ok(true) => {
+                        remaining -= chunk;
+                        if remaining > 0 {
+                            self.flush().await?;
+                        }
+                    }
+                    Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
+                        if self.half_pulses > 0 =>
+                    {
+                        self.flush().await?;
+                    }
+                    Err(error) => return Err(error),
+                    Ok(false) => return Ok(false),
+                }
+            }
+            Ok(true)
+        }
+
+        async fn append_byte(&mut self, byte: u8) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: AsyncMonotonicClock + ErrorType,
+        {
+            self.materialize_deferred_response_mark().await?;
+            self.begin_local_tx_if_prepared();
+            self.pending_drive = None;
+            let mut encoder =
+                RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+            encoder.append_byte(self.mode, byte)?;
+            ensure_finishable::<R::Error, SYMBOLS>(encoder.half_pulses())?;
+            self.half_pulses = encoder.half_pulses();
+            Ok(())
+        }
+
+        async fn append_byte_or_flush(&mut self, byte: u8) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx
+                + AsyncFlush
+                + AsyncMonotonicClock
+                + AsyncSetFrameMode
+                + ErrorType
+                + PrepareLocalTx,
+        {
+            match self.append_byte(byte).await {
+                Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall))
+                    if self.half_pulses > 0 =>
+                {
+                    self.flush().await?;
+                    self.append_byte(byte).await
+                }
+                result => result,
+            }
+        }
+
+        fn reset_tx_buffer(&mut self) {
+            self.half_pulses = 0;
+            self.pending_drive = None;
+            self.deferred_response_mark = None;
+            for symbol in self.symbols.iter_mut() {
+                *symbol = RmtSymbol::END;
+            }
+            for pulse_code in self.pulse_codes.iter_mut() {
+                *pulse_code = PulseCode::end_marker();
+            }
+        }
+
+        async fn transmit_pulse_codes(
+            &mut self,
+            symbol_count: usize,
+        ) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx + AsyncSetFrameMode + ErrorType + PrepareLocalTx,
+        {
+            self.inner
+                .prepare_for_local_tx()
+                .map_err(EspRmtTxBusError::Inner)?;
+            self.rx_armed_after_tx = false;
+            let result = self.tx.transmit(&self.pulse_codes[..symbol_count]).await;
+            match result {
+                Ok(()) => {
+                    self.rx_needs_flush = true;
+                    let arm_result = self.arm_inner_after_completed_tx().await;
+                    self.expected_echo
+                        .record_symbols(self.levels, &self.symbols[..symbol_count]);
+                    arm_result?;
+                    Ok(())
+                }
+                Err(error) => Err(EspRmtTxBusError::Rmt(error)),
+            }
+        }
+
+        async fn arm_inner_after_completed_tx(&mut self) -> Result<(), EspRmtTxBusError<R::Error>>
+        where
+            R: ArmRxAfterLocalTx + AsyncSetFrameMode + ErrorType,
+        {
+            if let Some(mode) = self.pending_rx_mode.take() {
+                self.inner
+                    .set_frame_mode(mode)
+                    .await
+                    .map_err(EspRmtTxBusError::Inner)?;
+            }
+            self.inner
+                .arm_rx_after_local_tx()
+                .map_err(EspRmtTxBusError::Inner)?;
+            self.rx_needs_flush = false;
+            self.rx_armed_after_tx = true;
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> ErrorType for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        type Error = EspRmtTxBusError<R::Error>;
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncSetFrameMode for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx + AsyncSetFrameMode + ErrorType,
+    {
+        async fn set_frame_mode(&mut self, mode: FrameMode) -> Result<(), Self::Error> {
+            let changed = self.mode != mode;
+            self.mode = mode;
+            if self.half_pulses == 0 {
+                if changed {
+                    self.inner
+                        .set_frame_mode(mode)
+                        .await
+                        .map_err(EspRmtTxBusError::Inner)?;
+                    self.inner
+                        .arm_rx_after_local_tx()
+                        .map_err(EspRmtTxBusError::Inner)?;
+                    self.rx_needs_flush = false;
+                    self.rx_armed_after_tx = true;
+                }
+                self.pending_rx_mode = None;
+            } else {
+                self.pending_rx_mode = Some(mode);
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncDriveLine for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ErrorType,
+    {
+        async fn drive_line(&mut self, state: LineState) -> Result<(), Self::Error> {
+            self.pending_drive = Some(state);
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncReleaseLine for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncReleaseLine
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn release_line(&mut self) -> Result<(), Self::Error> {
+            self.finish_local_tx().await?;
+            self.inner
+                .release_line()
+                .await
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncDelay for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncDelay
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn delay(&mut self, mut duration: Duration) -> Result<(), Self::Error> {
+            if self.pending_drive == Some(LineState::Marking)
+                && duration == sdi12_bus::MARK_BEFORE_RESPONSE
+            {
+                if let Some(adjusted) = self.inner.take_response_mark_delay_override() {
+                    duration = adjusted.min(duration);
+                }
+                return self.defer_response_mark(duration).await;
+            }
+
+            match self.append_pending_state_chunked(duration).await {
+                Ok(true) => Ok(()),
+                Err(error) => Err(error),
+                Ok(false) => self
+                    .inner
+                    .delay(duration)
+                    .await
+                    .map_err(EspRmtTxBusError::Inner),
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncMonotonicClock for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: AsyncMonotonicClock + ErrorType,
+    {
+        async fn now(&mut self) -> Result<Duration, Self::Error> {
+            self.inner.now().await.map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncWriteByte for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn write_byte(&mut self, byte: u8) -> Result<(), Self::Error> {
+            self.append_byte_or_flush(byte).await
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncReadByte for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncReadByte
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn read_byte(&mut self, timeout: Duration) -> Result<Option<u8>, Self::Error> {
+            let elapsed = self.prepare_rx_after_local_tx().await?;
+            self.rx_armed_after_tx = false;
+            self.inner
+                .read_byte(timeout.saturating_sub(elapsed))
+                .await
+                .map_err(EspRmtTxBusError::Inner)
+        }
+
+        async fn read_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            let elapsed = self.prepare_rx_after_local_tx().await?;
+            self.rx_armed_after_tx = false;
+            self.inner
+                .read_event(timeout.saturating_sub(elapsed))
+                .await
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncFlush for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn flush(&mut self) -> Result<(), Self::Error> {
+            self.materialize_deferred_response_mark().await?;
+            if self.half_pulses == 0 {
+                Ok(())
+            } else {
+                let result = (|| {
+                    let encoder =
+                        RmtSymbolEncoder::resume(self.levels, &mut self.symbols, self.half_pulses);
+                    let symbol_count = encoder.finish()?;
+                    copy_symbols_as_pulse_codes(
+                        &self.symbols[..symbol_count],
+                        &mut self.pulse_codes,
+                    )?;
+                    Ok(symbol_count)
+                })();
+                let result = match result {
+                    Ok(symbol_count) => self.transmit_pulse_codes(symbol_count).await,
+                    Err(error) => Err(error),
+                };
+                self.reset_tx_buffer();
+                result
+            }
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncDetectBreak for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncDetectBreak
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn wait_for_break(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<Duration>, Self::Error> {
+            let elapsed = self.prepare_rx_after_local_tx().await?;
+            self.inner
+                .wait_for_break(timeout.saturating_sub(elapsed))
+                .await
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncDetectIdle for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncDetectIdle
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncSetFrameMode
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn wait_for_idle(
+            &mut self,
+            timeout: Duration,
+        ) -> Result<Option<Duration>, Self::Error> {
+            let elapsed = self.prepare_rx_after_local_tx().await?;
+            self.inner
+                .wait_for_idle(timeout.saturating_sub(elapsed))
+                .await
+                .map_err(EspRmtTxBusError::Inner)
+        }
+    }
+
+    #[cfg(feature = "async")]
+    impl<R, const SYMBOLS: usize> AsyncWaitForEvent for AsyncEspRmtTxBus<'_, R, SYMBOLS>
+    where
+        R: ArmRxAfterLocalTx
+            + AsyncFlush
+            + AsyncMonotonicClock
+            + AsyncSetFrameMode
+            + AsyncWaitForEvent
+            + ErrorType
+            + PrepareLocalTx,
+    {
+        async fn wait_for_event(&mut self, timeout: Duration) -> Result<BusEvent, Self::Error> {
+            let elapsed = self.prepare_rx_after_local_tx().await?;
+            self.inner
+                .wait_for_event(timeout.saturating_sub(elapsed))
+                .await
                 .map_err(EspRmtTxBusError::Inner)
         }
     }

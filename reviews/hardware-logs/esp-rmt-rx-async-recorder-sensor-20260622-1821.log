@@ -1,0 +1,21 @@
+ESP32-S3 RMT/RMT demo sensor command sequence: ?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!
+starting ESP32-S3 RMT/RMT demo sensor: tx=GPIO4 rx_tap=GPIO5 tx_channel=RMT0 rx_channel=RMT4 threshold_codes=2
+wire GPIO4 through 1k to the shared node; wire GPIO5 as a receive tap to the same node; bias shared node to 3V3 with 4.7k; common ground; bench interface rev B, open-drain RMT TX plus RMT RX tap
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=0 ready=1 ascii=0 all_ascii=0 binary=1 hb_start=0 hb_read=1 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=4 ascii=1 all_ascii=1 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=0 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=0
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=1 ascii=2 all_ascii=2 binary=0 hb_start=0 hb_read=0 metadata=1
+rmt-rx sensor: responded
+rmt-rx sensor: counters identify=0 start=1 ready=3 ascii=0 all_ascii=1 binary=1 hb_start=1 hb_read=1 metadata=0

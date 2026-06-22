@@ -39,10 +39,15 @@ evidence that final bytes are preserved.
 - `AsyncEspRmtRxBus` exposes the RMT-RX/`EdgeDecoder` receive half behind the
   opt-in `sdi12-adapter-esp/async` feature. It implements async byte/event,
   break, and idle detection using RMT threshold/end/error wakeups plus explicit
-  timeout handling. This is compile-checked on ESP32-S3 but is not yet backed
-  by async firmware smoke evidence.
+  timeout handling. It is now backed by an ESP32-S3 async receive probe using
+  `esp-rtos`/Embassy time.
+- `AsyncEspRmtTxBus` mirrors the blocking composed RMT TX bus over
+  `esp-hal`'s async RMT TX future and can compose with `AsyncEspRmtRxBus` as an
+  `AsyncRecorderBus` or `AsyncResponderBus`.
 - Firmware probes now include:
+  - `recorder-rmt-rx-async`;
   - `rmt-rx-ascii-response-probe`;
+  - `rmt-rx-async-ascii-response-probe`;
   - strengthened `rmt-rx-bus-probe` binary packet comparison;
   - `sensor-rmt-rx-command-probe`;
   - `sensor-rmt-rx` and `recorder-rmt-rx` full protocol smoke bins.
@@ -86,11 +91,39 @@ Passed:
 RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build \
   -Z build-std=core --release --target xtensa-esp32s3-none-elf \
   -p sdi12-firmware-esp32-s3 \
-  --bin sensor-rmt-rx --bin recorder-rmt-rx --bin recorder-rmt-uart-rx \
-  --bin rmt-response-probe --bin rmt-ident-response-probe \
-  --bin rmt-binary-response-probe --bin rmt-rx-ascii-response-probe \
+  --bin sensor-rmt-rx --bin recorder-rmt-rx --bin recorder-rmt-rx-async \
+  --bin recorder-rmt-uart-rx --bin rmt-response-probe \
+  --bin rmt-ident-response-probe --bin rmt-binary-response-probe \
+  --bin rmt-rx-ascii-response-probe --bin rmt-rx-async-ascii-response-probe \
   --bin rmt-rx-bus-probe --bin sensor-rmt-rx-command-probe \
   --bin recorder-rmt-tx --bin sensor-rmt-tx --bin rmt-tx-line-probe
+```
+
+Passed after adding the `esp-rtos` async receive proof:
+
+```text
+. ~/export-esp.sh &&
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check \
+  -Z build-std=core --target xtensa-esp32s3-none-elf \
+  -p sdi12-firmware-esp32-s3 --bin rmt-rx-async-ascii-response-probe
+```
+
+Passed:
+
+```text
+. ~/export-esp.sh &&
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo check \
+  -Z build-std=core --target xtensa-esp32s3-none-elf \
+  -p sdi12-firmware-esp32-s3 --bin recorder-rmt-rx-async
+```
+
+Passed:
+
+```text
+. ~/export-esp.sh &&
+RUSTC=$(rustup which --toolchain esp rustc) RUSTC_WRAPPER= rustup run esp cargo build \
+  -Z build-std=core --release --target xtensa-esp32s3-none-elf \
+  -p sdi12-firmware-esp32-s3 --bin rmt-rx-async-ascii-response-probe
 ```
 
 ## RMT-RX Probe Evidence
@@ -133,6 +166,32 @@ Recorder command:
   - `reviews/hardware-logs/esp-rmt-rx-command-rx-20260622-1752.log`
 - Result: four command captures with about 12.5 ms break, 12 ms mark, byte
   `?`, byte `!`, then timeout.
+
+Async short ASCII response:
+
+- TX: `rmt-response-probe`
+- RX: `rmt-rx-async-ascii-response-probe`
+- Runtime: `esp-rtos 0.3.0` with Embassy time/executor integration.
+- Logs:
+  - `reviews/hardware-logs/esp-rmt-rx-async-ascii-tx-20260622-1814.log`
+  - `reviews/hardware-logs/esp-rmt-rx-async-ascii-rx-20260622-1814.log`
+- Result: five complete `0\r\n` captures, each `bytes=3 crlf=true`, with idle
+  timeouts between periodic transmissions. This proves the async receive half
+  wakes and drains RMT threshold/end events without the blocking poll loop.
+
+Async composed RMT/RMT recorder smoke:
+
+- Sensor: `sensor-rmt-rx`
+- Recorder: `recorder-rmt-rx-async`
+- Runtime: `esp-rtos 0.3.0` with Embassy time/executor integration.
+- Logs:
+  - `reviews/hardware-logs/esp-rmt-rx-async-recorder-sensor-20260622-1821.log`
+  - `reviews/hardware-logs/esp-rmt-rx-async-recorder-20260622-1821.log`
+- Result: at least six complete recorder smoke rounds passed before monitor
+  timeout, each with `attempted=9 succeeded=9 skipped=0`.
+- Coverage: address query, acknowledge active, identify, measurement, CRC
+  measurement, continuous data, metadata, high-volume ASCII, and high-volume
+  binary frame switching over `AsyncEspRmtTxBus<AsyncEspRmtRxBus<...>>`.
 
 ## Full RMT/RMT Protocol Smoke
 
@@ -179,16 +238,18 @@ work locally:
 
 - final bytes are preserved in repeated short ASCII, long ASCII, command, and
   binary probes;
+- the async RMT-RX receive half captures repeated short ASCII responses on
+  owned ESP32-S3 hardware;
+- the async composed RMT-TX/RMT-RX recorder path passes repeated full protocol
+  smoke rounds on owned ESP32-S3 hardware;
 - full RMT/RMT recorder/sensor protocol smoke passed repeatedly;
 - existing RMT-TX/GPIO-RX and RMT-TX/UART-RX paths still pass.
 
 This does not complete the full RMT-RX goal yet. Remaining work:
 
-- exercise `AsyncEspRmtRxBus` in firmware under `embassy-time`/ESP async setup
-  so the async-first receive path has hardware evidence comparable to the
-  blocking RMT/RMT smoke;
-- add the async TX/composition layer if we want a complete async recorder or
-  responder bus over ESP RMT rather than only an async RMT-RX half;
+- add direct async responder firmware smoke if we want sensor-side runtime
+  evidence for `AsyncResponderBus`; the composed bus already compile-checks as
+  both `AsyncRecorderBus` and `AsyncResponderBus`;
 - add host tests directly around chunked streaming drains, wraparound,
   threshold/end/error status, and debug snapshot behavior in the local HAL
   patch where possible;

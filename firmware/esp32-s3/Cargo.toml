@@ -40,6 +40,10 @@ name = "recorder-rmt-rx"
 path = "src/bin/recorder-rmt-rx.rs"
 
 [[bin]]
+name = "recorder-rmt-rx-async"
+path = "src/bin/recorder-rmt-rx-async.rs"
+
+[[bin]]
 name = "recorder-rmt-rx-event-probe"
 path = "src/bin/recorder-rmt-rx-event-probe.rs"
 
@@ -92,6 +96,10 @@ name = "rmt-rx-ascii-response-probe"
 path = "src/bin/rmt-rx-ascii-response-probe.rs"
 
 [[bin]]
+name = "rmt-rx-async-ascii-response-probe"
+path = "src/bin/rmt-rx-async-ascii-response-probe.rs"
+
+[[bin]]
 name = "uart-listen-probe"
 path = "src/bin/uart-listen-probe.rs"
 
@@ -119,11 +127,18 @@ esp-println = { workspace = true, features = [
     "esp32s3",
     "jtag-serial",
 ] }
+embassy-executor.workspace = true
+esp-rtos = { workspace = true, features = [
+    "embassy",
+    "esp32s3",
+] }
+embassy-time.workspace = true
 heapless.workspace = true
 sdi12-adapter-esp = { workspace = true, features = [
+    "async",
     "evidence",
     "esp32s3",
 ] }
 sdi12-bus.workspace = true
-sdi12-bringup.workspace = true
+sdi12-bringup = { workspace = true, features = ["async"] }
 sdi12-core.workspace = true

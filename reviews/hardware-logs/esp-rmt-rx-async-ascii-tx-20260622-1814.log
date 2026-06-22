@@ -1,0 +1,43 @@
+ESP32-S3 RMT response probe: tx=GPIO4 rx_tap=GPIO5 response=0CRLF
+uses real EspRmtTxBus sensor response path: mark_before_response + write_all + release_line
+expected wiring: GPIO4 through 1k to shared node; GPIO5 taps same node; recorder-side GPIO5 taps same node; shared 4.7k pull-up to 3V3
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s
+RMT response probe transmit in 1s
+RMT response probe sent 0CRLF
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s
+RMT response probe transmit in 1s
+RMT response probe sent 0CRLF
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s
+RMT response probe transmit in 1s
+RMT response probe sent 0CRLF
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s
+RMT response probe transmit in 1s
+RMT response probe sent 0CRLF
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s
+RMT response probe transmit in 1s
+RMT response probe sent 0CRLF
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s
+RMT response probe transmit in 1s
+RMT response probe sent 0CRLF
+RMT response probe transmit in 5s
+RMT response probe transmit in 4s
+RMT response probe transmit in 3s
+RMT response probe transmit in 2s

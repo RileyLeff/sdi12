@@ -1,0 +1,29 @@
+ESP32-S3 async RMT-RX ASCII response probe: rx_tap=GPIO5 channel=RMT4 threshold_codes=2 idle_ticks=30000
+listen for rmt-response-probe or rmt-ident-response-probe on the shared node
+async ascii line idle timeout
+async ascii line idle timeout
+async ascii event 0: byte 0x30 '0'
+async ascii event 1: byte 0x0d '.'
+async ascii event 2: byte 0x0a '.'
+async ascii line complete: bytes=3 crlf=true text=0RN
+async ascii line idle timeout
+async ascii line idle timeout
+async ascii event 0: byte 0x30 '0'
+async ascii event 1: byte 0x0d '.'
+async ascii event 2: byte 0x0a '.'
+async ascii line complete: bytes=3 crlf=true text=0RN
+async ascii line idle timeout
+async ascii event 0: byte 0x30 '0'
+async ascii event 1: byte 0x0d '.'
+async ascii event 2: byte 0x0a '.'
+async ascii line complete: bytes=3 crlf=true text=0RN
+async ascii line idle timeout
+async ascii event 0: byte 0x30 '0'
+async ascii event 1: byte 0x0d '.'
+async ascii event 2: byte 0x0a '.'
+async ascii line complete: bytes=3 crlf=true text=0RN
+async ascii line idle timeout
+async ascii event 0: byte 0x30 '0'
+async ascii event 1: byte 0x0d '.'
+async ascii event 2: byte 0x0a '.'
+async ascii line complete: bytes=3 crlf=true text=0RN

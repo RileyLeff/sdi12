@@ -1,0 +1,52 @@
+ESP32-S3 async RMT/RMT recorder command sequence: ?!, 0!, 0I!, 0M!, 0D0!, 0MC!, 0D0!, 0R0!, 0IM_001!, 0HA!, 0D0!, 0HB!, 0DB0!
+esp32-s3 async rmt-tx async rmt-rx recorder streaming smoke
+starting ESP32-S3 async RMT/RMT recorder: tx=GPIO4 rx_tap=GPIO5 tx_channel=RMT0 rx_channel=RMT4 threshold_codes=2 attempted_steps=9
+wire GPIO4 through 1k to the shared node; wire GPIO5 as a receive tap to the same node; bias shared node to 3V3 with 4.7k; common ground; bench interface rev B, async open-drain RMT TX plus async RMT RX tap
+ESP32-S3 async RMT/RMT recorder smoke round 1
+smoke step started: address query
+address query response: 48
+smoke step started: acknowledge active
+acknowledged address: 48
+smoke step started: identify
+smoke step started: measurement
+measurement status kind=Measurement { index: 0, crc: false } address=48 seconds=0 count=3
+ascii collection kind=Measurement { index: 0, crc: false } values=3 fragments=1
+smoke step started: CRC measurement
+measurement status kind=Measurement { index: 0, crc: true } address=48 seconds=0 count=3
+ascii collection kind=Measurement { index: 0, crc: true } values=3 fragments=1
+smoke step started: continuous data
+smoke step started: metadata
+smoke step started: high-volume ASCII
+ascii collection kind=HighVolumeAscii values=4 fragments=1
+smoke step started: high-volume binary
+measurement status kind=HighVolumeBinary address=48 seconds=0 count=4
+binary collection values=4 packets=1 data_type=Some(I16)
+ESP32-S3 async RMT/RMT recorder smoke passed: attempted=9 succeeded=9 skipped=0
+ESP32-S3 async RMT/RMT recorder smoke round 2
+ESP32-S3 async RMT/RMT recorder smoke passed: attempted=9 succeeded=9 skipped=0
+ESP32-S3 async RMT/RMT recorder smoke round 3
+ESP32-S3 async RMT/RMT recorder smoke passed: attempted=9 succeeded=9 skipped=0
+ESP32-S3 async RMT/RMT recorder smoke round 4
+ESP32-S3 async RMT/RMT recorder smoke passed: attempted=9 succeeded=9 skipped=0
+ESP32-S3 async RMT/RMT recorder smoke round 5
+ESP32-S3 async RMT/RMT recorder smoke passed: attempted=9 succeeded=9 skipped=0
+ESP32-S3 async RMT/RMT recorder smoke round 6
+smoke step started: address query
+address query response: 48
+smoke step started: acknowledge active
+acknowledged address: 48
+smoke step started: identify
+smoke step started: measurement
+measurement status kind=Measurement { index: 0, crc: false } address=48 seconds=0 count=3
+ascii collection kind=Measurement { index: 0, crc: false } values=3 fragments=1
+smoke step started: CRC measurement
+measurement status kind=Measurement { index: 0, crc: true } address=48 seconds=0 count=3
+ascii collection kind=Measurement { index: 0, crc: true } values=3 fragments=1
+smoke step started: continuous data
+smoke step started: metadata
+smoke step started: high-volume ASCII
+ascii collection kind=HighVolumeAscii values=4 fragments=1
+smoke step started: high-volume binary
+measurement status kind=HighVolumeBinary address=48 seconds=0 count=4
+binary collection values=4 packets=1 data_type=Some(I16)
+ESP32-S3 async RMT/RMT recorder smoke passed: attempted=9 succeeded=9 skipped=0
