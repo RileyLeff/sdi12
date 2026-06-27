@@ -1,0 +1,23 @@
+import has_datasheet
+import has_designator_prefix
+import has_part_picked
+import is_atomic_part
+import is_auto_generated
+
+component Texas_Instruments_SN74LVC1T45DBVR_package:
+    # This trait marks this file as auto-generated
+    # If you want to manually change it, remove the trait
+    trait is_auto_generated<system="ato_part", source="easyeda:C7843", date="2026-06-26T19:05:01.358440+00:00", checksum="4132cef7510af9c56e6254e7d5453d5f42a2601296347d3e285f0915b986f12d">
+
+    trait is_atomic_part<manufacturer="Texas Instruments", partnumber="SN74LVC1T45DBVR", footprint="SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR.kicad_mod", symbol="SN74LVC1T45DBVR.kicad_sym", model="SOT-23-6_L2.9-W1.6-H1.5-LS2.8-P0.95.step">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C7843", manufacturer="Texas Instruments", partno="SN74LVC1T45DBVR">
+    trait has_designator_prefix<prefix="U">
+    trait has_datasheet<datasheet="https://www.lcsc.com/datasheet/lcsc_datasheet_1810151711_Texas-Instruments-SN74LVC1T45DBVR_C7843.pdf">
+
+    # pins
+    signal A ~ pin 3
+    signal B ~ pin 4
+    signal DIR ~ pin 5
+    signal GND ~ pin 2
+    signal VCCA ~ pin 1
+    signal VCCB ~ pin 6

@@ -1,0 +1,179 @@
+"""
+SDI-12 PHY adapter — bridges a 3v3-logic MCU to a legacy 5V SDI-12 field bus.
+
+Architecture (see README.md for the full rationale):
+  - Ride the host MCU's clean logic rail (VLOGIC, ~3v3) and BOOST it to 5V
+    (TPS613222A) for the bus driver's high side. No field/12V regulation here.
+  - A non-inverting, direction-controlled level translator (SN74LVC1T45)
+    sits between host logic (A side, VCCA = VLOGIC) and the 5V bus (B side,
+    VCCB = boosted 5V). Keep the firmware's ACTIVE_HIGH_SPACING mapping —
+    do NOT add a UART invert (the translator is non-inverting).
+  - Bus front-end per SDI-12 Appendix A: 1.5k series source resistance
+    (>1k spec, LVC Ron is negligible), 200k pulldown (idle-low marking +
+    transmitter-off resistance), slew cap, and a 6V-standoff TVS clamp.
+
+This board is COMMS-ONLY: it level-translates the SDI-12 data line and nothing
+else. It does not carry, regulate, or pass through the sensor's field power
+(the 12V supply belongs on the host/sensor wiring, not here).
+
+FIRMWARE NOTE: this adapter needs TWO host pins — DATA and DIR. DIR HIGH =
+host drives the bus (A->B). DIR LOW = host releases the bus (the translator's
+B side goes hi-Z, bus held low by the 200k pulldown) AND the translator now
+drives the host-side DATA pin from the bus (B->A) — because the SN74LVC1T45
+has no OE, DATA is a BIDIRECTIONAL pin, not just an output. Firmware MUST
+configure the host DATA GPIO as input / hi-Z whenever DIR is low, or the GPIO
+will fight the translator. This differs from the single-Flex-pin EspHalLine
+model; use a 2-wire (DATA+DIR) line backend. A 100k pulldown on DIR makes
+release the power-on default.
+
+Connectors — both 2.54mm-pitch THT with breadboard/header-compatible holes.
+They ship UNPOPULATED by default (mark DNP at JLC assembly): solder a 0.1"
+header to breadboard / drop onto a carrier, or a 2.54mm screw terminal (up to
+18 AWG) for tool-free field wiring. The footprint envelope is the screw
+terminal (the larger of the two), so a header always fits.
+  MCU side (4-pos):  GND  VLOGIC  DATA  DIR
+  bus side (2-pos):  DATA  GND
+"""
+
+import ElectricPower
+import Resistor
+import Capacitor
+import Inductor
+
+from "parts/Texas_Instruments_TPS613222ADBVR/Texas_Instruments_TPS613222ADBVR.ato" import Texas_Instruments_TPS613222ADBVR_package
+from "parts/Texas_Instruments_SN74LVC1T45DBVR/Texas_Instruments_SN74LVC1T45DBVR.ato" import Texas_Instruments_SN74LVC1T45DBVR_package
+from "parts/Brightking_Elec_SMAJ6_0CA/Brightking_Elec_SMAJ6_0CA.ato" import Brightking_Elec_SMAJ6_0CA_package
+from "parts/DIBO_DB125_2_54_4P_GN_S/DIBO_DB125_2_54_4P_GN_S.ato" import DIBO_DB125_2_54_4P_GN_S_package
+from "parts/DIBO_DB125_2_54_2P_GN_S/DIBO_DB125_2_54_2P_GN_S.ato" import DIBO_DB125_2_54_2P_GN_S_package
+
+
+module App:
+    # ---------- power rails ----------
+    vlogic = new ElectricPower   # host logic rail + boost input (~3v3)
+    vlogic.voltage = 3.3V
+    v5 = new ElectricPower       # boosted 5V bus-driver rail (translator VCCB)
+    v5.voltage = 5V
+    vlogic.lv ~ v5.lv            # single common ground
+
+    # ---------- named logic nets (readability in the netlist/layout) ----------
+    # NB: atopile re-derives PCB net names from the strongest pin/rail, so these
+    # source names don't all survive to the board. `just build` rewrites the
+    # final KiCad net names to readable ones via scripts/rename_nets.py (e.g.
+    # host_data->MCU_DATA, shift_b->BUS_DRV, bus_data node->SDI12_DATA, rails
+    # ->VLOGIC/+5V/GND). Change net names there, not here.
+    signal host_data            # host DATA  (VLOGIC logic)
+    signal dir_ctrl             # host DIR   (VLOGIC logic)
+    signal shift_b              # translator B output (pre series R)
+    signal bus_data             # SDI-12 bus data node (post series R)
+
+    # ---------- components ----------
+    boost = new Texas_Instruments_TPS613222ADBVR_package
+    xlat = new Texas_Instruments_SN74LVC1T45DBVR_package
+    # Connectors: 2.54mm-pitch THT terminals with breadboard/header-compatible
+    # holes. Default SKU ships these UNPOPULATED (mark DNP at JLC assembly);
+    # populate a 0.1" header (breadboard/module) or a 2.54mm <=18 AWG screw
+    # terminal (tool-free field wiring). atopile 0.15.7 has no source-level DNP,
+    # so the footprints exist on the board and the bare default is an assembly
+    # choice (see README).
+    j_mcu = new DIBO_DB125_2_54_4P_GN_S_package   # MCU side: GND/VLOGIC/DATA/DIR
+    j_bus = new DIBO_DB125_2_54_2P_GN_S_package   # bus side: DATA/GND
+    tvs_data = new Brightking_Elec_SMAJ6_0CA_package
+
+    # boost externals: 2.2uH nominal + input/output bulk caps
+    l1 = new Inductor
+    l1.inductance = 2.2uH +/- 20%
+    assert l1.max_current >= 1A
+
+    c_in = new Capacitor           # boost input bulk (on VLOGIC)
+    c_in.capacitance = 10uF +/- 20%
+    assert c_in.max_voltage >= 16V
+    c_in.package = "0805"
+
+    c_out = new Capacitor          # boost output bulk = VCCB (5V)
+    c_out.capacitance = 22uF +/- 20%
+    assert c_out.max_voltage >= 16V
+    c_out.package = "0805"
+
+    c_vcca = new Capacitor         # VCCA HF decoupling
+    c_vcca.capacitance = 100nF +/- 10%
+    assert c_vcca.max_voltage >= 16V
+    c_vcca.package = "0603"
+
+    c_vccb = new Capacitor         # VCCB HF decoupling
+    c_vccb.capacitance = 100nF +/- 10%
+    assert c_vccb.max_voltage >= 16V
+    c_vccb.package = "0603"
+
+    # SDI-12 bus front-end
+    # Source R must be >1000ohm (spec, docs/hardware.md). 1k -1% = 990ohm is
+    # under-spec, and the LVC translator's Ron is only ~10-25ohm (NOT ~1k), so
+    # the series R must carry the requirement on its own: 1.5k (1485ohm worst
+    # case) sits mid-window (1k-2k) with margin and pairs with c_slew for the
+    # <=1.5V/us slew limit.
+    r_series = new Resistor        # transmit source resistance (spec: >1k, <2k)
+    r_series.resistance = 1.5kohm +/- 1%
+    r_series.package = "0603"
+
+    r_pulldown = new Resistor      # idle-low marking + transmitter-off R (spec: 160k-360k)
+    r_pulldown.resistance = 200kohm +/- 1%
+    r_pulldown.package = "0603"
+
+    # Slew limit: spec caps the data line at <=1.5V/us. Through r_series, a 5V
+    # step starts at ~5V/(R*C). With R=1.5k, 3.3nF gives ~1.0V/us (margin under
+    # 1.5); 1nF would be ~5V/us = out of spec on short cables. Per-bit edges are
+    # still actively driven (tau~5us << 833us bit). Tune or DNP on the bench.
+    c_slew = new Capacitor         # bus slew-rate / EMI control (tune or DNP on bench)
+    c_slew.capacitance = 3.3nF +/- 10%
+    assert c_slew.max_voltage >= 25V
+    c_slew.package = "0603"
+
+    # DIR fail-safe: SN74LVC1T45 has no OE pin, so DIR alone decides drive
+    # direction. A floating DIR (MCU in reset/boot, or host unplugged) could
+    # select A->B and drive the bus. Pull DIR low so the board defaults to
+    # release/listen (B hi-Z, bus held low by r_pulldown).
+    r_dir_pd = new Resistor        # DIR fail-safe pulldown -> default listen
+    r_dir_pd.resistance = 100kohm +/- 1%
+    r_dir_pd.package = "0603"
+
+    # ---------- MCU connector (J1) ----------
+    j_mcu.GND ~ vlogic.lv
+    j_mcu.VLOGIC ~ vlogic.hv
+    j_mcu.DATA ~ host_data
+    j_mcu.DIR ~ dir_ctrl
+
+    # ---------- boost: VLOGIC -> 5V ----------
+    # input flows through the inductor to SW; the IC self-powers from VOUT,
+    # so there is no VIN/EN pin (3-terminal boost).
+    vlogic.hv ~ l1.unnamed[0]
+    l1.unnamed[1] ~ boost.SW
+    boost.GND ~ vlogic.lv
+    boost.VOUT ~ v5.hv
+    c_in.power ~ vlogic
+    c_out.power ~ v5
+
+    # ---------- level translator ----------
+    xlat.VCCA ~ vlogic.hv
+    xlat.VCCB ~ v5.hv
+    xlat.GND ~ vlogic.lv
+    xlat.A ~ host_data
+    xlat.DIR ~ dir_ctrl
+    xlat.B ~ shift_b
+    c_vcca.power ~ vlogic
+    c_vccb.power ~ v5
+    # fail-safe: default DIR low (release/listen) when the host isn't driving it
+    dir_ctrl ~ r_dir_pd.unnamed[0]
+    r_dir_pd.unnamed[1] ~ vlogic.lv
+
+    # ---------- bus front-end: B -> 1.5k -> bus_data ----------
+    shift_b ~ r_series.unnamed[0]
+    r_series.unnamed[1] ~ bus_data
+    bus_data ~ r_pulldown.unnamed[0]
+    r_pulldown.unnamed[1] ~ vlogic.lv
+    bus_data ~ c_slew.unnamed[0]
+    c_slew.unnamed[1] ~ vlogic.lv
+    bus_data ~ tvs_data.p1
+    tvs_data.p2 ~ vlogic.lv
+
+    # ---------- bus connector (J2): DATA + GND only (comms-only board) ----------
+    j_bus.DATA ~ bus_data
+    j_bus.GND ~ vlogic.lv

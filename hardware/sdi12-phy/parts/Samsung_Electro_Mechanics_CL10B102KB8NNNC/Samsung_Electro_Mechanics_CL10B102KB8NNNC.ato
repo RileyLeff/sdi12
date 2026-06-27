@@ -1,0 +1,21 @@
+import has_datasheet
+import has_designator_prefix
+import has_part_picked
+import is_atomic_part
+import is_auto_generated
+
+component Samsung_Electro_Mechanics_CL10B102KB8NNNC_package:
+    """1nF (102) ±10% 50V"""
+
+    # This trait marks this file as auto-generated
+    # If you want to manually change it, remove the trait
+    trait is_auto_generated<system="ato_part", source="easyeda:C1588", date="2026-06-26T19:17:06.500731+00:00", checksum="9519ef979a00c8c69e610db3dcc4dd4aadb8b1a13d2de232e826aaba0585ec1b">
+
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL10B102KB8NNNC", footprint="C0603.kicad_mod", symbol="CL10B102KB8NNNC.kicad_sym", model="C0603_L1.6-W0.8-H0.8.step">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C1588", manufacturer="Samsung Electro-Mechanics", partno="CL10B102KB8NNNC">
+    trait has_designator_prefix<prefix="C">
+    trait has_datasheet<datasheet="https://www.lcsc.com/datasheet/lcsc_datasheet_2304140030_Samsung-Electro-Mechanics-CL10B102KB8NNNC_C1588.pdf">
+
+    # pins
+    pin 1
+    pin 2

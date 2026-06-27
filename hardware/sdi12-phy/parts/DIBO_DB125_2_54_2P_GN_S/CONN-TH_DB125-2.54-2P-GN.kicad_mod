@@ -1,0 +1,128 @@
+(footprint "DIBO_DB125_2_54_2P_GN_S:CONN-TH_DB125-2.54-2P-GN"
+	(version 20241229)
+	(generator "faebryk_convert")
+	(generator_version "v5")
+	(layer "F.Cu")
+	(tedit "5DC5F6A4")
+	(uuid "b8bd66ec-7240-44df-85c4-9ef64ce08f77")
+	(property "Reference" "REF**"
+		(at 0 -4)
+		(layer "F.SilkS")
+		(uuid "da4ea37b-73b7-47df-9af6-b731eb97dce1")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "CONN-TH_DB125-2.54-2P-GN"
+		(at 0 4)
+		(layer "F.Fab")
+		(uuid "662b4c30-6fd9-4097-b3fa-e1a45109d130")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr through_hole)
+	(fp_circle
+		(center -2.78 3.2)
+		(end -2.75 3.2)
+		(stroke
+			(width 0.06)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(locked no)
+		(uuid "d2bbebe6-decb-449d-9dbb-80d22780a2c7")
+	)
+	(fp_line
+		(start 2.78 -3.14)
+		(end 2.78 3.14)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(layers "F.SilkS")
+		(locked no)
+		(uuid "87581580-3acd-40e6-8aa5-697009469bc8")
+	)
+	(fp_line
+		(start 2.78 3.14)
+		(end -2.78 3.14)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(layers "F.SilkS")
+		(locked no)
+		(uuid "f4beab99-094d-47ce-9cba-e2f89dd23354")
+	)
+	(fp_line
+		(start -2.78 -3.14)
+		(end -2.78 3.14)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(layers "F.SilkS")
+		(locked no)
+		(uuid "ed8a51e8-3c4c-44c9-ad29-10ceb409bf50")
+	)
+	(fp_line
+		(start 2.78 -3.14)
+		(end -2.78 -3.14)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(layers "F.SilkS")
+		(locked no)
+		(uuid "abb2279c-6cc3-4776-b806-0b63bcc4bded")
+	)
+	(fp_line
+		(start 2.78 -1.39)
+		(end -2.78 -1.39)
+		(stroke
+			(width 0.25)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(layers "F.SilkS")
+		(locked no)
+		(uuid "3888af97-ee59-4069-a7df-7b7f00baec59")
+	)
+	(pad "2" thru_hole circle
+		(at 1.27 0 0)
+		(size 1.8 1.8)
+		(drill 1.1999976)
+		(layers "*.Cu" "*.Mask")
+		(uuid "7699a0d7-a44b-4e45-89d9-f5e4a790289f")
+	)
+	(pad "1" thru_hole rect
+		(at -1.27 0 0)
+		(size 1.8 1.8)
+		(drill 1.1999976)
+		(layers "*.Cu" "*.Mask")
+		(uuid "21abb75e-520e-4fbd-85f4-87c924ae6953")
+	)
+	(model "${KIPRJMOD}/../../parts/DIBO_DB125_2_54_2P_GN_S/CONN-TH_16P-P2.54_VN16A1500000G.STEP"
+		(offset
+			(xyz 0 -0.02 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+	(embedded_fonts no)
+)

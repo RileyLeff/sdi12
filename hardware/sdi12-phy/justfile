@@ -1,0 +1,43 @@
+# sdi12-phy — atopile build helpers
+#
+# Why this exists: atopile 0.15.7's PCB parser predates KiCad 10's board
+# format. The moment KiCad 10 touches layouts/default/default.kicad_pcb — either
+# kicad-cli 10.x during a build, or you opening/saving in the GUI — it rewrites
+# the file with v10-only syntax that atopile then refuses to RELOAD:
+#   * setup via-protection blocks: (tenting (front yes) (back yes)) (covering …)
+#     (plugging …) (capping no) (filling no)
+#       -> atopile: "expected symbol, string, or number for enum"
+#   * name-only pad nets: (net "GND")  instead of  (net 5 "GND")
+#       -> atopile: "expected unquoted number"
+# So every `ato build` after the first one dies in "Loading PCB".
+#
+# Fix: sandwich `ato build` between a v10 -> v9 down-convert (so atopile can
+# read the existing layout) and a v9 -> v10 up-convert (so KiCad 10 opens it
+# cleanly). Your placement/routing is preserved across the round-trip.
+#
+# Scripts live in scripts/ (copied from the saptest1 project). Run `just build`
+# instead of `ato build` from now on.
+
+# Show available recipes.
+default:
+    @just --list
+
+# Down-convert v10 -> v9, build, up-convert v9 -> v10, then prettify net names.
+# Use this every time.
+build:
+    python3 scripts/normalize_kicad10_for_atopile.py
+    ato build
+    python3 scripts/restore_kicad10_after_atopile.py
+    python3 scripts/rename_nets.py
+
+# Only the v10 -> v9 down-convert (lets a bare `ato build` read the board).
+normalize:
+    python3 scripts/normalize_kicad10_for_atopile.py
+
+# Only the v9 -> v10 up-convert (makes the board open cleanly in KiCad 10).
+restore:
+    python3 scripts/restore_kicad10_after_atopile.py
+
+# Only the net-name prettify pass (auto names -> readable; idempotent).
+rename:
+    python3 scripts/rename_nets.py

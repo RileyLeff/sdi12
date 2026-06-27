@@ -1,0 +1,20 @@
+import has_datasheet
+import has_designator_prefix
+import has_part_picked
+import is_atomic_part
+import is_auto_generated
+
+component Texas_Instruments_TPS613222ADBVR_package:
+    # This trait marks this file as auto-generated
+    # If you want to manually change it, remove the trait
+    trait is_auto_generated<system="ato_part", source="easyeda:C2071163", date="2026-06-26T19:04:50.314138+00:00", checksum="2837182e7142bf5199763a4843d5817029487bdb23a46fc25b94dfcc472ebabc">
+
+    trait is_atomic_part<manufacturer="Texas Instruments", partnumber="TPS613222ADBVR", footprint="TSOT-23-5_L2.9-W1.6-P0.95-LS2.8-BR.kicad_mod", symbol="TPS613222ADBVR.kicad_sym", model="TSOT-23-5_L2.9-W1.6-H1.00-LS2.8-P0.95.step">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C2071163", manufacturer="Texas Instruments", partno="TPS613222ADBVR">
+    trait has_designator_prefix<prefix="U">
+    trait has_datasheet<datasheet="https://wmsc.lcsc.com/wmsc/upload/file/pdf/v2/lcsc/2303012000_Texas-Instruments-TPS613222ADBVR_C2071163.pdf">
+
+    # pins
+    signal GND ~ pin 2
+    signal SW ~ pin 1
+    signal VOUT ~ pin 4

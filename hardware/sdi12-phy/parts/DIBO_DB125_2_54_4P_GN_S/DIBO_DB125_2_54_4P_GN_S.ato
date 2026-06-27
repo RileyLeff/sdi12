@@ -1,0 +1,17 @@
+import has_datasheet
+import has_designator_prefix
+import has_part_picked
+import is_atomic_part
+
+component DIBO_DB125_2_54_4P_GN_S_package:
+    trait is_atomic_part<manufacturer="DIBO", partnumber="DB125-2.54-4P-GN-S", footprint="CONN-TH_DB125-2.54-4P-GN.kicad_mod", symbol="DB125-2.54-4P-GN.kicad_sym", model="CONN-TH_DB125-2.54-4P-GN.step">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C918122", manufacturer="DIBO", partno="DB125-2.54-4P-GN-S">
+    trait has_designator_prefix<prefix="J">
+    trait has_datasheet<datasheet="https://www.lcsc.com/datasheet/lcsc_datasheet_2301061530_DORABO-DB125-2-54-4P-GN-S_C918122.pdf">
+
+    # pins — MCU-side terminal (2.54mm, 4-pos): GND / VLOGIC / DATA / DIR
+    # 2.54mm pitch = breadboard/header-compatible holes; accepts up to 18 AWG wire.
+    signal GND ~ pin 1
+    signal VLOGIC ~ pin 2
+    signal DATA ~ pin 3
+    signal DIR ~ pin 4

@@ -1,0 +1,39 @@
+name: build
+
+# NOTE: GitHub only runs workflows from the *repository root* `.github/workflows/`.
+# This project currently lives at `hardware/sdi12-phy/` inside the `sdi12`
+# workspace, so this file does not fire as-is — it's ready for when/if this board
+# is published as its own repo. If you instead want it to run from the workspace
+# root, move it to `<root>/.github/workflows/` and set `working-directory` (or a
+# `defaults.run.working-directory`) to `hardware/sdi12-phy`.
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: atopile/setup-atopile@main
+
+      # `just build` wraps `ato build` in the KiCad-10 normalize/restore +
+      # net-name passes. Bare `ato build` (let alone `--frozen`) breaks once a
+      # KiCad-10 layout exists, which is exactly what `just` works around.
+      - uses: extractions/setup-just@v2
+
+      - run: ato sync
+      - run: just build
+        id: build
+        continue-on-error: true
+
+      - name: Upload Combined Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build
+
+      - name: Check build status
+        if: steps.build.outcome == 'failure'
+        run: exit 1
