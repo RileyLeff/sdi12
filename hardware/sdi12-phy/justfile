@@ -22,13 +22,14 @@
 default:
     @just --list
 
-# Down-convert v10 -> v9, build, up-convert v9 -> v10, then prettify net names.
-# Use this every time.
+# Down-convert v10 -> v9, build, up-convert v9 -> v10, prettify net names, then
+# move passive (R/C) refdes off the silkscreen. Use this every time.
 build:
     python3 scripts/normalize_kicad10_for_atopile.py
     ato build
     python3 scripts/restore_kicad10_after_atopile.py
     python3 scripts/rename_nets.py
+    python3 scripts/passive_refs_to_fab.py
 
 # Only the v10 -> v9 down-convert (lets a bare `ato build` read the board).
 normalize:
@@ -41,3 +42,7 @@ restore:
 # Only the net-name prettify pass (auto names -> readable; idempotent).
 rename:
     python3 scripts/rename_nets.py
+
+# Only the silk-declutter pass: move passive (R/C) refdes to F.Fab (idempotent).
+hide-passives:
+    python3 scripts/passive_refs_to_fab.py
