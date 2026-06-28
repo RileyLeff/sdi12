@@ -1,0 +1,20 @@
+import has_designator
+from "parts/SDI12_MountingHole_M2/SDI12_MountingHole_M2.ato" import SDI12_MountingHole_M2_package
+
+module MountingHoles:
+    """Four M2 corner mounting holes for standoffs.
+
+    Pure mechanical: the symbol has no pins, so these add no nets and need no
+    wiring. They live in the schematic only so `ato build` re-emits them onto
+    the PCB every build (atopile culls footprints it doesn't own). Fixed
+    designators H1-H4 keep placement deterministic — scripts/place_mounting_holes.py
+    drops each at a board corner (2.5mm inset) after every build.
+    """
+    h1 = new SDI12_MountingHole_M2_package
+    trait h1 has_designator<designator="H1">
+    h2 = new SDI12_MountingHole_M2_package
+    trait h2 has_designator<designator="H2">
+    h3 = new SDI12_MountingHole_M2_package
+    trait h3 has_designator<designator="H3">
+    h4 = new SDI12_MountingHole_M2_package
+    trait h4 has_designator<designator="H4">

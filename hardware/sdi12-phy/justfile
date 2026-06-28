@@ -38,6 +38,7 @@ build:
     python3 scripts/restore_kicad10_after_atopile.py --reference layouts/default/board.netref
     python3 scripts/rename_nets.py
     python3 scripts/passive_refs_to_fab.py
+    python3 scripts/place_mounting_holes.py
 
 # Only the v10 -> v9 down-convert (lets a bare `ato build` read the board).
 normalize:
@@ -54,3 +55,7 @@ rename:
 # Only the silk-declutter pass: move passive (R/C) refdes to F.Fab (idempotent).
 hide-passives:
     python3 scripts/passive_refs_to_fab.py
+
+# Only the mounting-hole placement: drop H1-H4 at the board corners (idempotent).
+place-holes:
+    python3 scripts/place_mounting_holes.py

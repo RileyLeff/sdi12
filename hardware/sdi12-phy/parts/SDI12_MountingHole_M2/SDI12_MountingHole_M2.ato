@@ -1,0 +1,16 @@
+import has_designator_prefix
+import has_part_removed
+import is_atomic_part
+
+component SDI12_MountingHole_M2_package:
+    """No-pad M2 mounting hole (2.2mm NPTH) for board-corner standoffs.
+
+    Declared in the schematic so `ato build` regenerates it on the PCB every
+    build (atopile culls footprints that aren't graph-owned). has_part_removed
+    keeps it off the BOM and pick-and-place; placement at the board corners is
+    done deterministically post-build by scripts/place_mounting_holes.py.
+    """
+
+    trait is_atomic_part<manufacturer="SDI12-PHY", partnumber="MountingHole_2.2mm_M2", footprint="MountingHole_2.2mm_M2.kicad_mod", symbol="SDI12_MountingHole_M2.kicad_sym">
+    trait has_part_removed
+    trait has_designator_prefix<prefix="H">

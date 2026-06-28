@@ -140,4 +140,11 @@
 		(options "")
 		(descr "atopile: part lib: UNI_ROYAL_0603WAF1501T5E")
 	)
+	(lib
+		(name "SDI12_MountingHole_M2")
+		(type "KiCad")
+		(uri "${KIPRJMOD}/../../parts/SDI12_MountingHole_M2")
+		(options "")
+		(descr "atopile: part lib: SDI12_MountingHole_M2")
+	)
 )

@@ -45,6 +45,7 @@ from "parts/Texas_Instruments_SN74LVC1T45DBVR/Texas_Instruments_SN74LVC1T45DBVR.
 from "parts/Brightking_Elec_SMAJ6_0CA/Brightking_Elec_SMAJ6_0CA.ato" import Brightking_Elec_SMAJ6_0CA_package
 from "parts/DIBO_DB125_2_54_4P_GN_S/DIBO_DB125_2_54_4P_GN_S.ato" import DIBO_DB125_2_54_4P_GN_S_package
 from "parts/DIBO_DB125_2_54_2P_GN_S/DIBO_DB125_2_54_2P_GN_S.ato" import DIBO_DB125_2_54_2P_GN_S_package
+from "mechanical.ato" import MountingHoles
 
 
 module App:
@@ -78,6 +79,11 @@ module App:
     j_mcu = new DIBO_DB125_2_54_4P_GN_S_package   # MCU side: GND/VLOGIC/DATA/DIR
     j_bus = new DIBO_DB125_2_54_2P_GN_S_package   # bus side: DATA/GND
     tvs_data = new Brightking_Elec_SMAJ6_0CA_package
+
+    # Four M2 corner mounting holes (standoffs). Mechanical-only, no nets; placed
+    # at the board corners post-build by scripts/place_mounting_holes.py. Declared
+    # here so atopile re-emits them every build instead of culling them.
+    mounting = new MountingHoles
 
     # boost externals: 2.2uH nominal + input/output bulk caps
     l1 = new Inductor

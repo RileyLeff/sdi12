@@ -1,0 +1,49 @@
+(kicad_symbol_lib
+	(version 20241229)
+	(generator "claude")
+	(symbol "SDI12_MountingHole_M2"
+		(property "Reference" "H"
+			(id 0)
+			(at 0 3.81 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "MountingHole_2.2mm_M2"
+			(id 1)
+			(at 0 -3.81 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "SDI12_MountingHole_M2:MountingHole_2.2mm_M2"
+			(id 2)
+			(at 0 -6.35 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(in_bom no)
+		(on_board yes)
+		(symbol "SDI12_MountingHole_M2_0_1"
+			(circle
+				(center 0 0)
+				(radius 1.1)
+				(stroke
+					(width 0)
+					(type default)
+					(color 0 0 0 0)
+				)
+				(fill
+					(type none)
+				)
+			)
+		)
+	)
+)

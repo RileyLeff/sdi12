@@ -4337,6 +4337,162 @@
 			)
 		)
 	)
+	(footprint "SDI12_MountingHole_M2:MountingHole_2.2mm_M2"
+		(layer "F.Cu")
+		(uuid "dd395ea9-7a5c-4876-a45a-badd4642524b")
+		(at 92.5 102.5 0)
+		(property "Reference" "H1"
+			(at 0 -2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify right)
+			)
+		)
+		(property "Value" ""
+			(at 0 2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "atopile_address" "mounting.h1"
+			(at 0 0 0)
+			(layer "User.9")
+			(hide yes)
+			(uuid "9bb5a72c-c6ae-4cc3-a326-bee94642524b")
+		)
+		(attr exclude_from_pos_files exclude_from_bom)
+		(pad "" np_thru_hole circle
+			(at 0 0)
+			(size 2.2 2.2)
+			(drill 2.2)
+			(layers "*.Cu" "*.Mask")
+		)
+	)
+	(footprint "SDI12_MountingHole_M2:MountingHole_2.2mm_M2"
+		(layer "F.Cu")
+		(uuid "275d1f9c-ee22-43db-954f-e8844642524b")
+		(at 117.5 102.5 0)
+		(property "Reference" "H2"
+			(at 0 -2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify right)
+			)
+		)
+		(property "Value" ""
+			(at 0 2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "atopile_address" "mounting.h2"
+			(at 0 0 0)
+			(layer "User.9")
+			(hide yes)
+			(uuid "891528f1-5b3a-4820-a510-14e54642524b")
+		)
+		(attr exclude_from_pos_files exclude_from_bom)
+		(pad "" np_thru_hole circle
+			(at 0 0)
+			(size 2.2 2.2)
+			(drill 2.2)
+			(layers "*.Cu" "*.Mask")
+		)
+	)
+	(footprint "SDI12_MountingHole_M2:MountingHole_2.2mm_M2"
+		(layer "F.Cu")
+		(uuid "eca9b0ae-6956-4d9c-b016-fbe44642524b")
+		(at 117.5 117.5 0)
+		(property "Reference" "H3"
+			(at 0 -2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify right)
+			)
+		)
+		(property "Value" ""
+			(at 0 2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "atopile_address" "mounting.h3"
+			(at 0 0 0)
+			(layer "User.9")
+			(hide yes)
+			(uuid "db32db06-9086-46a9-8dfe-a7a64642524b")
+		)
+		(attr exclude_from_pos_files exclude_from_bom)
+		(pad "" np_thru_hole circle
+			(at 0 0)
+			(size 2.2 2.2)
+			(drill 2.2)
+			(layers "*.Cu" "*.Mask")
+		)
+	)
+	(footprint "SDI12_MountingHole_M2:MountingHole_2.2mm_M2"
+		(layer "F.Cu")
+		(uuid "e89b483d-c481-46c4-9156-6e664642524b")
+		(at 92.5 117.5 0)
+		(property "Reference" "H4"
+			(at 0 -2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify right)
+			)
+		)
+		(property "Value" ""
+			(at 0 2)
+			(layer "F.Fab")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "atopile_address" "mounting.h4"
+			(at 0 0 0)
+			(layer "User.9")
+			(hide yes)
+			(uuid "f5c69e2c-69b6-482e-9767-47474642524b")
+		)
+		(attr exclude_from_pos_files exclude_from_bom)
+		(pad "" np_thru_hole circle
+			(at 0 0)
+			(size 2.2 2.2)
+			(drill 2.2)
+			(layers "*.Cu" "*.Mask")
+		)
+	)
 	(via
 		(at 106.75 104.85)
 		(size 0.6)
