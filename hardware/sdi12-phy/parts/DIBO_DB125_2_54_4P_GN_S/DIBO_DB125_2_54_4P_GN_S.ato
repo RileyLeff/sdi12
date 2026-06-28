@@ -9,9 +9,14 @@ component DIBO_DB125_2_54_4P_GN_S_package:
     trait has_designator_prefix<prefix="J">
     trait has_datasheet<datasheet="https://www.lcsc.com/datasheet/lcsc_datasheet_2301061530_DORABO-DB125-2-54-4P-GN-S_C918122.pdf">
 
-    # pins — MCU-side terminal (2.54mm, 4-pos): GND / VLOGIC / DATA / DIR
-    # 2.54mm pitch = breadboard/header-compatible holes; accepts up to 18 AWG wire.
-    signal GND ~ pin 1
-    signal VLOGIC ~ pin 2
-    signal DATA ~ pin 3
-    signal DIR ~ pin 4
+    # pins — MCU-side terminal (2.54mm, 4-pos).
+    # Signal->pad map is MIRRORED (GND on pad 4 ... DIR on pad 1): J2 was rotated
+    # 180deg in the layout (wire entry now faces off the board edge), so mirroring
+    # the pin map cancels the rotation — each net lands back on its original board
+    # position, keeping the existing routing valid and the physical pinout the same
+    # (still GND/VLOGIC/DATA/DIR across the board). The square pad-1 marker is now
+    # the DIR end. 2.54mm pitch = breadboard/header-compatible holes; <=18 AWG wire.
+    signal GND ~ pin 4
+    signal VLOGIC ~ pin 3
+    signal DATA ~ pin 2
+    signal DIR ~ pin 1
