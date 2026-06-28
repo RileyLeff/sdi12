@@ -18,6 +18,7 @@ _autosave-*
 *-save.pro
 *-save.kicad_pcb
 *.kicad_pcb.lck
+*.lck
 fp-info-cache
 
 # Build pipeline: pre-build board snapshot used to re-attach manual copper to its
