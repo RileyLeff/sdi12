@@ -20,6 +20,11 @@ _autosave-*
 *.kicad_pcb.lck
 fp-info-cache
 
+# Build pipeline: pre-build board snapshot used to re-attach manual copper to its
+# nets by UUID after atopile renumbers (see justfile `build`). Regenerated every
+# build; never committed.
+*.netref
+
 # Netlist files (exported from Eeschema)
 *.net
 

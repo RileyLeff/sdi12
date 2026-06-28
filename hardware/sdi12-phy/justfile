@@ -24,10 +24,18 @@ default:
 
 # Down-convert v10 -> v9, build, up-convert v9 -> v10, prettify net names, then
 # move passive (R/C) refdes off the silkscreen. Use this every time.
+#
+# The snapshot on the first line is what makes manual copper survive: atopile
+# renumbers nets every build and carries preserved vias/tracks through on their
+# old number, which no longer indexes its regenerated table. So before we touch
+# anything we stash the current board (which still names every net), and restore
+# re-attaches each preserved object to its net BY UUID from that stash. Skipped
+# silently on a clean tree where there's no board yet.
 build:
+    cp -f layouts/default/default.kicad_pcb layouts/default/board.netref 2>/dev/null || true
     python3 scripts/normalize_kicad10_for_atopile.py
     ato build
-    python3 scripts/restore_kicad10_after_atopile.py
+    python3 scripts/restore_kicad10_after_atopile.py --reference layouts/default/board.netref
     python3 scripts/rename_nets.py
     python3 scripts/passive_refs_to_fab.py
 
