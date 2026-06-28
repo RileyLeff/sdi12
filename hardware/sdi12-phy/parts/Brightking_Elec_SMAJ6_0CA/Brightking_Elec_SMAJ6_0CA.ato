@@ -4,10 +4,14 @@ import has_part_picked
 import is_atomic_part
 
 component Brightking_Elec_SMAJ6_0CA_package:
-    trait is_atomic_part<manufacturer="Brightking Elec ", partnumber="SMAJ6.0CA", footprint="SMA_L4.4-W2.6-LS5.0-BI.kicad_mod", symbol="SMAJ6.0CA-C78403.kicad_sym", model="SMA_L4.3-W2.5-H2.1-LS5.0.step">
-    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C78403", manufacturer="Brightking Elec ", partno="SMAJ6.0CA">
+    # Generic JEDEC SMAJ6.0CA (bidirectional 6V TVS, SMA/DO-214AC). Sourced from
+    # the JLC *preferred* library (no extended-part fee, ~45x the stock of the
+    # interchangeable Brightking C78403). Footprint/symbol are generic SMA, so
+    # this is a pure part-number swap — placement is unchanged.
+    trait is_atomic_part<manufacturer="hongjiacheng", partnumber="SMAJ6.0CA", footprint="SMA_L4.4-W2.6-LS5.0-BI.kicad_mod", symbol="SMAJ6.0CA-C78403.kicad_sym", model="SMA_L4.3-W2.5-H2.1-LS5.0.step">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C19077526", manufacturer="hongjiacheng", partno="SMAJ6.0CA">
     trait has_designator_prefix<prefix="D">
-    trait has_datasheet<datasheet="https://www.lcsc.com/datasheet/lcsc_datasheet_2304140030_Brightking-SMAJ6-0CA_C78403.pdf">
+    trait has_datasheet<datasheet="https://wmsc.lcsc.com/wmsc/upload/file/pdf/v2/lcsc/2312011957_hongjiacheng-SMAJ6-0CA_C19077526.pdf">
 
     # SDI-12 data-line TVS — 6.0V standoff (clears the 5.5V max spacing level
     # so it doesn't leak on valid signals). Bidirectional, orientation irrelevant.
