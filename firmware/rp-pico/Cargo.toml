@@ -17,6 +17,7 @@ rp235x = [
     "embassy-rp/rp235xa",
     "sdi12-adapter-embassy-rp/embassy-rp235x",
 ]
+sap-flux-address-1 = []
 usb-supervision = [
     "dep:embassy-sync",
     "dep:embassy-usb",
@@ -75,6 +76,10 @@ path = "src/bin/sensor_gpio.rs"
 [[bin]]
 name = "sensor-gpio-phy"
 path = "src/bin/sensor_gpio_phy.rs"
+
+[[bin]]
+name = "sap-flux-xtdd-probe"
+path = "src/bin/sap_flux_xtdd_probe.rs"
 
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m-rt.workspace = true
