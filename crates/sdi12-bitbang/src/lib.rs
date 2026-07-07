@@ -704,15 +704,21 @@ mod tests {
     }
 
     #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    enum TraceState {
+        Line(LineState),
+        Indeterminate,
+    }
+
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
     struct TracePoint {
         at: Duration,
-        state: LineState,
+        state: TraceState,
     }
 
     #[derive(Debug)]
     struct WireModel {
         now: Duration,
-        bus: LineState,
+        bus: TraceState,
         trace: Vec<TracePoint>,
         data_output: bool,
         data_state: LineState,
@@ -723,7 +729,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 now: Duration::zero(),
-                bus: LineState::Marking,
+                bus: TraceState::Line(LineState::Marking),
                 trace: Vec::new(),
                 data_output: false,
                 data_state: LineState::Marking,
@@ -734,6 +740,10 @@ mod tests {
 
     impl WireModel {
         fn record_bus(&mut self, state: LineState) {
+            self.record_trace_state(TraceState::Line(state));
+        }
+
+        fn record_trace_state(&mut self, state: TraceState) {
             if self.bus != state || self.trace.is_empty() {
                 self.bus = state;
                 self.trace.push(TracePoint {
@@ -744,20 +754,22 @@ mod tests {
         }
 
         fn update_data_dir_bus(&mut self) {
-            let state = if self.dir_transmit && self.data_output {
-                self.data_state
+            let state = if self.dir_transmit {
+                if self.data_output {
+                    TraceState::Line(self.data_state)
+                } else {
+                    TraceState::Indeterminate
+                }
             } else {
-                LineState::Marking
+                TraceState::Line(LineState::Marking)
             };
-            self.record_bus(state);
+            self.record_trace_state(state);
         }
 
         fn trace_without_initial_mark(mut self) -> Vec<TracePoint> {
-            if self
-                .trace
-                .first()
-                .map(|point| point.at == Duration::zero() && point.state == LineState::Marking)
-                == Some(true)
+            if self.trace.first().map(|point| {
+                point.at == Duration::zero() && point.state == TraceState::Line(LineState::Marking)
+            }) == Some(true)
             {
                 self.trace.remove(0);
             }
@@ -800,7 +812,10 @@ mod tests {
         }
 
         fn sample(&mut self) -> Result<LineState, Self::Error> {
-            Ok(self.wire.borrow().bus)
+            Ok(match self.wire.borrow().bus {
+                TraceState::Line(state) => state,
+                TraceState::Indeterminate => LineState::Marking,
+            })
         }
 
         fn release_behavior(&self) -> ReleaseProvenance {
@@ -832,7 +847,10 @@ mod tests {
         }
 
         fn sample(&mut self) -> Result<LineState, Self::Error> {
-            Ok(self.wire.borrow().bus)
+            Ok(match self.wire.borrow().bus {
+                TraceState::Line(state) => state,
+                TraceState::Indeterminate => LineState::Marking,
+            })
         }
 
         fn release_behavior(&self) -> ReleaseProvenance {

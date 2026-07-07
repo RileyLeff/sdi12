@@ -168,16 +168,8 @@ where
         &self.data
     }
 
-    pub fn data_mut(&mut self) -> &mut L {
-        &mut self.data
-    }
-
     pub const fn dir_ref(&self) -> &D {
         &self.dir
-    }
-
-    pub fn dir_mut(&mut self) -> &mut D {
-        &mut self.dir
     }
 
     pub const fn is_driving(&self) -> bool {
@@ -312,7 +304,7 @@ mod tests {
         dir_transmit: bool,
         data_output: bool,
         data_state: LineState,
-        violations: Vec<(bool, LineState)>,
+        violations: Vec<(&'static str, bool, bool, LineState)>,
         data_drives: usize,
         dir_transmit_edges: usize,
     }
@@ -332,8 +324,23 @@ mod tests {
 
     impl SharedState {
         fn observe(&mut self) {
-            if self.data_output && !self.dir_transmit && self.data_state == LineState::Spacing {
-                self.violations.push((self.dir_transmit, self.data_state));
+            if self.dir_transmit && !self.data_output {
+                self.violations.push((
+                    "floating_data_while_transmitting",
+                    self.dir_transmit,
+                    self.data_output,
+                    self.data_state,
+                ));
+            } else if self.data_output
+                && !self.dir_transmit
+                && self.data_state == LineState::Spacing
+            {
+                self.violations.push((
+                    "spacing_data_while_receiving",
+                    self.dir_transmit,
+                    self.data_output,
+                    self.data_state,
+                ));
             }
         }
     }
@@ -425,7 +432,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn data_dir_line_never_drives_spacing_while_dir_receives(
+        fn data_dir_line_never_enters_bad_handoff_states(
             ops in proptest::collection::vec(arb_line_op(), 0..64)
         ) {
             let state = Rc::new(RefCell::new(SharedState {
