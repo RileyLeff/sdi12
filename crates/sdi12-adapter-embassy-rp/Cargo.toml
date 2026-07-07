@@ -45,8 +45,8 @@ embassy-usb = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 pio = { workspace = true, optional = true }
 portable-atomic = { workspace = true, optional = true }
-sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+sdi12-bitbang.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 sdi12-core.workspace = true
 sdi12-recorder = { workspace = true, optional = true }

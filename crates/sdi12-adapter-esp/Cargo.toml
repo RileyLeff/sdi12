@@ -19,8 +19,8 @@ esp32s3 = ["esp-hal-gpio", "esp-hal-uart", "esp-hal-rmt", "esp-hal/esp32s3"]
 [dependencies]
 embassy-time = { workspace = true, optional = true }
 heapless.workspace = true
-sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+sdi12-bitbang.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 sdi12-waveform.workspace = true
 

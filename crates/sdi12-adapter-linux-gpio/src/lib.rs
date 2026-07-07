@@ -1,7 +1,7 @@
 //! Linux GPIO SDI-12 adapter.
 //!
 //! This crate provides Linux-specific line backends for the generic
-//! `sdi12-adapter-gpio` semantic bus. The generic bus handles SDI-12 frame
+//! `sdi12-bitbang` semantic bus. The generic bus handles SDI-12 frame
 //! timing, 7E1 packing/unpacking, break generation, break detection, idle
 //! detection, and fake-time testability. This crate owns only Linux GPIO
 //! integration.
@@ -14,9 +14,8 @@
 
 #![deny(unsafe_code)]
 
-pub use sdi12_adapter_gpio::{
-    Error, GpioBus, GpioLevel, LevelMapping, SemanticLine, StdGpioBus, StdTimer, Timer,
-};
+pub use sdi12_bitbang::{Error, GpioBus, StdGpioBus, StdTimer};
+pub use sdi12_bus::line::{GpioLevel, LevelMapping, SemanticLine, Timer};
 
 pub type LinuxGpioBus<L, T = StdTimer> = GpioBus<L, T>;
 
@@ -25,7 +24,7 @@ pub mod gpiocdev_backend {
     use super::{GpioLevel, LevelMapping, SemanticLine};
     use gpiocdev::line::{Offset, Value};
     use gpiocdev::request::Config;
-    use sdi12_bus::LineState;
+    use sdi12_bus::{LineState, ReleaseProvenance};
     use std::path::PathBuf;
 
     #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -122,6 +121,13 @@ pub mod gpiocdev_backend {
         fn sample(&mut self) -> Result<LineState, Self::Error> {
             let level = level_for_value(self.request.value(self.offset)?);
             Ok(self.mapping.state_for_level(level))
+        }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            match self.release_mode {
+                ReleaseMode::Input => ReleaseProvenance::HighImpedance,
+                ReleaseMode::DriveMarking => ReleaseProvenance::DriveMarking,
+            }
         }
     }
 

@@ -1,15 +1,15 @@
 [package]
-name = "sdi12-adapter-gpio"
+name = "sdi12-bitbang"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Generic semantic GPIO SDI-12 bus adapter over line-control and timer backends"
+description = "Generic software-timed SDI-12 bit-bang bus engine over semantic line and timer backends"
 
 [features]
 default = []
 std = []
-embedded-hal = ["dep:embedded-hal"]
+embedded-hal = ["dep:embedded-hal", "sdi12-bus/embedded-hal"]
 
 [dependencies]
 embedded-hal = { workspace = true, optional = true }

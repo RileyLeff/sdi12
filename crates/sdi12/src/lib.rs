@@ -42,7 +42,7 @@ pub use sdi12_waveform as waveform;
 pub use sdi12_adapter_packed_uart as packed_uart;
 
 #[cfg(feature = "bitbang")]
-pub use sdi12_adapter_bitbang as bitbang;
+pub use sdi12_bitbang as bitbang;
 
 #[cfg(feature = "embedded-io")]
 pub use sdi12_adapter_embedded_io as embedded_io;
@@ -57,7 +57,7 @@ pub use sdi12_adapter_embassy_stm32 as embassy_stm32;
 pub use sdi12_adapter_esp as esp;
 
 #[cfg(feature = "gpio")]
-pub use sdi12_adapter_gpio as gpio;
+pub use sdi12_bitbang as gpio;
 
 #[cfg(feature = "linux-gpio")]
 pub use sdi12_adapter_linux_gpio as linux_gpio;

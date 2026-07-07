@@ -27,7 +27,8 @@
 ))]
 compile_error!("select either embassy-rp2040 or embassy-rp235x for an RP target, not both");
 
-pub use sdi12_adapter_gpio::{GpioBus, LevelMapping, SemanticLine, Timer};
+pub use sdi12_bitbang::GpioBus;
+pub use sdi12_bus::line::{LevelMapping, SemanticLine, Timer};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum RpBoard {
@@ -250,7 +251,7 @@ impl RpGpioProfile {
     }
 
     pub const fn evidence_capabilities(self) -> sdi12_bus::BusProvenance {
-        sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+        sdi12_bitbang::GPIO_INPUT_RELEASE_PROVENANCE
     }
 
     pub const fn evidence_profile(
@@ -368,11 +369,16 @@ pub mod embassy_gpio {
 
     use embassy_rp::{
         Peri,
-        gpio::{Flex, Level, Pin, Pull},
+        gpio::{Flex, Level, Output, Pin, Pull},
     };
     use embassy_time::{Instant, block_for};
-    use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
-    use sdi12_bus::{Duration, LineState};
+    use sdi12_bitbang::GpioBus;
+    use sdi12_bus::{
+        Duration, LineState, ReleaseProvenance,
+        line::{
+            DataDirError, DataDirLine, DirectionPin, GpioLevel, LevelMapping, SemanticLine, Timer,
+        },
+    };
 
     #[derive(Debug, Clone, Copy, Eq, PartialEq)]
     pub enum ReleaseMode {
@@ -474,6 +480,13 @@ pub mod embassy_gpio {
         fn sample(&mut self) -> Result<LineState, Self::Error> {
             Ok(self.mapping.state_for_level(self.sampled_level()))
         }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            match self.release_mode {
+                ReleaseMode::Input { .. } => ReleaseProvenance::HighImpedance,
+                ReleaseMode::DriveMarking => ReleaseProvenance::DriveMarking,
+            }
+        }
     }
 
     #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
@@ -491,6 +504,39 @@ pub mod embassy_gpio {
 
     pub type EmbassyRpGpioBus<'d> = GpioBus<EmbassyRpLine<'d>, EmbassyTimeTimer>;
 
+    pub struct EmbassyRpActiveHighDir<'d> {
+        pin: Output<'d>,
+    }
+
+    impl<'d> EmbassyRpActiveHighDir<'d> {
+        pub fn new(pin: Peri<'d, impl Pin>) -> Self {
+            Self {
+                pin: Output::new(pin, Level::Low),
+            }
+        }
+
+        pub fn into_inner(self) -> Output<'d> {
+            self.pin
+        }
+    }
+
+    impl DirectionPin for EmbassyRpActiveHighDir<'_> {
+        type Error = Infallible;
+
+        fn set_transmit(&mut self) -> Result<(), Self::Error> {
+            self.pin.set_high();
+            Ok(())
+        }
+
+        fn set_receive(&mut self) -> Result<(), Self::Error> {
+            self.pin.set_low();
+            Ok(())
+        }
+    }
+
+    pub type EmbassyRpDataDirLine<'d> = DataDirLine<EmbassyRpLine<'d>, EmbassyRpActiveHighDir<'d>>;
+    pub type EmbassyRpPhyGpioBus<'d> = GpioBus<EmbassyRpDataDirLine<'d>, EmbassyTimeTimer>;
+
     pub fn gpio_bitbang_bus<'d>(
         pin: Peri<'d, impl Pin>,
         mapping: LevelMapping,
@@ -501,6 +547,17 @@ pub mod embassy_gpio {
             EmbassyRpLine::new(pin, mapping, active_level, release_mode),
             EmbassyTimeTimer,
         )
+    }
+
+    pub fn phy_data_dir_bus<'d>(
+        data_pin: Peri<'d, impl Pin>,
+        dir_pin: Peri<'d, impl Pin>,
+    ) -> Result<EmbassyRpPhyGpioBus<'d>, DataDirError<Infallible, Infallible>> {
+        let data =
+            EmbassyRpLine::input_release_active_high(data_pin, LevelMapping::ACTIVE_HIGH_SPACING);
+        let dir = EmbassyRpActiveHighDir::new(dir_pin);
+        let line = DataDirLine::new(data, dir)?;
+        Ok(GpioBus::with_timer(line, EmbassyTimeTimer))
     }
 
     fn embassy_duration(duration: Duration) -> embassy_time::Duration {
@@ -1811,6 +1868,13 @@ pub mod pio_programs {
         ((physical_bits_with_stop >> 8) & 1) as u8
     }
 
+    /// PIO program for one-pin SDI-12 serial transmit.
+    ///
+    /// Its side-set bit is part of the DATA waveform: start is spacing,
+    /// stop/idle is marking. A future DATA+DIR PIO path should be a separately
+    /// validated program or paired state-machine binding that adds hardware
+    /// direction control at the same turnaround seams; do not repurpose this
+    /// side-set bit as DIR without re-validating the DATA waveform.
     pub fn tx_serial_program() -> pio::Program<{ pio::RP2040_MAX_PROGRAM_SIZE }> {
         pio::pio_asm!(
             ".side_set 1 opt",
@@ -2427,7 +2491,7 @@ mod evidence_tests {
         assert_eq!(profile.interface_circuit, Some("bench interface rev A"));
         assert_eq!(
             profile.capabilities,
-            sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+            sdi12_bitbang::GPIO_INPUT_RELEASE_PROVENANCE
         );
     }
 

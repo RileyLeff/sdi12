@@ -1,7 +1,7 @@
-//! Generic semantic GPIO SDI-12 bus adapter.
+//! Generic software-timed SDI-12 bit-bang bus engine.
 //!
-//! This crate provides a reusable bit-level SDI-12 bus over two small
-//! platform-facing abstractions:
+//! This crate provides a reusable bit-level SDI-12 bus over two small line
+//! contracts from `sdi12-bus`:
 //!
 //! - [`SemanticLine`] drives, releases, and samples SDI-12 [`LineState`] values.
 //! - [`Timer`] provides delays and a monotonic timestamp.
@@ -27,6 +27,7 @@ extern crate std;
 #[cfg(feature = "std")]
 use std::time::{Duration as StdDuration, Instant};
 
+pub use sdi12_bus::line::{GpioLevel, LevelMapping, SemanticLine, Timer};
 use sdi12_bus::{
     BIT_TIME_US, BusEvent, BusProvenance, Delay, DetectBreak, DetectIdle, DriveLine, Duration,
     EchoProvenance, ErrorType, Flush, FrameMode, LineState, MonotonicClock, ReadByte, ReleaseLine,
@@ -55,6 +56,15 @@ pub const GPIO_SPLIT_TAP_PROVENANCE: BusProvenance = BusProvenance::new(
     EchoProvenance::Suppressed,
 );
 
+pub const BITBANG_TX_PROVENANCE: BusProvenance = BusProvenance::new(
+    sdi12_bus::TxTimingProvenance::SoftwareTimed,
+    sdi12_bus::RxTimingProvenance::NotSupported,
+    sdi12_bus::DetectionProvenance::NotSupported,
+    sdi12_bus::DetectionProvenance::NotSupported,
+    ReleaseProvenance::DriveMarking,
+    EchoProvenance::NotApplicable,
+);
+
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Error<E> {
     Line(E),
@@ -65,78 +75,6 @@ impl<E> From<sdi12_core::Error> for Error<E> {
     fn from(value: sdi12_core::Error) -> Self {
         Self::Protocol(value)
     }
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum GpioLevel {
-    Active,
-    Inactive,
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub struct LevelMapping {
-    marking: GpioLevel,
-    spacing: GpioLevel,
-}
-
-impl LevelMapping {
-    pub const ACTIVE_HIGH_SPACING: Self = Self {
-        marking: GpioLevel::Inactive,
-        spacing: GpioLevel::Active,
-    };
-
-    pub const ACTIVE_HIGH_MARKING: Self = Self {
-        marking: GpioLevel::Active,
-        spacing: GpioLevel::Inactive,
-    };
-
-    pub const fn new(marking: GpioLevel, spacing: GpioLevel) -> Option<Self> {
-        if matches!(
-            (marking, spacing),
-            (GpioLevel::Active, GpioLevel::Inactive) | (GpioLevel::Inactive, GpioLevel::Active)
-        ) {
-            Some(Self { marking, spacing })
-        } else {
-            None
-        }
-    }
-
-    pub const fn level_for_state(self, state: LineState) -> GpioLevel {
-        match state {
-            LineState::Marking => self.marking,
-            LineState::Spacing => self.spacing,
-        }
-    }
-
-    pub const fn state_for_level(self, level: GpioLevel) -> LineState {
-        if matches!(
-            (self.marking, level),
-            (GpioLevel::Active, GpioLevel::Active) | (GpioLevel::Inactive, GpioLevel::Inactive)
-        ) {
-            LineState::Marking
-        } else {
-            LineState::Spacing
-        }
-    }
-}
-
-impl Default for LevelMapping {
-    fn default() -> Self {
-        Self::ACTIVE_HIGH_SPACING
-    }
-}
-
-pub trait SemanticLine {
-    type Error;
-
-    fn drive(&mut self, state: LineState) -> Result<(), Self::Error>;
-    fn release(&mut self) -> Result<(), Self::Error>;
-    fn sample(&mut self) -> Result<LineState, Self::Error>;
-}
-
-pub trait Timer {
-    fn delay(&mut self, duration: Duration);
-    fn now(&mut self) -> Duration;
 }
 
 #[cfg(feature = "std")]
@@ -570,7 +508,7 @@ pub mod hal {
     use super::{GpioLevel, LevelMapping, SemanticLine, Timer};
     use embedded_hal::delay::DelayNs;
     use embedded_hal::digital::{InputPin, OutputPin};
-    use sdi12_bus::{Duration, LineState};
+    use sdi12_bus::{Duration, LineState, ReleaseProvenance};
 
     /// Delay-backed synthetic timer for simple transmit-oriented integrations.
     ///
@@ -657,6 +595,24 @@ pub mod hal {
             };
             Ok(self.mapping.state_for_level(level))
         }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            ReleaseProvenance::DriveMarking
+        }
+    }
+
+    pub type EmbeddedHalTxOnlyBus<P, D> =
+        super::GpioBus<DriveMarkingLine<P>, SyntheticDelayTimer<D>>;
+
+    pub fn tx_only_bus<P, D>(
+        pin: P,
+        delay: D,
+        mapping: LevelMapping,
+    ) -> EmbeddedHalTxOnlyBus<P, D> {
+        super::GpioBus::with_timer(
+            DriveMarkingLine::new(pin, mapping),
+            SyntheticDelayTimer::new(delay),
+        )
     }
 
     fn set_level<P>(pin: &mut P, level: GpioLevel) -> Result<(), P::Error>
@@ -684,8 +640,12 @@ pub mod hal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sdi12_bus::SendBreak;
+    use sdi12_bus::line::{DataDirLine, DirectionPin};
+    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::convert::Infallible;
+    use std::rc::Rc;
     use std::vec::Vec;
 
     #[derive(Debug, Default)]
@@ -720,6 +680,10 @@ mod tests {
         fn sample(&mut self) -> Result<LineState, Self::Error> {
             Ok(self.samples.pop_front().unwrap_or(LineState::Marking))
         }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            ReleaseProvenance::HighImpedance
+        }
     }
 
     #[derive(Debug, Default)]
@@ -739,6 +703,179 @@ mod tests {
         }
     }
 
+    #[derive(Debug, Clone, Copy, Eq, PartialEq)]
+    struct TracePoint {
+        at: Duration,
+        state: LineState,
+    }
+
+    #[derive(Debug)]
+    struct WireModel {
+        now: Duration,
+        bus: LineState,
+        trace: Vec<TracePoint>,
+        data_output: bool,
+        data_state: LineState,
+        dir_transmit: bool,
+    }
+
+    impl Default for WireModel {
+        fn default() -> Self {
+            Self {
+                now: Duration::zero(),
+                bus: LineState::Marking,
+                trace: Vec::new(),
+                data_output: false,
+                data_state: LineState::Marking,
+                dir_transmit: false,
+            }
+        }
+    }
+
+    impl WireModel {
+        fn record_bus(&mut self, state: LineState) {
+            if self.bus != state || self.trace.is_empty() {
+                self.bus = state;
+                self.trace.push(TracePoint {
+                    at: self.now,
+                    state,
+                });
+            }
+        }
+
+        fn update_data_dir_bus(&mut self) {
+            let state = if self.dir_transmit && self.data_output {
+                self.data_state
+            } else {
+                LineState::Marking
+            };
+            self.record_bus(state);
+        }
+
+        fn trace_without_initial_mark(mut self) -> Vec<TracePoint> {
+            if self
+                .trace
+                .first()
+                .map(|point| point.at == Duration::zero() && point.state == LineState::Marking)
+                == Some(true)
+            {
+                self.trace.remove(0);
+            }
+            self.trace
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct TraceTimer {
+        wire: Rc<RefCell<WireModel>>,
+    }
+
+    impl Timer for TraceTimer {
+        fn delay(&mut self, duration: Duration) {
+            let mut wire = self.wire.borrow_mut();
+            wire.now = wire.now.saturating_add(duration);
+        }
+
+        fn now(&mut self) -> Duration {
+            self.wire.borrow().now
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct PlainTraceLine {
+        wire: Rc<RefCell<WireModel>>,
+    }
+
+    impl SemanticLine for PlainTraceLine {
+        type Error = Infallible;
+
+        fn drive(&mut self, state: LineState) -> Result<(), Self::Error> {
+            self.wire.borrow_mut().record_bus(state);
+            Ok(())
+        }
+
+        fn release(&mut self) -> Result<(), Self::Error> {
+            self.wire.borrow_mut().record_bus(LineState::Marking);
+            Ok(())
+        }
+
+        fn sample(&mut self) -> Result<LineState, Self::Error> {
+            Ok(self.wire.borrow().bus)
+        }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            ReleaseProvenance::HighImpedance
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct DataTraceLine {
+        wire: Rc<RefCell<WireModel>>,
+    }
+
+    impl SemanticLine for DataTraceLine {
+        type Error = Infallible;
+
+        fn drive(&mut self, state: LineState) -> Result<(), Self::Error> {
+            let mut wire = self.wire.borrow_mut();
+            wire.data_output = true;
+            wire.data_state = state;
+            wire.update_data_dir_bus();
+            Ok(())
+        }
+
+        fn release(&mut self) -> Result<(), Self::Error> {
+            let mut wire = self.wire.borrow_mut();
+            wire.data_output = false;
+            wire.update_data_dir_bus();
+            Ok(())
+        }
+
+        fn sample(&mut self) -> Result<LineState, Self::Error> {
+            Ok(self.wire.borrow().bus)
+        }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            ReleaseProvenance::HighImpedance
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct DirTracePin {
+        wire: Rc<RefCell<WireModel>>,
+    }
+
+    impl DirectionPin for DirTracePin {
+        type Error = Infallible;
+
+        fn set_transmit(&mut self) -> Result<(), Self::Error> {
+            let mut wire = self.wire.borrow_mut();
+            wire.dir_transmit = true;
+            wire.update_data_dir_bus();
+            Ok(())
+        }
+
+        fn set_receive(&mut self) -> Result<(), Self::Error> {
+            let mut wire = self.wire.borrow_mut();
+            wire.dir_transmit = false;
+            wire.update_data_dir_bus();
+            Ok(())
+        }
+    }
+
+    fn run_recorder_command<B>(mut bus: B) -> Result<(), B::Error>
+    where
+        B: SendBreak + Delay + WriteByte + Flush + ReleaseLine + SetFrameMode,
+    {
+        bus.send_break()?;
+        bus.delay(sdi12_bus::RECORDER_FLOWCHART_MARK_BEFORE_COMMAND)?;
+        bus.set_frame_mode(FrameMode::Ascii7E1)?;
+        bus.write_byte(b'?')?;
+        bus.write_byte(b'!')?;
+        bus.flush()?;
+        bus.release_line()
+    }
+
     #[test]
     fn drive_release_and_clock_capabilities_are_exposed() {
         let mut bus = GpioBus::with_timer(MockLine::default(), MockTimer::default());
@@ -751,6 +888,43 @@ mod tests {
         let (line, _) = bus.into_parts();
         assert_eq!(line.driven, [LineState::Spacing, LineState::Marking]);
         assert_eq!(line.released, 1);
+    }
+
+    #[test]
+    fn data_dir_wire_model_matches_plain_one_pin_bus_waveform() {
+        let plain_wire = Rc::new(RefCell::new(WireModel::default()));
+        let plain_line = PlainTraceLine {
+            wire: Rc::clone(&plain_wire),
+        };
+        let plain_timer = TraceTimer {
+            wire: Rc::clone(&plain_wire),
+        };
+        let plain_bus = GpioBus::with_timer(plain_line, plain_timer);
+        run_recorder_command(plain_bus).unwrap();
+        let plain_trace = Rc::try_unwrap(plain_wire)
+            .unwrap()
+            .into_inner()
+            .trace_without_initial_mark();
+
+        let phy_wire = Rc::new(RefCell::new(WireModel::default()));
+        let data = DataTraceLine {
+            wire: Rc::clone(&phy_wire),
+        };
+        let dir = DirTracePin {
+            wire: Rc::clone(&phy_wire),
+        };
+        let phy_line = DataDirLine::new(data, dir).unwrap();
+        let phy_timer = TraceTimer {
+            wire: Rc::clone(&phy_wire),
+        };
+        let phy_bus = GpioBus::with_timer(phy_line, phy_timer);
+        run_recorder_command(phy_bus).unwrap();
+        let phy_trace = Rc::try_unwrap(phy_wire)
+            .unwrap()
+            .into_inner()
+            .trace_without_initial_mark();
+
+        assert_eq!(phy_trace, plain_trace);
     }
 
     #[test]
@@ -926,9 +1100,10 @@ mod tests {
     #[cfg(feature = "embedded-hal")]
     mod embedded_hal_tests {
         use super::*;
-        use crate::hal::{DriveMarkingLine, SyntheticDelayTimer};
+        use crate::hal::{DriveMarkingLine, SyntheticDelayTimer, tx_only_bus};
         use embedded_hal::delay::DelayNs;
         use embedded_hal::digital::{ErrorType as HalErrorType, InputPin, OutputPin};
+        use sdi12_bus::SendBreak;
 
         #[derive(Debug, Default)]
         struct MockDelay {
@@ -995,6 +1170,85 @@ mod tests {
             assert_eq!(line.sample().unwrap(), LineState::Marking);
 
             assert_eq!(line.into_inner().writes, [true, false]);
+        }
+
+        #[test]
+        fn tx_only_break_drives_spacing_then_marks() {
+            let mut bus = tx_only_bus(
+                MockPin::default(),
+                MockDelay::default(),
+                LevelMapping::ACTIVE_HIGH_SPACING,
+            );
+            bus.send_break().unwrap();
+            let (line, timer) = bus.into_parts();
+
+            assert_eq!(line.into_inner().writes, [true, false]);
+            assert_eq!(
+                timer.into_inner().calls,
+                [sdi12_bus::RECORDER_FLOWCHART_BREAK.as_micros() as u32]
+            );
+        }
+
+        #[test]
+        fn tx_only_writes_ascii_as_7e1_negative_logic_waveform() {
+            let mut bus = tx_only_bus(
+                MockPin::default(),
+                MockDelay::default(),
+                LevelMapping::ACTIVE_HIGH_SPACING,
+            );
+            bus.set_frame_mode(FrameMode::Ascii7E1).unwrap();
+            bus.write_byte(b'A').unwrap();
+            let (line, timer) = bus.into_parts();
+
+            assert_eq!(
+                line.into_inner().writes,
+                [
+                    true,  // start bit, logical 0
+                    false, // bit 0
+                    true,  // bit 1
+                    true,  // bit 2
+                    true,  // bit 3
+                    true,  // bit 4
+                    true,  // bit 5
+                    false, // bit 6
+                    true,  // even parity bit for two data ones
+                    false, // stop bit, logical 1
+                ]
+            );
+            assert_eq!(timer.into_inner().calls, [BIT_TIME_US as u32; 10]);
+        }
+
+        #[test]
+        fn tx_only_binary_mode_writes_raw_8n1_bits() {
+            let mut bus = tx_only_bus(
+                MockPin::default(),
+                MockDelay::default(),
+                LevelMapping::ACTIVE_HIGH_SPACING,
+            );
+            bus.set_frame_mode(FrameMode::Binary8N1).unwrap();
+            bus.write_byte(0x80).unwrap();
+            let (line, _) = bus.into_parts();
+
+            assert_eq!(
+                line.into_inner().writes,
+                [true, true, true, true, true, true, true, true, false, false,]
+            );
+        }
+
+        #[test]
+        fn tx_only_provenance_reports_transmit_only_capabilities() {
+            assert_eq!(
+                BITBANG_TX_PROVENANCE.tx_timing,
+                sdi12_bus::TxTimingProvenance::SoftwareTimed
+            );
+            assert_eq!(
+                BITBANG_TX_PROVENANCE.rx_timing,
+                sdi12_bus::RxTimingProvenance::NotSupported
+            );
+            assert_eq!(
+                BITBANG_TX_PROVENANCE.release_behavior,
+                ReleaseProvenance::DriveMarking
+            );
         }
     }
 }

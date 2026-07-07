@@ -20,8 +20,8 @@ embassy-stm32-h7s3l8 = [
 
 [dependencies]
 embassy-time = { workspace = true, optional = true }
-sdi12-adapter-gpio.workspace = true
 sdi12-bus.workspace = true
+sdi12-bitbang.workspace = true
 sdi12-bringup = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "arm")'.dependencies]

@@ -13,6 +13,8 @@
 
 pub use sdi12_core as protocol;
 
+pub mod line;
+
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Duration {
     micros: u64,

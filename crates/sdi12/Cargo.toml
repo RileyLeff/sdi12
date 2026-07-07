@@ -16,16 +16,15 @@ std = [
     "sdi12-recorder?/std",
     "sdi12-sensor?/std",
     "sdi12-waveform?/std",
-    "sdi12-adapter-bitbang?/std",
     "sdi12-adapter-embedded-io?/std",
     "sdi12-adapter-embassy-rp?/std",
     "sdi12-adapter-embassy-stm32?/std",
     "sdi12-adapter-esp?/std",
-    "sdi12-adapter-gpio?/std",
     "sdi12-adapter-linux-gpio?/std",
     "sdi12-adapter-packed-uart?/std",
     "sdi12-adapter-rppal?/std",
     "sdi12-adapter-serialport?/std",
+    "sdi12-bitbang?/std",
     "sdi12-bringup?/std",
 ]
 defmt = ["sdi12-core/defmt"]
@@ -43,7 +42,7 @@ recorder = ["dep:sdi12-recorder"]
 sensor = ["dep:sdi12-sensor"]
 bringup = ["dep:sdi12-bringup"]
 waveform = ["dep:sdi12-waveform"]
-bitbang = ["dep:sdi12-adapter-bitbang"]
+bitbang = ["dep:sdi12-bitbang"]
 embedded-io = ["dep:sdi12-adapter-embedded-io"]
 embassy-rp-pio = ["dep:sdi12-adapter-embassy-rp", "sdi12-adapter-embassy-rp/pio-programs"]
 embassy-rp2040 = ["embassy-rp-pio", "sdi12-adapter-embassy-rp/embassy-rp2040"]
@@ -57,9 +56,9 @@ esp-gpio = ["dep:sdi12-adapter-esp", "sdi12-adapter-esp/esp-hal-gpio"]
 esp-uart = ["dep:sdi12-adapter-esp", "sdi12-adapter-esp/esp-hal-uart"]
 esp-rmt = ["dep:sdi12-adapter-esp", "sdi12-adapter-esp/esp-hal-rmt"]
 esp32s3 = ["esp-gpio", "esp-uart", "esp-rmt", "sdi12-adapter-esp/esp32s3"]
-gpio = ["dep:sdi12-adapter-gpio"]
-gpio-embedded-hal = ["gpio", "sdi12-adapter-gpio/embedded-hal"]
-linux-gpio = ["std", "gpio", "dep:sdi12-adapter-linux-gpio"]
+gpio = ["bitbang"]
+gpio-embedded-hal = ["bitbang", "sdi12-bitbang/embedded-hal"]
+linux-gpio = ["std", "bitbang", "dep:sdi12-adapter-linux-gpio"]
 packed-uart = ["dep:sdi12-adapter-packed-uart"]
 rppal = ["std", "linux-gpio", "dep:sdi12-adapter-rppal"]
 serialport = ["std", "dep:sdi12-adapter-serialport"]
@@ -70,16 +69,15 @@ sdi12-bus.workspace = true
 sdi12-recorder = { workspace = true, optional = true }
 sdi12-sensor = { workspace = true, optional = true }
 sdi12-waveform = { workspace = true, optional = true }
-sdi12-adapter-bitbang = { workspace = true, optional = true }
 sdi12-adapter-embedded-io = { workspace = true, optional = true }
 sdi12-adapter-embassy-rp = { workspace = true, optional = true }
 sdi12-adapter-embassy-stm32 = { workspace = true, optional = true }
 sdi12-adapter-esp = { workspace = true, optional = true }
-sdi12-adapter-gpio = { workspace = true, optional = true }
 sdi12-adapter-linux-gpio = { workspace = true, optional = true }
 sdi12-adapter-packed-uart = { workspace = true, optional = true }
 sdi12-adapter-rppal = { workspace = true, optional = true }
 sdi12-adapter-serialport = { workspace = true, optional = true }
+sdi12-bitbang = { workspace = true, optional = true }
 sdi12-bringup = { workspace = true, optional = true }
 
 [dev-dependencies]

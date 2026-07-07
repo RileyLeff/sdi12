@@ -11,8 +11,8 @@ default = []
 std = []
 
 [dependencies]
-sdi12-adapter-gpio = { workspace = true, features = ["std"] }
 sdi12-bus.workspace = true
+sdi12-bitbang = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpiocdev.workspace = true

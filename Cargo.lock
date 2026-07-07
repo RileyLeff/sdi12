@@ -2243,31 +2243,21 @@ name = "sdi12"
 version = "0.1.0"
 dependencies = [
  "heapless 0.9.3",
- "sdi12-adapter-bitbang",
  "sdi12-adapter-embassy-rp",
  "sdi12-adapter-embassy-stm32",
  "sdi12-adapter-embedded-io",
  "sdi12-adapter-esp",
- "sdi12-adapter-gpio",
  "sdi12-adapter-linux-gpio",
  "sdi12-adapter-packed-uart",
  "sdi12-adapter-rppal",
  "sdi12-adapter-serialport",
+ "sdi12-bitbang",
  "sdi12-bringup",
  "sdi12-bus",
  "sdi12-core",
  "sdi12-recorder",
  "sdi12-sensor",
  "sdi12-waveform",
-]
-
-[[package]]
-name = "sdi12-adapter-bitbang"
-version = "0.1.0"
-dependencies = [
- "embedded-hal 1.0.0",
- "sdi12-bus",
- "sdi12-core",
 ]
 
 [[package]]
@@ -2283,7 +2273,7 @@ dependencies = [
  "heapless 0.9.3",
  "pio",
  "portable-atomic",
- "sdi12-adapter-gpio",
+ "sdi12-bitbang",
  "sdi12-bringup",
  "sdi12-bus",
  "sdi12-core",
@@ -2301,7 +2291,7 @@ dependencies = [
  "embedded-hal-nb",
  "heapless 0.9.3",
  "nb 1.1.0",
- "sdi12-adapter-gpio",
+ "sdi12-bitbang",
  "sdi12-bringup",
  "sdi12-bus",
  "sdi12-core",
@@ -2324,20 +2314,11 @@ dependencies = [
  "embassy-time",
  "esp-hal",
  "heapless 0.9.3",
- "sdi12-adapter-gpio",
+ "sdi12-bitbang",
  "sdi12-bringup",
  "sdi12-bus",
  "sdi12-core",
  "sdi12-waveform",
-]
-
-[[package]]
-name = "sdi12-adapter-gpio"
-version = "0.1.0"
-dependencies = [
- "embedded-hal 1.0.0",
- "sdi12-bus",
- "sdi12-core",
 ]
 
 [[package]]
@@ -2346,7 +2327,7 @@ version = "0.1.0"
 dependencies = [
  "gpiocdev",
  "heapless 0.9.3",
- "sdi12-adapter-gpio",
+ "sdi12-bitbang",
  "sdi12-bus",
  "sdi12-recorder",
 ]
@@ -2379,6 +2360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdi12-bitbang"
+version = "0.1.0"
+dependencies = [
+ "embedded-hal 1.0.0",
+ "sdi12-bus",
+ "sdi12-core",
+]
+
+[[package]]
 name = "sdi12-bringup"
 version = "0.1.0"
 dependencies = [
@@ -2393,8 +2383,10 @@ dependencies = [
 name = "sdi12-bus"
 version = "0.1.0"
 dependencies = [
+ "embedded-hal 1.0.0",
  "heapless 0.9.3",
  "nb 1.1.0",
+ "proptest",
  "sdi12-core",
 ]
 

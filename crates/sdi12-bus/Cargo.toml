@@ -10,10 +10,13 @@ description = "Hardware-agnostic SDI-12 bus traits and test transports"
 default = []
 std = ["sdi12-core/std"]
 async = []
+embedded-hal = ["dep:embedded-hal"]
 
 [dependencies]
+embedded-hal = { workspace = true, optional = true }
 nb.workspace = true
 sdi12-core.workspace = true
 
 [dev-dependencies]
 heapless.workspace = true
+proptest.workspace = true

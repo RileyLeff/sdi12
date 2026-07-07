@@ -9,7 +9,8 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
 
-pub use sdi12_adapter_gpio::{GpioBus, LevelMapping, SemanticLine, Timer};
+pub use sdi12_bitbang::GpioBus;
+pub use sdi12_bus::line::{LevelMapping, SemanticLine, Timer};
 use sdi12_bus::{
     BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
     LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent, WriteByte,
@@ -87,6 +88,12 @@ pub enum Stm32GpioTxUsartRxBusError<TxError, RxError> {
     Rx(RxError),
 }
 
+/// Composite STM32 bus using a line-control TX half plus a USART RX tap.
+///
+/// DATA+DIR board support composes naturally by making `Tx` a `GpioBus` over
+/// `DataDirLine`; the USART RX tap stays independent and continues to drain
+/// local echo after TX. USART/DMA-oriented transmit paths should keep the same
+/// release/receive seam instead of being forced through `SemanticLine`.
 pub struct Stm32GpioTxUsartRxBus<Tx, Rx> {
     tx: Tx,
     rx: Rx,
@@ -307,11 +314,16 @@ pub mod embassy_gpio {
 
     use embassy_stm32::{
         Peri,
-        gpio::{Flex, Level, Pin, Pull, Speed},
+        gpio::{Flex, Level, Output, Pin, Pull, Speed},
     };
     use embassy_time::{Instant, block_for};
-    use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
-    use sdi12_bus::{Duration, LineState};
+    use sdi12_bitbang::GpioBus;
+    use sdi12_bus::{
+        Duration, LineState, ReleaseProvenance,
+        line::{
+            DataDirError, DataDirLine, DirectionPin, GpioLevel, LevelMapping, SemanticLine, Timer,
+        },
+    };
 
     #[derive(Debug, Clone, Copy, Eq, PartialEq)]
     pub enum ReleaseMode {
@@ -423,6 +435,13 @@ pub mod embassy_gpio {
         fn sample(&mut self) -> Result<LineState, Self::Error> {
             Ok(self.mapping.state_for_level(self.sampled_level()))
         }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            match self.release_mode {
+                ReleaseMode::Input { .. } => ReleaseProvenance::HighImpedance,
+                ReleaseMode::DriveMarking => ReleaseProvenance::DriveMarking,
+            }
+        }
     }
 
     #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
@@ -440,6 +459,40 @@ pub mod embassy_gpio {
 
     pub type EmbassyStm32GpioBus<'d> = GpioBus<EmbassyStm32Line<'d>, EmbassyTimeTimer>;
 
+    pub struct EmbassyStm32ActiveHighDir<'d> {
+        pin: Output<'d>,
+    }
+
+    impl<'d> EmbassyStm32ActiveHighDir<'d> {
+        pub fn new(pin: Peri<'d, impl Pin>, speed: Speed) -> Self {
+            Self {
+                pin: Output::new(pin, Level::Low, speed),
+            }
+        }
+
+        pub fn into_inner(self) -> Output<'d> {
+            self.pin
+        }
+    }
+
+    impl DirectionPin for EmbassyStm32ActiveHighDir<'_> {
+        type Error = Infallible;
+
+        fn set_transmit(&mut self) -> Result<(), Self::Error> {
+            self.pin.set_high();
+            Ok(())
+        }
+
+        fn set_receive(&mut self) -> Result<(), Self::Error> {
+            self.pin.set_low();
+            Ok(())
+        }
+    }
+
+    pub type EmbassyStm32DataDirLine<'d> =
+        DataDirLine<EmbassyStm32Line<'d>, EmbassyStm32ActiveHighDir<'d>>;
+    pub type EmbassyStm32PhyGpioBus<'d> = GpioBus<EmbassyStm32DataDirLine<'d>, EmbassyTimeTimer>;
+
     pub fn gpio_bitbang_bus<'d>(
         pin: Peri<'d, impl Pin>,
         mapping: LevelMapping,
@@ -451,6 +504,21 @@ pub mod embassy_gpio {
             EmbassyStm32Line::new(pin, mapping, active_level, speed, release_mode),
             EmbassyTimeTimer,
         )
+    }
+
+    pub fn phy_data_dir_bus<'d>(
+        data_pin: Peri<'d, impl Pin>,
+        dir_pin: Peri<'d, impl Pin>,
+        speed: Speed,
+    ) -> Result<EmbassyStm32PhyGpioBus<'d>, DataDirError<Infallible, Infallible>> {
+        let data = EmbassyStm32Line::input_release_active_high(
+            data_pin,
+            LevelMapping::ACTIVE_HIGH_SPACING,
+            speed,
+        );
+        let dir = EmbassyStm32ActiveHighDir::new(dir_pin, speed);
+        let line = DataDirLine::new(data, dir)?;
+        Ok(GpioBus::with_timer(line, EmbassyTimeTimer))
     }
 
     fn embassy_duration(duration: Duration) -> embassy_time::Duration {
@@ -465,10 +533,9 @@ pub mod embassy_usart {
         mode::Blocking,
         usart::{Config, ConfigError, DataBits, Error as UsartError, Parity, StopBits, UartRx},
     };
-    use sdi12_adapter_gpio::Timer;
     use sdi12_bus::{
         BusEvent, Delay, Duration, ErrorType, Flush, FrameMode, MonotonicClock, ReadByte,
-        ReleaseLine, SetFrameMode, WaitForEvent, byte_completion_timeout,
+        ReleaseLine, SetFrameMode, WaitForEvent, byte_completion_timeout, line::Timer,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -806,9 +873,7 @@ impl Stm32Profile {
             Stm32Backend::PackedUartGpioTimer { .. } => {
                 sdi12_bus::BusProvenance::byte_stream(sdi12_bus::EchoProvenance::Unknown)
             }
-            Stm32Backend::TimerGpioBitbang { .. } => {
-                sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
-            }
+            Stm32Backend::TimerGpioBitbang { .. } => sdi12_bitbang::GPIO_INPUT_RELEASE_PROVENANCE,
         }
     }
 
@@ -982,7 +1047,7 @@ mod evidence_tests {
         );
         assert_eq!(
             bitbang.capabilities,
-            sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+            sdi12_bitbang::GPIO_INPUT_RELEASE_PROVENANCE
         );
     }
 

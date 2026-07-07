@@ -10,13 +10,14 @@
 
 #![deny(unsafe_code)]
 
-pub use sdi12_adapter_linux_gpio::{GpioLevel, LevelMapping, LinuxGpioBus, SemanticLine};
+pub use sdi12_adapter_linux_gpio::{LinuxGpioBus, SemanticLine};
+pub use sdi12_bus::line::{GpioLevel, LevelMapping};
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{GpioLevel, LevelMapping, LinuxGpioBus, SemanticLine};
     use rppal::gpio::{Gpio, IoPin, Level, Mode};
-    use sdi12_bus::LineState;
+    use sdi12_bus::{LineState, ReleaseProvenance};
 
     #[derive(Debug, Clone, Copy, Eq, PartialEq)]
     pub enum ReleaseMode {
@@ -105,6 +106,13 @@ mod linux {
                 Level::Low => GpioLevel::Inactive,
             };
             Ok(self.mapping.state_for_level(level))
+        }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            match self.release_mode {
+                ReleaseMode::Input => ReleaseProvenance::HighImpedance,
+                ReleaseMode::DriveMarking => ReleaseProvenance::DriveMarking,
+            }
         }
     }
 

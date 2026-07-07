@@ -23,7 +23,8 @@
 #![allow(async_fn_in_trait)]
 #![deny(unsafe_code)]
 
-pub use sdi12_adapter_gpio::{GpioBus, LevelMapping, SemanticLine, Timer};
+pub use sdi12_bitbang::GpioBus;
+pub use sdi12_bus::line::{LevelMapping, SemanticLine, Timer};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum EspBoard {
@@ -111,11 +112,16 @@ pub mod esp_hal_gpio {
 
     use esp_hal::{
         delay::Delay,
-        gpio::{Flex, InputConfig, Level, OutputConfig, Pin, Pull},
+        gpio::{Flex, InputConfig, Level, Output, OutputConfig, OutputPin, Pin, Pull},
         time::Instant,
     };
-    use sdi12_adapter_gpio::{GpioBus, GpioLevel, LevelMapping, SemanticLine, Timer};
-    use sdi12_bus::{Duration, LineState};
+    use sdi12_bitbang::GpioBus;
+    use sdi12_bus::{
+        Duration, LineState, ReleaseProvenance,
+        line::{
+            DataDirError, DataDirLine, DirectionPin, GpioLevel, LevelMapping, SemanticLine, Timer,
+        },
+    };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub enum ReleaseMode {
@@ -236,6 +242,13 @@ pub mod esp_hal_gpio {
         fn sample(&mut self) -> Result<LineState, Self::Error> {
             Ok(self.mapping.state_for_level(self.sampled_level()))
         }
+
+        fn release_behavior(&self) -> ReleaseProvenance {
+            match self.release_mode {
+                ReleaseMode::Input { .. } => ReleaseProvenance::HighImpedance,
+                ReleaseMode::DriveMarking => ReleaseProvenance::DriveMarking,
+            }
+        }
     }
 
     #[derive(Default, Clone, Copy)]
@@ -256,6 +269,39 @@ pub mod esp_hal_gpio {
 
     pub type EspHalGpioBus<'d> = GpioBus<EspHalLine<'d>, EspHalDelayTimer>;
 
+    pub struct EspHalActiveHighDir<'d> {
+        pin: Output<'d>,
+    }
+
+    impl<'d> EspHalActiveHighDir<'d> {
+        pub fn new(pin: impl OutputPin + 'd, output_config: OutputConfig) -> Self {
+            Self {
+                pin: Output::new(pin, Level::Low, output_config),
+            }
+        }
+
+        pub fn into_inner(self) -> Output<'d> {
+            self.pin
+        }
+    }
+
+    impl DirectionPin for EspHalActiveHighDir<'_> {
+        type Error = Infallible;
+
+        fn set_transmit(&mut self) -> Result<(), Self::Error> {
+            self.pin.set_high();
+            Ok(())
+        }
+
+        fn set_receive(&mut self) -> Result<(), Self::Error> {
+            self.pin.set_low();
+            Ok(())
+        }
+    }
+
+    pub type EspHalDataDirLine<'d> = DataDirLine<EspHalLine<'d>, EspHalActiveHighDir<'d>>;
+    pub type EspHalPhyGpioBus<'d> = GpioBus<EspHalDataDirLine<'d>, EspHalDelayTimer>;
+
     pub fn gpio_bitbang_bus<'d>(
         pin: impl Pin + 'd,
         mapping: LevelMapping,
@@ -269,6 +315,26 @@ pub mod esp_hal_gpio {
                 delay: Delay::new(),
             },
         )
+    }
+
+    pub fn phy_data_dir_bus<'d>(
+        data_pin: impl Pin + 'd,
+        dir_pin: impl OutputPin + 'd,
+        output_config: OutputConfig,
+    ) -> Result<EspHalPhyGpioBus<'d>, DataDirError<Infallible, Infallible>> {
+        let data = EspHalLine::input_release_active_high(
+            data_pin,
+            LevelMapping::ACTIVE_HIGH_SPACING,
+            output_config,
+        );
+        let dir = EspHalActiveHighDir::new(dir_pin, output_config);
+        let line = DataDirLine::new(data, dir)?;
+        Ok(GpioBus::with_timer(
+            line,
+            EspHalDelayTimer {
+                delay: Delay::new(),
+            },
+        ))
     }
 }
 
@@ -880,10 +946,9 @@ pub mod esp_hal_uart {
         Blocking,
         uart::{Config, ConfigError, DataBits, Parity, RxError, StopBits, Uart},
     };
-    use sdi12_adapter_gpio::Timer;
     use sdi12_bus::{
         BusEvent, Delay, Duration, ErrorType, Flush, FrameMode, MonotonicClock, ReadByte,
-        ReleaseLine, SetFrameMode, WaitForEvent,
+        ReleaseLine, SetFrameMode, WaitForEvent, line::Timer,
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1120,7 +1185,6 @@ pub mod esp_hal_rmt {
             RxStreamPoll, RxStreamingTransaction, Tx, TxChannelConfig,
         },
     };
-    use sdi12_adapter_gpio::Timer;
     #[cfg(feature = "async")]
     use sdi12_bus::{
         AsyncDelay, AsyncDetectBreak, AsyncDetectIdle, AsyncDriveLine, AsyncFlush,
@@ -1130,6 +1194,7 @@ pub mod esp_hal_rmt {
     use sdi12_bus::{
         BusEvent, Delay, DetectBreak, DetectIdle, DriveLine, Duration, ErrorType, Flush, FrameMode,
         LineState, MonotonicClock, ReadByte, ReleaseLine, SetFrameMode, WaitForEvent, WriteByte,
+        line::{SemanticLine, Timer},
     };
 
     use super::{
@@ -1299,18 +1364,18 @@ pub mod esp_hal_rmt {
         fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error>;
     }
 
-    impl<L, T> ArmRxAfterLocalTx for sdi12_adapter_gpio::GpioBus<L, T>
+    impl<L, T> ArmRxAfterLocalTx for sdi12_bitbang::GpioBus<L, T>
     where
-        L: sdi12_adapter_gpio::SemanticLine,
+        L: SemanticLine,
     {
         fn arm_rx_after_local_tx(&mut self) -> Result<(), Self::Error> {
             Ok(())
         }
     }
 
-    impl<L, T> PrepareLocalTx for sdi12_adapter_gpio::GpioBus<L, T>
+    impl<L, T> PrepareLocalTx for sdi12_bitbang::GpioBus<L, T>
     where
-        L: sdi12_adapter_gpio::SemanticLine,
+        L: SemanticLine,
     {
         fn prepare_for_local_tx(&mut self) -> Result<(), Self::Error> {
             Ok(())
@@ -3020,6 +3085,11 @@ pub mod esp_hal_rmt {
         where
             R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
+            // DATA+DIR support for RMT TX belongs at this turnaround seam: put
+            // the external transceiver in receive before emitting the marking
+            // idle primer. The GPIO `DataDirLine` path proves the sequencing
+            // first; a peripheral-gated RMT variant should preserve the same
+            // mark-before-release invariant here.
             self.flush()?;
             if SYMBOLS < 2 {
                 return Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall));
@@ -3037,6 +3107,8 @@ pub mod esp_hal_rmt {
         where
             R: ArmRxAfterLocalTx + Flush + MonotonicClock + PrepareLocalTx + SetFrameMode,
         {
+            // Symmetric DATA+DIR seam: complete pending RMT symbols before the
+            // composed line releases or direction control returns to receive.
             self.materialize_deferred_response_mark()?;
             if self.half_pulses > 0 {
                 self.flush()?;
@@ -3538,6 +3610,8 @@ pub mod esp_hal_rmt {
                 + ErrorType
                 + PrepareLocalTx,
         {
+            // DATA+DIR support for async RMT TX belongs at this turnaround
+            // seam, mirroring the blocking path.
             self.flush().await?;
             if SYMBOLS < 2 {
                 return Err(EspRmtTxBusError::Encode(RmtEncodeError::BufferTooSmall));
@@ -3560,6 +3634,8 @@ pub mod esp_hal_rmt {
                 + ErrorType
                 + PrepareLocalTx,
         {
+            // Symmetric DATA+DIR seam for async RMT TX: complete pending
+            // symbols before release/receive handoff.
             self.materialize_deferred_response_mark().await?;
             if self.half_pulses > 0 {
                 self.flush().await?;
@@ -4396,9 +4472,7 @@ impl EspProfile {
                 sdi12_bus::ReleaseProvenance::HighImpedance,
                 sdi12_bus::EchoProvenance::Suppressed,
             ),
-            EspBackend::TimerGpioBitbang { .. } => {
-                sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
-            }
+            EspBackend::TimerGpioBitbang { .. } => sdi12_bitbang::GPIO_INPUT_RELEASE_PROVENANCE,
         }
     }
 
@@ -4606,7 +4680,7 @@ mod evidence_tests {
         );
         assert_eq!(
             recorder.capabilities,
-            sdi12_adapter_gpio::GPIO_INPUT_RELEASE_PROVENANCE
+            sdi12_bitbang::GPIO_INPUT_RELEASE_PROVENANCE
         );
         assert_eq!(sensor.data_pin, Some("GPIO4"));
     }

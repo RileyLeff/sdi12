@@ -1,16 +1,15 @@
 [workspace]
 members = [
     "crates/sdi12",
-    "crates/sdi12-adapter-bitbang",
     "crates/sdi12-adapter-embedded-io",
     "crates/sdi12-adapter-embassy-rp",
     "crates/sdi12-adapter-embassy-stm32",
     "crates/sdi12-adapter-esp",
-    "crates/sdi12-adapter-gpio",
     "crates/sdi12-adapter-linux-gpio",
     "crates/sdi12-adapter-packed-uart",
     "crates/sdi12-adapter-rppal",
     "crates/sdi12-adapter-serialport",
+    "crates/sdi12-bitbang",
     "crates/sdi12-bringup",
     "crates/sdi12-core",
     "crates/sdi12-bus",
@@ -65,16 +64,15 @@ sdi12-bus = { path = "crates/sdi12-bus", version = "0.1.0", default-features = f
 sdi12-recorder = { path = "crates/sdi12-recorder", version = "0.1.0", default-features = false }
 sdi12-sensor = { path = "crates/sdi12-sensor", version = "0.1.0", default-features = false }
 sdi12-waveform = { path = "crates/sdi12-waveform", version = "0.1.0", default-features = false }
-sdi12-adapter-bitbang = { path = "crates/sdi12-adapter-bitbang", version = "0.1.0", default-features = false }
 sdi12-adapter-embedded-io = { path = "crates/sdi12-adapter-embedded-io", version = "0.1.0", default-features = false }
 sdi12-adapter-embassy-rp = { path = "crates/sdi12-adapter-embassy-rp", version = "0.1.0", default-features = false }
 sdi12-adapter-embassy-stm32 = { path = "crates/sdi12-adapter-embassy-stm32", version = "0.1.0", default-features = false }
 sdi12-adapter-esp = { path = "crates/sdi12-adapter-esp", version = "0.1.0", default-features = false }
-sdi12-adapter-gpio = { path = "crates/sdi12-adapter-gpio", version = "0.1.0", default-features = false }
 sdi12-adapter-linux-gpio = { path = "crates/sdi12-adapter-linux-gpio", version = "0.1.0", default-features = false }
 sdi12-adapter-packed-uart = { path = "crates/sdi12-adapter-packed-uart", version = "0.1.0", default-features = false }
 sdi12-adapter-rppal = { path = "crates/sdi12-adapter-rppal", version = "0.1.0", default-features = false }
 sdi12-adapter-serialport = { path = "crates/sdi12-adapter-serialport", version = "0.1.0", default-features = false }
+sdi12-bitbang = { path = "crates/sdi12-bitbang", version = "0.1.0", default-features = false }
 sdi12-bringup = { path = "crates/sdi12-bringup", version = "0.1.0", default-features = false }
 
 [workspace.dependencies.embassy-rp]
