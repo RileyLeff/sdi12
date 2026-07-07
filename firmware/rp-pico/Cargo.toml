@@ -85,6 +85,10 @@ path = "src/bin/sap_flux_xtdd_probe.rs"
 name = "sap-flux-xtdd-scan"
 path = "src/bin/sap_flux_xtdd_scan.rs"
 
+[[bin]]
+name = "sap-flux-m6-d0-probe"
+path = "src/bin/sap_flux_m6_d0_probe.rs"
+
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m-rt.workspace = true
 defmt.workspace = true
