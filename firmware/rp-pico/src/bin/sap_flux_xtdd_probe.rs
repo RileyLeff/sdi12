@@ -14,14 +14,23 @@ mod firmware {
     use defmt::{error, info, warn};
     use defmt_rtt as _;
     use embassy_executor::Spawner;
+    #[cfg(feature = "usb-supervision")]
+    use embassy_rp::{bind_interrupts, peripherals};
     use embassy_time::Timer;
     use heapless::{String, Vec};
     use panic_probe as _;
     use sdi12_adapter_embassy_rp::embassy_gpio::phy_data_dir_bus;
+    #[cfg(feature = "usb-supervision")]
+    use sdi12_adapter_embassy_rp::usb_supervision;
     use sdi12_bus::{
         BIT_TIME_US, BlockingBus, BusEvent, Duration, FrameMode, INTER_CHARACTER_RECEIVE_MAX,
         MonotonicClock, RESPONSE_START_RECEIVE_MAX,
     };
+
+    #[cfg(feature = "usb-supervision")]
+    bind_interrupts!(struct Irqs {
+        USBCTRL_IRQ => embassy_rp::usb::InterruptHandler<peripherals::USB>;
+    });
 
     const SDI12_DATA_PIN: &str = "GP16";
     const SDI12_DIR_PIN: &str = "GP17";
@@ -42,37 +51,80 @@ mod firmware {
     const RP_CHIP: &str = "RP";
 
     #[embassy_executor::main]
-    async fn main(_spawner: Spawner) {
+    async fn main(spawner: Spawner) {
+        #[cfg(not(feature = "usb-supervision"))]
+        let _ = &spawner;
         let p = embassy_rp::init(Default::default());
+
+        #[cfg(feature = "usb-supervision")]
+        let usb_supervision_started = usb_supervision::spawn_text_supervision(
+            &spawner,
+            p.USB,
+            "SDI-12 sap flux XTDD probe",
+            "sdi12-sap-flux-xtdd",
+            Irqs,
+        );
+
         let mut bus = phy_data_dir_bus(p.PIN_16, p.PIN_17)
             .expect("RP DATA+DIR PHY line uses input-release DATA");
         bus.set_poll_interval(Duration::from_micros(BIT_TIME_US / 8));
+
+        #[cfg(feature = "usb-supervision")]
+        if usb_supervision_started {
+            info!("waiting for USB CDC host before starting sap-flux XTDD probe");
+            usb_supervision::wait_host().await;
+            info!("USB CDC sap-flux XTDD supervision connected");
+        }
+        #[cfg(feature = "usb-supervision")]
+        if !usb_supervision_started {
+            warn!("USB CDC sap-flux XTDD supervision did not start; using RTT logs only");
+        }
 
         info!(
             "sap-flux XTDD one-shot probe booted on {=str}; DATA={=str} DIR={=str}",
             RP_CHIP, SDI12_DATA_PIN, SDI12_DIR_PIN
         );
+        supervise(format_args!(
+            "sap-flux XTDD one-shot probe booted on {RP_CHIP}; DATA={SDI12_DATA_PIN} DIR={SDI12_DIR_PIN}"
+        ));
         info!(
             "will send exactly one allowlisted command after {} s: {=str}",
             ARM_DELAY_SECS,
             command_text()
         );
+        supervise(format_args!(
+            "will send exactly one allowlisted command after {ARM_DELAY_SECS} s: {}",
+            command_text()
+        ));
         info!("power the SDI-12 sensor during the arming delay, then leave firmware parked");
+        supervise(format_args!(
+            "power the SDI-12 sensor during the arming delay; firmware parks after one shot"
+        ));
         Timer::after_secs(ARM_DELAY_SECS).await;
 
         info!(
             "sending one sap-flux diagnostic command: {=str}",
             command_text()
         );
+        supervise(format_args!(
+            "sending one sap-flux diagnostic command: {}",
+            command_text()
+        ));
         match transact_once(&mut bus) {
             Ok(outcome) => log_outcome(outcome),
             Err(_error) => {
-                error!("sap-flux XTDD probe hit a local bus error; command was not retried")
+                error!("sap-flux XTDD probe hit a local bus error; command was not retried");
+                supervise(format_args!(
+                    "sap-flux XTDD probe hit a local bus error; command was not retried"
+                ));
             }
         }
 
         let _ = sdi12_bus::ReleaseLine::release_line(&mut bus);
         info!("sap-flux XTDD one-shot complete; parked with line released");
+        supervise(format_args!(
+            "sap-flux XTDD one-shot complete; parked with line released"
+        ));
         loop {
             Timer::after_secs(60).await;
         }
@@ -226,32 +278,57 @@ mod firmware {
     fn log_outcome(outcome: ReadOutcome<RESPONSE_BYTES>) {
         match outcome {
             ReadOutcome::Complete(response) => {
+                let text = response_text(&response);
                 info!(
                     "sap-flux XTDD complete response, {} bytes: {=str}",
                     response.bytes.len(),
-                    response_text(&response)
+                    text.as_str()
                 );
+                supervise(format_args!(
+                    "sap-flux XTDD complete response, {} bytes: {}",
+                    response.bytes.len(),
+                    text.as_str()
+                ));
                 log_wire_anomalies(&response);
             }
-            ReadOutcome::NoResponse => warn!("sap-flux XTDD got no response bytes or wire events"),
+            ReadOutcome::NoResponse => {
+                warn!("sap-flux XTDD got no response bytes or wire events");
+                supervise(format_args!(
+                    "sap-flux XTDD got no response bytes or wire events"
+                ));
+            }
             ReadOutcome::WireActivityOnly(response) => {
                 warn!("sap-flux XTDD saw wire activity but no valid response bytes");
+                supervise(format_args!(
+                    "sap-flux XTDD saw wire activity but no valid response bytes"
+                ));
                 log_wire_anomalies(&response);
             }
             ReadOutcome::Partial(response) => {
+                let text = response_text(&response);
                 warn!(
                     "sap-flux XTDD partial response, {} bytes: {=str}",
                     response.bytes.len(),
-                    response_text(&response)
+                    text.as_str()
                 );
+                supervise(format_args!(
+                    "sap-flux XTDD partial response, {} bytes: {}",
+                    response.bytes.len(),
+                    text.as_str()
+                ));
                 log_wire_anomalies(&response);
             }
             ReadOutcome::BufferFull(response) => {
+                let text = response_text(&response);
                 warn!(
                     "sap-flux XTDD response exceeded {} bytes; prefix: {=str}",
                     RESPONSE_BYTES,
-                    response_text(&response)
+                    text.as_str()
                 );
+                supervise(format_args!(
+                    "sap-flux XTDD response exceeded {RESPONSE_BYTES} bytes; prefix: {}",
+                    text.as_str()
+                ));
                 log_wire_anomalies(&response);
             }
         }
@@ -266,6 +343,13 @@ mod firmware {
                 response.bus_contentions,
                 response.breaks
             );
+            supervise(format_args!(
+                "wire anomalies before/during response: parity={} framing={} contention={} breaks={}",
+                response.parity_errors,
+                response.framing_errors,
+                response.bus_contentions,
+                response.breaks
+            ));
         }
     }
 
@@ -288,6 +372,13 @@ mod firmware {
             }
         }
         out
+    }
+
+    fn supervise(_args: core::fmt::Arguments<'_>) {
+        #[cfg(feature = "usb-supervision")]
+        {
+            let _ = usb_supervision::try_log_line(_args);
+        }
     }
 }
 
