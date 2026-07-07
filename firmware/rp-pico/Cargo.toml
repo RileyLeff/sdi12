@@ -81,6 +81,10 @@ path = "src/bin/sensor_gpio_phy.rs"
 name = "sap-flux-xtdd-probe"
 path = "src/bin/sap_flux_xtdd_probe.rs"
 
+[[bin]]
+name = "sap-flux-xtdd-scan"
+path = "src/bin/sap_flux_xtdd_scan.rs"
+
 [target.'cfg(target_arch = "arm")'.dependencies]
 cortex-m-rt.workspace = true
 defmt.workspace = true
