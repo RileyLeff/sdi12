@@ -53,9 +53,8 @@ Implemented crates:
 - `sdi12-bus`: hardware-agnostic bus traits, timing constants, fake bus.
 - `sdi12-recorder`: recorder workflows, retries, measurement collection, measurement aborts, continuous reads, metadata, high-volume binary reads, and a no-std measurement scheduler helper for lockout/concurrent session state.
 - `sdi12-sensor`: responder framework, address handling, optional post-address-change quiet windows, measurement starts, data responses, metadata responses, high-volume binary responses, abort-on-break behavior, and opt-in async handler support through `AsyncSensorHandler`/`AsyncResponder`.
-- `sdi12-adapter-bitbang`: opt-in `embedded-hal` GPIO/delay transmit adapter for recorder breaks and bit-banged writes.
 - `sdi12-adapter-embedded-io`: opt-in byte-stream adapter over `embedded-io` traits for transports that do not provide SDI-12 line control by themselves.
-- `sdi12-adapter-gpio`: opt-in generic semantic GPIO bus over `SemanticLine` and `Timer` backends, with fake-time tests for release, break/idle detection, 7E1/8N1 frame timing, parity, and framing behavior.
+- `sdi12-bitbang`: opt-in generic software GPIO PHY over `sdi12-bus::line` backends, with fake-time tests for release, DATA+DIR handoff, break/idle detection, 7E1/8N1 frame timing, parity, framing behavior, and the embedded-hal TX-only helper.
 - `sdi12-adapter-linux-gpio`: opt-in best-effort Linux GPIO adapter with Linux `gpiocdev` backend over the generic GPIO bus for hardware validation.
 - `sdi12-adapter-packed-uart`: opt-in adapter wrapper that packs 7E1 ASCII traffic into raw 8N1 bytes and passes binary traffic through.
 - `sdi12-adapter-rppal`: opt-in Raspberry Pi GPIO adapter over `rppal`, reusing the shared generic GPIO bus.
@@ -115,7 +114,7 @@ Adapter crates:
 
 ```text
 crates/
-  sdi12-adapter-bitbang/
+  sdi12-bitbang/
   sdi12-adapter-packed-uart/
   sdi12-adapter-embedded-io/
   sdi12-adapter-serialport/

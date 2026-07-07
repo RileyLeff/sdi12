@@ -19,9 +19,6 @@ Apache-2.0, at your option.
 - `sdi12-sensor`: responder framework for building SDI-12 sensor devices.
 - `sdi12-bringup`: reusable hardware smoke sequence, HIL evidence helpers, and
   demo sensor profile for board bring-up firmware.
-- `sdi12-adapter-bitbang`: generic `embedded-hal` GPIO/delay transmit adapter
-  for recorder breaks and bit-banged writes, with optional `std` delay support
-  for host-side experiments.
 - `sdi12-adapter-embedded-io`: byte-stream adapter over `embedded-io` traits
   for transports that do not expose SDI-12 line control.
 - `sdi12-adapter-embassy-rp`: RP2040/RP2350 Embassy RP PIO bring-up boundary
@@ -31,9 +28,10 @@ Apache-2.0, at your option.
   boundary with an STM32H7 Nucleo profile and validation steps.
 - `sdi12-adapter-esp`: ESP32-family GPIO/UART/RMT bring-up boundary with an
   ESP32-S3 profile, target-built GPIO firmware examples, and validation steps.
-- `sdi12-adapter-gpio`: generic semantic GPIO bus over line-control and timer
-  backends, with fake-time coverage for break, idle, release, 7E1, and 8N1
-  behavior.
+- `sdi12-bitbang`: generic software-timed semantic GPIO bus over
+  `sdi12-bus::line` backends, with fake-time coverage for DATA+DIR handoff,
+  break, idle, release, 7E1, and 8N1 behavior; its optional `embedded-hal`
+  helper covers transmit-only drive-marking circuits.
 - `sdi12-adapter-linux-gpio`: best-effort Linux GPIO bit-banged adapter for
   SBC recorder experiments and hardware validation work, built on the generic
   GPIO bus.

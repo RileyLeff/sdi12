@@ -24,8 +24,16 @@ name = "recorder-gpio"
 path = "src/bin/recorder-gpio.rs"
 
 [[bin]]
+name = "recorder-gpio-phy"
+path = "src/bin/recorder-gpio-phy.rs"
+
+[[bin]]
 name = "sensor-gpio"
 path = "src/bin/sensor-gpio.rs"
+
+[[bin]]
+name = "sensor-gpio-phy"
+path = "src/bin/sensor-gpio-phy.rs"
 
 [[bin]]
 name = "recorder-usart-rx"

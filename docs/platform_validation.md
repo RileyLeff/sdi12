@@ -83,7 +83,7 @@ Validation procedure:
 
 Current confidence:
 
-- `sdi12-adapter-gpio` has fake-time tests for semantic GPIO drive/release, 7E1
+- `sdi12-bitbang` has fake-time tests for semantic GPIO drive/release, 7E1
   transmit, 7E1 receive, parity/framing event mapping, and break/idle duration
   measurement.
 - `sdi12-adapter-linux-gpio` compiles on host platforms as a Linux `gpiocdev`
@@ -114,7 +114,7 @@ Tooling:
 
 - Rust stable on the Pi or cross-compile target.
 - `sdi12-adapter-rppal`, which adapts `rppal::gpio::IoPin` to the shared
-  `sdi12-adapter-gpio` semantic bus.
+  `sdi12-bitbang` semantic bus.
 
 Validation procedure:
 
@@ -129,7 +129,7 @@ Current confidence:
 
 - `sdi12-adapter-rppal` exists as a thin `rppal` GPIO line backend over the
   shared generic GPIO bus.
-- `sdi12-adapter-gpio` has fake-time tests for transmit, receive,
+- `sdi12-bitbang` has fake-time tests for transmit, receive,
   parity/framing event mapping, release, and break/idle duration measurement.
 - Pi userspace bit-bang timing and receive strategy require hardware
   measurement before any compliance claim.
@@ -161,7 +161,7 @@ Tooling:
 Validation procedure:
 
 1. Build a PIO transmit-only prototype and compare waveform captures with
-   `sdi12-adapter-bitbang` expectations.
+   `sdi12-bitbang` transmit expectations.
 2. Add receive sampling and verify parity/framing error reporting.
 3. Exercise recorder commands against a real sensor.
 4. Exercise responder `serve_one` with real recorder traffic.

@@ -136,12 +136,19 @@ latency, and release timing.
 
 ## Generic GPIO Adapters
 
-The `sdi12-adapter-gpio` crate contains the reusable semantic GPIO bus. It is
-generic over a `SemanticLine` that can drive, release, and sample SDI-12
-`LineState` values, plus a `Timer` that can delay and report monotonic time.
-This lets Linux GPIO, MCU GPIO/timer code, and target-specific peripheral shims
-share the same logical SDI-12 bit timing, break/idle detection, 7E1
-packing/unpacking, and 8N1 binary behavior.
+The `sdi12-bus::line` module contains the reusable software-line contracts:
+`SemanticLine`, `Timer`, `LevelMapping`, `DirectionPin`, and `DataDirLine`.
+The `sdi12-bitbang` crate is the reusable software-timed GPIO bus engine built
+on those contracts. It lets Linux GPIO, MCU GPIO/timer code, and target-specific
+software-line shims share the same logical SDI-12 bit timing, break/idle
+detection, 7E1 packing/unpacking, and 8N1 binary behavior.
+
+`DataDirLine` composes an input-release-capable DATA line with a direction pin
+for DATA+DIR interface boards such as `hardware/sdi12-phy`. It validates at
+construction time that the inner DATA line really releases high-Z, sequences
+turnarounds through marking/idle, and keeps the DIR transition from running on
+every bit. This is still a software GPIO PHY: it does not provide transmit-time
+contention observation unless the underlying line has a separate sense path.
 
 The generic crate does not prove the physical line. A backend must still prove
 that its release operation really releases the bus, that sampling jitter is
@@ -158,7 +165,7 @@ target-specific `SemanticLine` backend.
 
 The `sdi12-adapter-linux-gpio` crate is intended for full Linux boards that can
 access a GPIO line through the GPIO character device. It provides a `gpiocdev`
-backend for `sdi12-adapter-gpio` that can reconfigure the line as output for
+backend for `sdi12-bitbang` that can reconfigure the line as output for
 marking/spacing and as input for release.
 
 The `sdi12-adapter-rppal` crate provides the Raspberry Pi-specific version of

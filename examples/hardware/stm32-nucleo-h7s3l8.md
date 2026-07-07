@@ -101,7 +101,7 @@ USART frame modes:
 GPIO bitbang path:
 
 - `EmbassyStm32Line` adapts `embassy_stm32::gpio::Flex` to the shared
-  `sdi12-adapter-gpio` semantic line abstraction.
+  `sdi12-bitbang` semantic line abstraction.
 - `ReleaseMode::Input { pull: Pull::None }` is the default for the NUCLEO GPIO
   examples so the pin stops driving the bus after command or response
   transmission. Use `DriveMarking` only for interface circuits that explicitly
