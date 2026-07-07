@@ -38,8 +38,8 @@ mod firmware {
     const M6_COMMAND: &[u8] = b"0M6!";
     const D0_COMMAND: &[u8] = b"0D0!";
     const RESPONSE_START_WAIT: Duration = Duration::from_millis(2_000);
-    const SERVICE_REQUEST_WAIT: Duration = Duration::from_millis(500);
     const RESPONSE_BYTES: usize = 128;
+    const TRACE_EVENTS: usize = 24;
     const RESPONSE_TEXT_BYTES: usize = 320;
 
     #[cfg(all(feature = "rp2040", not(feature = "rp235x")))]
@@ -87,7 +87,7 @@ mod firmware {
             "sap-flux M6/D0 probe booted on {RP_CHIP}; DATA={SDI12_DATA_PIN} DIR={SDI12_DIR_PIN}"
         ));
         supervise(format_args!(
-            "one-shot sequence: {} -> parse wait -> optional service-request drain -> {} -> park",
+            "one-shot sequence: {} -> parse wait -> {} -> park",
             command_text(M6_COMMAND),
             command_text(D0_COMMAND)
         ));
@@ -146,17 +146,10 @@ mod firmware {
         ));
         Timer::after_secs(wait_with_margin).await;
 
-        match read_response_line(bus, SERVICE_REQUEST_WAIT)? {
-            ReadOutcome::NoResponse => {
-                info!("no service-request line observed before 0D0!");
-                supervise(format_args!("no service-request line observed before 0D0!"));
-            }
-            service_request => {
-                info!("observed service-request/pre-D0 line");
-                supervise(format_args!("observed service-request/pre-D0 line"));
-                log_outcome(b"service-request", service_request);
-            }
-        }
+        info!("skipping service-request drain before 0D0! in receiver diagnostic mode");
+        supervise(format_args!(
+            "skipping service-request drain before 0D0! in receiver diagnostic mode"
+        ));
 
         log_attempt_start(D0_COMMAND);
         let d0 = transact_once(bus, D0_COMMAND, RESPONSE_START_WAIT)?;
@@ -235,7 +228,8 @@ mod firmware {
         B: sdi12_bus::ReadByte + MonotonicClock,
     {
         let mut response = ResponseLine::<RESPONSE_BYTES>::new();
-        let mut deadline = bus.now()?.saturating_add(first_timeout);
+        let started_at = bus.now()?;
+        let mut deadline = started_at.saturating_add(first_timeout);
 
         loop {
             let now = bus.now()?;
@@ -245,6 +239,7 @@ mod firmware {
 
             match bus.read_event(deadline.saturating_sub(now))? {
                 BusEvent::Byte(byte) => {
+                    response.record_event(started_at, bus.now()?, TraceEventKind::Byte(byte));
                     if response.push(byte).is_err() {
                         return Ok(ReadOutcome::BufferFull(response));
                     }
@@ -256,24 +251,28 @@ mod firmware {
                 BusEvent::Timeout => return Ok(response.timeout_outcome()),
                 BusEvent::Idle(_) => {}
                 BusEvent::ParityError => {
+                    response.record_event(started_at, bus.now()?, TraceEventKind::Parity);
                     response.parity_errors = response.parity_errors.saturating_add(1);
                     if !response.bytes.is_empty() {
                         return Ok(ReadOutcome::Partial(response));
                     }
                 }
                 BusEvent::FramingError => {
+                    response.record_event(started_at, bus.now()?, TraceEventKind::Framing);
                     response.framing_errors = response.framing_errors.saturating_add(1);
                     if !response.bytes.is_empty() {
                         return Ok(ReadOutcome::Partial(response));
                     }
                 }
                 BusEvent::BusContention => {
+                    response.record_event(started_at, bus.now()?, TraceEventKind::Contention);
                     response.bus_contentions = response.bus_contentions.saturating_add(1);
                     if !response.bytes.is_empty() {
                         return Ok(ReadOutcome::Partial(response));
                     }
                 }
                 BusEvent::Break(_) => {
+                    response.record_event(started_at, bus.now()?, TraceEventKind::Break);
                     response.breaks = response.breaks.saturating_add(1);
                     if !response.bytes.is_empty() {
                         return Ok(ReadOutcome::Partial(response));
@@ -286,6 +285,8 @@ mod firmware {
     #[derive(Clone)]
     struct ResponseLine<const N: usize> {
         bytes: Vec<u8, N>,
+        trace: Vec<TraceEvent, TRACE_EVENTS>,
+        trace_dropped: u16,
         parity_errors: u16,
         framing_errors: u16,
         bus_contentions: u16,
@@ -296,6 +297,8 @@ mod firmware {
         fn new() -> Self {
             Self {
                 bytes: Vec::new(),
+                trace: Vec::new(),
+                trace_dropped: 0,
                 parity_errors: 0,
                 framing_errors: 0,
                 bus_contentions: 0,
@@ -305,6 +308,16 @@ mod firmware {
 
         fn push(&mut self, byte: u8) -> Result<(), u8> {
             self.bytes.push(byte)
+        }
+
+        fn record_event(&mut self, started_at: Duration, now: Duration, kind: TraceEventKind) {
+            let event = TraceEvent {
+                elapsed_us: now.saturating_sub(started_at).as_micros(),
+                kind,
+            };
+            if self.trace.push(event).is_err() {
+                self.trace_dropped = self.trace_dropped.saturating_add(1);
+            }
         }
 
         fn has_crlf(&self) -> bool {
@@ -333,6 +346,21 @@ mod firmware {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct TraceEvent {
+        elapsed_us: u64,
+        kind: TraceEventKind,
+    }
+
+    #[derive(Clone, Copy)]
+    enum TraceEventKind {
+        Byte(u8),
+        Parity,
+        Framing,
+        Contention,
+        Break,
+    }
+
     enum ReadOutcome<const N: usize> {
         Complete(ResponseLine<N>),
         NoResponse,
@@ -358,6 +386,7 @@ mod firmware {
                     text.as_str()
                 ));
                 log_wire_anomalies(command, &response);
+                log_trace(command, &response);
             }
             ReadOutcome::NoResponse => {
                 warn!(
@@ -379,6 +408,7 @@ mod firmware {
                     command_text(command)
                 ));
                 log_wire_anomalies(command, &response);
+                log_trace(command, &response);
             }
             ReadOutcome::Partial(response) => {
                 let text = response_text(&response);
@@ -395,6 +425,7 @@ mod firmware {
                     text.as_str()
                 ));
                 log_wire_anomalies(command, &response);
+                log_trace(command, &response);
             }
             ReadOutcome::BufferFull(response) => {
                 let text = response_text(&response);
@@ -410,6 +441,57 @@ mod firmware {
                     text.as_str()
                 ));
                 log_wire_anomalies(command, &response);
+                log_trace(command, &response);
+            }
+        }
+    }
+
+    fn log_trace<const N: usize>(command: &[u8], response: &ResponseLine<N>) {
+        if response.trace.is_empty() && response.trace_dropped == 0 {
+            return;
+        }
+        supervise(format_args!(
+            "{} rx trace: events={} dropped={}",
+            command_text(command),
+            response.trace.len(),
+            response.trace_dropped
+        ));
+        for event in response.trace.iter() {
+            match event.kind {
+                TraceEventKind::Byte(byte) => {
+                    let printable = if (0x20..=0x7e).contains(&byte) {
+                        byte as char
+                    } else {
+                        '.'
+                    };
+                    supervise(format_args!(
+                        "{} rx +{} us byte=0x{:02X} char={}",
+                        command_text(command),
+                        event.elapsed_us,
+                        byte,
+                        printable
+                    ));
+                }
+                TraceEventKind::Parity => supervise(format_args!(
+                    "{} rx +{} us parity",
+                    command_text(command),
+                    event.elapsed_us
+                )),
+                TraceEventKind::Framing => supervise(format_args!(
+                    "{} rx +{} us framing",
+                    command_text(command),
+                    event.elapsed_us
+                )),
+                TraceEventKind::Contention => supervise(format_args!(
+                    "{} rx +{} us contention",
+                    command_text(command),
+                    event.elapsed_us
+                )),
+                TraceEventKind::Break => supervise(format_args!(
+                    "{} rx +{} us break",
+                    command_text(command),
+                    event.elapsed_us
+                )),
             }
         }
     }
